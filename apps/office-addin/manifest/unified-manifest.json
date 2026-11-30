@@ -1,0 +1,87 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.19/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.19",
+  "id": "9E273CE5-7358-4733-BF62-E05BDB9983EA",
+  "version": "1.0.0",
+  "developer": {
+    "name": "AnyWork",
+    "websiteUrl": "https://anywork.im",
+    "privacyUrl": "https://anywork.im/privacy-policy",
+    "termsOfUseUrl": "https://anywork.im/terms-of-service"
+  },
+  "name": {
+    "short": "AnyWork",
+    "full": "AnyWork for Microsoft Office"
+  },
+  "description": {
+    "short": "Collaborate with AnyWork agents directly inside Microsoft Excel.",
+    "full": "Inspect ranges, audit formulas, format tables, and collaborate with AnyWork coding and analysis agents directly inside Microsoft Excel without leaving your workbook."
+  },
+  "icons": {
+    "outline": "https://localhost:3775/icons/icon-32.png",
+    "color": "https://localhost:3775/icons/icon-80.png"
+  },
+  "accentColor": "#171717",
+  "extensions": [
+    {
+      "requirements": {
+        "scopes": ["workbook"]
+      },
+      "runtimes": [
+        {
+          "id": "TaskPaneRuntime",
+          "type": "general",
+          "code": {
+            "page": "https://localhost:3775/taskpane"
+          },
+          "lifetime": "short",
+          "actions": [
+            {
+              "id": "OpenAnyWorkTaskPane",
+              "type": "openPage",
+              "view": "AnyWorkTaskPane"
+            }
+          ]
+        }
+      ],
+      "ribbons": [
+        {
+          "contexts": ["default"],
+          "tabs": [
+            {
+              "builtInTabId": "TabHome",
+              "groups": [
+                {
+                  "id": "AnyWorkGroup",
+                  "label": "AnyWork",
+                  "icons": [
+                    { "size": 16, "url": "https://localhost:3775/icons/icon-16.png" },
+                    { "size": 32, "url": "https://localhost:3775/icons/icon-32.png" },
+                    { "size": 80, "url": "https://localhost:3775/icons/icon-80.png" }
+                  ],
+                  "controls": [
+                    {
+                      "id": "OpenAnyWorkButton",
+                      "type": "button",
+                      "label": "Open AnyWork",
+                      "icons": [
+                        { "size": 16, "url": "https://localhost:3775/icons/icon-16.png" },
+                        { "size": 32, "url": "https://localhost:3775/icons/icon-32.png" },
+                        { "size": 80, "url": "https://localhost:3775/icons/icon-80.png" }
+                      ],
+                      "supertip": {
+                        "title": "Open AnyWork",
+                        "description": "Open the AnyWork side pane to collaborate with your AI agent while editing this workbook."
+                      },
+                      "actionId": "OpenAnyWorkTaskPane"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

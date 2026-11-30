@@ -1,0 +1,241 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:is(.dark, .dark *));
+
+:root {
+  color-scheme: light;
+  --background: #ffffff;
+  --foreground: #171717;
+  --card: #ffffff;
+  --card-foreground: #171717;
+  --popover: #ffffff;
+  --popover-foreground: #171717;
+  --popover-muted: #f5f5f5;
+  --surface-raised: #ffffff;
+  --surface-subtle: #f9f9f9;
+  --secondary: #f4f4f4;
+  --secondary-foreground: #171717;
+  --secondary-label: #737373;
+  --placeholder: #737373;
+  --muted: #f5f5f5;
+  --muted-foreground: #666666;
+  --accent: #f2f2f2;
+  --accent-foreground: #171717;
+  --message-surface: #f4f4f4;
+  --message-action: #171717;
+  --message-action-foreground: #ffffff;
+  --message-action-hover: #303030;
+  --border: #e8e8e8;
+  --border-subtle: rgba(0, 0, 0, 0.06);
+  --input: #dcdcdc;
+  --ring: #171717;
+  --code-background: #f6f6f6;
+  --primary: #171717;
+  --primary-foreground: #ffffff;
+  --primary-hover: #303030;
+  --primary-surface: rgba(0, 0, 0, 0.055);
+  --destructive: #dc3b3b;
+  --destructive-foreground: #b42323;
+  --destructive-surface: #fdf2f2;
+  --warning: #d98a16;
+  --warning-foreground: #9a5b08;
+  --warning-surface: #fef7ec;
+  --success: #2f9e66;
+  --success-foreground: #1f7a4d;
+  --update: var(--primary);
+  --update-foreground: var(--primary);
+  --host-excel: #16794c;
+  --host-word: #2a5ea8;
+  --host-ppt: #c2552b;
+  --glass-blur: 14px;
+  --glass-opacity: 90%;
+  --glass-saturation: 1.08;
+  --composer-outline: color-mix(in srgb, var(--foreground) 10%, transparent);
+  --shadow-composer: 0 2px 12px -4px rgb(0 0 0 / 6%), 0 1px 2px rgb(0 0 0 / 4%);
+  --shadow-popover: 0 12px 32px -12px rgb(20 18 14 / 16%), 0 2px 8px -2px rgb(0 0 0 / 6%);
+  --radius: 10px;
+  --control-radius: 8px;
+  --font-sans:
+    -apple-system, BlinkMacSystemFont, "Inter Variable", "PingFang SC", "Hiragino Sans GB",
+    "Segoe UI", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+}
+
+.dark {
+  color-scheme: dark;
+  /* Pure neutral charcoal hierarchy matching T3 App:
+     deep main canvas (#171717), lifted cards (#202020), tactile composer (#262626),
+     and floating popovers (#252525). */
+  --background: #171717;
+  --foreground: #ededed;
+  --card: #202020;
+  --card-foreground: #ededed;
+  --popover: #252525;
+  --popover-foreground: #ededed;
+  --popover-muted: #1f1f1f;
+  --surface-raised: #262626;
+  --surface-subtle: #1c1c1c;
+  --secondary: #242424;
+  --secondary-foreground: #ededed;
+  --secondary-label: #999999;
+  --placeholder: #999999;
+  --muted: #242424;
+  --muted-foreground: #a1a1a1;
+  --accent: #2b2b2b;
+  --accent-foreground: #ededed;
+  --message-surface: #282828;
+  --message-action: #f5f5f5;
+  --message-action-foreground: #171717;
+  --message-action-hover: #e0e0e0;
+  --border: rgb(255 255 255 / 8%);
+  --border-subtle: rgb(255 255 255 / 5%);
+  --input: rgb(255 255 255 / 13%);
+  --ring: #f5f5f5;
+  --code-background: #1e1e1e;
+  --primary: #f5f5f5;
+  --primary-foreground: #171717;
+  --primary-hover: #e0e0e0;
+  --primary-surface: rgba(255, 255, 255, 0.085);
+  --destructive: #e55353;
+  --destructive-foreground: #f28080;
+  --destructive-surface: #2e1b1b;
+  --warning: #e09b2d;
+  --warning-foreground: #edb95a;
+  --warning-surface: #2e2415;
+  --success: #4eb87f;
+  --success-foreground: #6cc997;
+  --update: var(--primary);
+  --update-foreground: var(--foreground);
+  --host-excel: #4ead7d;
+  --host-word: #6ea2e8;
+  --host-ppt: #e0835e;
+  --glass-blur: 18px;
+  --glass-opacity: 92%;
+  --glass-saturation: 1.04;
+  --composer-outline: rgb(255 255 255 / 9%);
+  --shadow-composer:
+    0 12px 32px -16px rgb(0 0 0 / 55%), 0 1px 2px rgb(0 0 0 / 28%),
+    inset 0 1px 0 rgb(255 255 255 / 4%);
+  --shadow-popover: 0 16px 40px -14px rgb(0 0 0 / 68%), inset 0 1px 0 rgb(255 255 255 / 4%);
+}
+
+@utility dropdown-glass {
+  background: color-mix(in srgb, var(--popover) 96%, var(--background));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  border: 1px solid color-mix(in srgb, var(--foreground) 9%, transparent);
+  box-shadow: var(--shadow-popover);
+
+  @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    background: var(--popover) !important;
+  }
+}
+
+@utility surface-glass {
+  background: color-mix(in srgb, var(--popover) 88%, transparent);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  border: 1px solid color-mix(in srgb, var(--foreground) 10%, transparent);
+  box-shadow: var(--shadow-composer);
+
+  @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    background: var(--popover) !important;
+  }
+}
+
+@utility composer-glass {
+  background: color-mix(in srgb, var(--surface-raised) var(--glass-opacity), transparent);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  border: 1px solid var(--composer-outline);
+  box-shadow: var(--shadow-composer);
+
+  @supports not ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+    background: var(--surface-raised) !important;
+  }
+}
+
+@keyframes live-tool-shine {
+  from {
+    background-position:
+      -4.5rem 0,
+      0 0;
+  }
+  to {
+    background-position:
+      calc(100% + 4.5rem) 0,
+      0 0;
+  }
+}
+
+@utility live-tool-shine {
+  @media (prefers-reduced-motion: no-preference) and (forced-colors: none) {
+    color: transparent;
+    background-image:
+      linear-gradient(to right, transparent, var(--foreground), transparent),
+      linear-gradient(var(--secondary-label), var(--secondary-label));
+    background-size:
+      4.5rem 100%,
+      100% 100%;
+    background-repeat: no-repeat;
+    background-clip: text;
+    -webkit-background-clip: text;
+    animation: live-tool-shine 2.2s steps(30) infinite;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted-foreground) 24%, transparent);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted-foreground) 40%, transparent);
+}
+
+@keyframes office-live-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.office-live-pulse {
+  animation: office-live-pulse 1.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .office-live-pulse {
+    animation: none;
+  }
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans);
+  font-size: 13px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}

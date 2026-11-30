@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>im.anywork.desktop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>AnyWork</name>
+  <summary>Desktop workspace for AI knowledge work</summary>
+  <developer id="im.anywork">
+    <name>AnyWork</name>
+  </developer>
+  <description>
+    <p>
+      AnyWork is an open-source desktop workspace for knowledge-work and coding agents.
+      Collaborate on documents, spreadsheets, presentations, PDFs, and code with your
+      existing agent subscriptions.
+    </p>
+    <p>
+      Connect from desktop, web, or mobile to continue working remotely.
+    </p>
+  </description>
+  <launchable type="desktop-id">im.anywork.desktop.desktop</launchable>
+  <icon type="stock">anywork</icon>
+  <provides>
+    <binary>anywork</binary>
+  </provides>
+  <categories>
+    <category>Office</category>
+  </categories>
+  <url type="homepage">https://anywork.im</url>
+  <url type="bugtracker">https://github.com/Clamours/anywork/issues</url>
+  <url type="vcs-browser">https://github.com/Clamours/anywork</url>
+</component>

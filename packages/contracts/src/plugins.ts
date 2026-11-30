@@ -1,0 +1,484 @@
+import * as Schema from "effect/Schema";
+
+import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { SecretReference } from "./secretReference.ts";
+
+export const MCP_CONNECTOR_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+export const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+export const SKILL_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+
+export const McpConnectorId = TrimmedNonEmptyString.check(
+  Schema.isPattern(MCP_CONNECTOR_ID_PATTERN),
+);
+export type McpConnectorId = typeof McpConnectorId.Type;
+
+export const PluginId = TrimmedNonEmptyString.check(Schema.isPattern(PLUGIN_ID_PATTERN));
+export type PluginId = typeof PluginId.Type;
+
+export const ManagedSkillSlug = TrimmedNonEmptyString.check(Schema.isPattern(SKILL_SLUG_PATTERN));
+export type ManagedSkillSlug = typeof ManagedSkillSlug.Type;
+
+export const McpConnectorAuthMode = Schema.Literals(["none", "bearer", "headers", "oauth"]);
+export type McpConnectorAuthMode = typeof McpConnectorAuthMode.Type;
+
+export const McpConnectorStatus = Schema.Literals([
+  "disabled",
+  "disconnected",
+  "connecting",
+  "connected",
+  "auth_required",
+  "error",
+]);
+export type McpConnectorStatus = typeof McpConnectorStatus.Type;
+
+export const McpConnectorSourceKind = Schema.Literals(["custom", "catalog", "plugin"]);
+export type McpConnectorSourceKind = typeof McpConnectorSourceKind.Type;
+
+export const McpConnectorSecretValueInput = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("literal"),
+    value: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("reference"),
+    reference: SecretReference,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("keep"),
+  }),
+]);
+export type McpConnectorSecretValueInput = typeof McpConnectorSecretValueInput.Type;
+
+export const McpConnectorSecretSlotView = Schema.Struct({
+  key: TrimmedNonEmptyString,
+  configured: Schema.Boolean,
+  mode: Schema.Literals(["literal", "reference", "unset"]),
+  reference: Schema.optional(SecretReference),
+});
+export type McpConnectorSecretSlotView = typeof McpConnectorSecretSlotView.Type;
+
+export const McpConnectorOAuthConfig = Schema.Struct({
+  clientId: Schema.optional(TrimmedNonEmptyString),
+  scopes: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  authorizationServerUrl: Schema.optional(TrimmedNonEmptyString),
+});
+export type McpConnectorOAuthConfig = typeof McpConnectorOAuthConfig.Type;
+
+export const McpConnectorHttpTransportView = Schema.Struct({
+  kind: Schema.Literal("http"),
+  url: TrimmedNonEmptyString,
+  authMode: McpConnectorAuthMode,
+  headers: Schema.Record(Schema.String, Schema.String),
+  secretHeaderKeys: Schema.Array(McpConnectorSecretSlotView),
+  bearerConfigured: Schema.Boolean,
+  bearerMode: Schema.Literals(["literal", "reference", "unset"]),
+  bearerReference: Schema.optional(SecretReference),
+  oauth: Schema.optional(McpConnectorOAuthConfig),
+});
+export type McpConnectorHttpTransportView = typeof McpConnectorHttpTransportView.Type;
+
+export const McpConnectorStdioTransportView = Schema.Struct({
+  kind: Schema.Literal("stdio"),
+  command: TrimmedNonEmptyString,
+  args: Schema.Array(Schema.String),
+  cwd: Schema.optional(TrimmedNonEmptyString),
+  env: Schema.Record(Schema.String, Schema.String),
+  secretEnvKeys: Schema.Array(McpConnectorSecretSlotView),
+});
+export type McpConnectorStdioTransportView = typeof McpConnectorStdioTransportView.Type;
+
+export const McpConnectorTransportView = Schema.Union([
+  McpConnectorHttpTransportView,
+  McpConnectorStdioTransportView,
+]);
+export type McpConnectorTransportView = typeof McpConnectorTransportView.Type;
+
+export const McpConnectorToolSummary = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  proxyToolName: TrimmedNonEmptyString,
+  title: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+  readOnly: Schema.optional(Schema.Boolean),
+  hasUiApp: Schema.Boolean,
+  uiResourceUri: Schema.optional(Schema.String),
+});
+export type McpConnectorToolSummary = typeof McpConnectorToolSummary.Type;
+
+export const McpConnectorOAuthStateView = Schema.Struct({
+  connected: Schema.Boolean,
+  expired: Schema.optional(Schema.Boolean),
+  expiresAt: Schema.optional(Schema.String),
+  scopes: Schema.Array(Schema.String),
+  authorizationServer: Schema.optional(Schema.String),
+});
+export type McpConnectorOAuthStateView = typeof McpConnectorOAuthStateView.Type;
+
+export const McpConnectorView = Schema.Struct({
+  id: McpConnectorId,
+  name: TrimmedNonEmptyString,
+  description: Schema.optional(Schema.String),
+  category: Schema.optional(Schema.String),
+  iconSlug: Schema.optional(Schema.String),
+  docsUrl: Schema.optional(Schema.String),
+  enabled: Schema.Boolean,
+  source: McpConnectorSourceKind,
+  catalogId: Schema.optional(TrimmedNonEmptyString),
+  pluginId: Schema.optional(PluginId),
+  transport: McpConnectorTransportView,
+  status: McpConnectorStatus,
+  errorMessage: Schema.optional(Schema.String),
+  oauthState: Schema.optional(McpConnectorOAuthStateView),
+  tools: Schema.Array(McpConnectorToolSummary),
+  toolCount: Schema.Int,
+  uiAppCount: Schema.Int,
+  lastSyncedAt: Schema.optional(Schema.String),
+  updatedAt: Schema.String,
+});
+export type McpConnectorView = typeof McpConnectorView.Type;
+
+export const McpConnectorCatalogEntry = Schema.Struct({
+  id: McpConnectorId,
+  name: TrimmedNonEmptyString,
+  description: TrimmedNonEmptyString,
+  category: Schema.Literals(["productivity", "engineering", "design", "commerce", "data"]),
+  iconSlug: TrimmedNonEmptyString,
+  url: TrimmedNonEmptyString,
+  defaultAuthMode: McpConnectorAuthMode,
+  defaultScopes: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  docsUrl: TrimmedNonEmptyString,
+  supportsMcpApps: Schema.Boolean,
+});
+export type McpConnectorCatalogEntry = typeof McpConnectorCatalogEntry.Type;
+
+export const McpConnectorHttpTransportInput = Schema.Struct({
+  kind: Schema.Literal("http"),
+  url: TrimmedNonEmptyString,
+  authMode: McpConnectorAuthMode,
+  headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  secretHeaders: Schema.optional(Schema.Record(Schema.String, McpConnectorSecretValueInput)),
+  bearerToken: Schema.optional(McpConnectorSecretValueInput),
+  oauth: Schema.optional(McpConnectorOAuthConfig),
+});
+export type McpConnectorHttpTransportInput = typeof McpConnectorHttpTransportInput.Type;
+
+export const McpConnectorStdioTransportInput = Schema.Struct({
+  kind: Schema.Literal("stdio"),
+  command: TrimmedNonEmptyString,
+  args: Schema.optional(Schema.Array(Schema.String)),
+  cwd: Schema.optional(TrimmedNonEmptyString),
+  env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  secretEnv: Schema.optional(Schema.Record(Schema.String, McpConnectorSecretValueInput)),
+});
+export type McpConnectorStdioTransportInput = typeof McpConnectorStdioTransportInput.Type;
+
+export const McpConnectorTransportInput = Schema.Union([
+  McpConnectorHttpTransportInput,
+  McpConnectorStdioTransportInput,
+]);
+export type McpConnectorTransportInput = typeof McpConnectorTransportInput.Type;
+
+export const McpConnectorListInput = Schema.Struct({});
+export type McpConnectorListInput = typeof McpConnectorListInput.Type;
+
+export const McpConnectorListResult = Schema.Struct({
+  connectors: Schema.Array(McpConnectorView),
+  catalog: Schema.Array(McpConnectorCatalogEntry),
+});
+export type McpConnectorListResult = typeof McpConnectorListResult.Type;
+
+export const McpConnectorUpsertInput = Schema.Struct({
+  id: McpConnectorId,
+  name: TrimmedNonEmptyString,
+  description: Schema.optional(Schema.String),
+  category: Schema.optional(Schema.String),
+  iconSlug: Schema.optional(Schema.String),
+  docsUrl: Schema.optional(Schema.String),
+  enabled: Schema.optional(Schema.Boolean),
+  source: Schema.optional(McpConnectorSourceKind),
+  catalogId: Schema.optional(TrimmedNonEmptyString),
+  transport: McpConnectorTransportInput,
+});
+export type McpConnectorUpsertInput = typeof McpConnectorUpsertInput.Type;
+
+export const McpConnectorDeleteInput = Schema.Struct({
+  id: McpConnectorId,
+});
+export type McpConnectorDeleteInput = typeof McpConnectorDeleteInput.Type;
+
+export const McpConnectorSetEnabledInput = Schema.Struct({
+  id: McpConnectorId,
+  enabled: Schema.Boolean,
+});
+export type McpConnectorSetEnabledInput = typeof McpConnectorSetEnabledInput.Type;
+
+export const McpConnectorRefreshInput = Schema.Struct({
+  id: Schema.optional(McpConnectorId),
+});
+export type McpConnectorRefreshInput = typeof McpConnectorRefreshInput.Type;
+
+export const McpConnectorOAuthStartInput = Schema.Struct({
+  id: McpConnectorId,
+  /** Client-observed HTTP origin (for remote/tailscale/dev single-origin callback construction). */
+  callbackOrigin: Schema.optional(TrimmedNonEmptyString),
+});
+export type McpConnectorOAuthStartInput = typeof McpConnectorOAuthStartInput.Type;
+
+export const McpConnectorOAuthStartResult = Schema.Struct({
+  connectorId: McpConnectorId,
+  authorizationUrl: TrimmedNonEmptyString,
+  state: TrimmedNonEmptyString,
+  redirectUri: TrimmedNonEmptyString,
+});
+export type McpConnectorOAuthStartResult = typeof McpConnectorOAuthStartResult.Type;
+
+export const McpConnectorOAuthCompleteInput = Schema.Struct({
+  id: McpConnectorId,
+  /** Full callback URL or `code`/`state` extracted by a remote client. */
+  callbackUrl: TrimmedNonEmptyString,
+});
+export type McpConnectorOAuthCompleteInput = typeof McpConnectorOAuthCompleteInput.Type;
+
+export const McpConnectorOAuthDisconnectInput = Schema.Struct({
+  id: McpConnectorId,
+});
+export type McpConnectorOAuthDisconnectInput = typeof McpConnectorOAuthDisconnectInput.Type;
+
+export const McpLocalConfigSource = Schema.Literals(["codex", "claude", "claude-project"]);
+export type McpLocalConfigSource = typeof McpLocalConfigSource.Type;
+
+export const DiscoveredLocalMcpConnector = Schema.Struct({
+  suggestedId: McpConnectorId,
+  name: TrimmedNonEmptyString,
+  source: McpLocalConfigSource,
+  sourcePath: TrimmedNonEmptyString,
+  enabledInSource: Schema.Boolean,
+  alreadyConfigured: Schema.Boolean,
+  transportKind: Schema.Literals(["http", "stdio"]),
+  summary: TrimmedNonEmptyString,
+  authMode: Schema.optional(McpConnectorAuthMode),
+  secretCount: Schema.Int,
+});
+export type DiscoveredLocalMcpConnector = typeof DiscoveredLocalMcpConnector.Type;
+
+export const McpConnectorDiscoverLocalInput = Schema.Struct({
+  spaceRoots: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+});
+export type McpConnectorDiscoverLocalInput = typeof McpConnectorDiscoverLocalInput.Type;
+
+export const McpConnectorDiscoverLocalResult = Schema.Struct({
+  entries: Schema.Array(DiscoveredLocalMcpConnector),
+});
+export type McpConnectorDiscoverLocalResult = typeof McpConnectorDiscoverLocalResult.Type;
+
+export const McpConnectorImportLocalItem = Schema.Struct({
+  source: McpLocalConfigSource,
+  sourcePath: TrimmedNonEmptyString,
+  name: TrimmedNonEmptyString,
+  targetId: Schema.optional(McpConnectorId),
+});
+export type McpConnectorImportLocalItem = typeof McpConnectorImportLocalItem.Type;
+
+export const McpConnectorImportLocalInput = Schema.Struct({
+  items: Schema.Array(McpConnectorImportLocalItem),
+  spaceRoots: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  enabled: Schema.optional(Schema.Boolean),
+  overwrite: Schema.optional(Schema.Boolean),
+});
+export type McpConnectorImportLocalInput = typeof McpConnectorImportLocalInput.Type;
+
+export const McpConnectorImportLocalSkipped = Schema.Struct({
+  name: Schema.String,
+  reason: Schema.String,
+});
+export type McpConnectorImportLocalSkipped = typeof McpConnectorImportLocalSkipped.Type;
+
+export const McpConnectorImportLocalResult = Schema.Struct({
+  imported: Schema.Array(McpConnectorView),
+  skipped: Schema.Array(McpConnectorImportLocalSkipped),
+});
+export type McpConnectorImportLocalResult = typeof McpConnectorImportLocalResult.Type;
+
+export const ManagedSkillScope = Schema.Literals(["personal", "space"]);
+export type ManagedSkillScope = typeof ManagedSkillScope.Type;
+
+export const ManagedSkillSummary = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  slug: ManagedSkillSlug,
+  displayName: TrimmedNonEmptyString,
+  description: Schema.String,
+  icon: Schema.optional(TrimmedNonEmptyString),
+  brandColor: Schema.optional(TrimmedNonEmptyString),
+  iconPath: Schema.optional(TrimmedNonEmptyString),
+  iconUrl: Schema.optional(TrimmedNonEmptyString),
+  scope: ManagedSkillScope,
+  spaceRoot: Schema.optional(TrimmedNonEmptyString),
+  pluginId: Schema.optional(PluginId),
+  enabled: Schema.Boolean,
+  filePath: TrimmedNonEmptyString,
+  projectedPaths: Schema.Array(TrimmedNonEmptyString),
+  requiredConnectorIds: Schema.Array(McpConnectorId),
+  assetCount: Schema.optional(Schema.Int),
+  assetBytes: Schema.optional(Schema.Int),
+  hasScripts: Schema.optional(Schema.Boolean),
+  updatedAt: Schema.String,
+});
+export type ManagedSkillSummary = typeof ManagedSkillSummary.Type;
+
+export const ManagedSkillDetail = Schema.Struct({
+  ...ManagedSkillSummary.fields,
+  instructions: Schema.String,
+  rawMarkdown: Schema.String,
+  assetPaths: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+});
+export type ManagedSkillDetail = typeof ManagedSkillDetail.Type;
+
+export const ManagedSkillListInput = Schema.Struct({
+  spaceRoots: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+});
+export type ManagedSkillListInput = typeof ManagedSkillListInput.Type;
+
+export const ManagedSkillListResult = Schema.Struct({
+  skills: Schema.Array(ManagedSkillSummary),
+});
+export type ManagedSkillListResult = typeof ManagedSkillListResult.Type;
+
+export const ManagedSkillGetInput = Schema.Struct({
+  scope: ManagedSkillScope,
+  slug: ManagedSkillSlug,
+  spaceRoot: Schema.optional(TrimmedNonEmptyString),
+  pluginId: Schema.optional(PluginId),
+});
+export type ManagedSkillGetInput = typeof ManagedSkillGetInput.Type;
+
+export const ManagedSkillUpsertInput = Schema.Struct({
+  scope: ManagedSkillScope,
+  slug: ManagedSkillSlug,
+  displayName: TrimmedNonEmptyString,
+  description: Schema.String,
+  instructions: Schema.String,
+  spaceRoot: Schema.optional(TrimmedNonEmptyString),
+  enabled: Schema.optional(Schema.Boolean),
+  requiredConnectorIds: Schema.optional(Schema.Array(McpConnectorId)),
+  overwrite: Schema.optional(Schema.Boolean),
+});
+export type ManagedSkillUpsertInput = typeof ManagedSkillUpsertInput.Type;
+
+export const ManagedSkillDeleteInput = Schema.Struct({
+  scope: ManagedSkillScope,
+  slug: ManagedSkillSlug,
+  spaceRoot: Schema.optional(TrimmedNonEmptyString),
+});
+export type ManagedSkillDeleteInput = typeof ManagedSkillDeleteInput.Type;
+
+export const ManagedSkillSetEnabledInput = Schema.Struct({
+  scope: ManagedSkillScope,
+  slug: ManagedSkillSlug,
+  spaceRoot: Schema.optional(TrimmedNonEmptyString),
+  pluginId: Schema.optional(PluginId),
+  enabled: Schema.Boolean,
+});
+export type ManagedSkillSetEnabledInput = typeof ManagedSkillSetEnabledInput.Type;
+
+export const PluginPackageSource = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("git"),
+    url: TrimmedNonEmptyString,
+    ref: Schema.optional(TrimmedNonEmptyString),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("manifest"),
+  }),
+]);
+export type PluginPackageSource = typeof PluginPackageSource.Type;
+
+export const PluginPackageView = Schema.Struct({
+  id: PluginId,
+  name: TrimmedNonEmptyString,
+  version: TrimmedNonEmptyString,
+  description: Schema.String,
+  author: Schema.optional(Schema.String),
+  homepage: Schema.optional(Schema.String),
+  scope: ManagedSkillScope,
+  spaceRoot: Schema.optional(TrimmedNonEmptyString),
+  source: PluginPackageSource,
+  enabled: Schema.Boolean,
+  skills: Schema.Array(ManagedSkillSummary),
+  connectorIds: Schema.Array(McpConnectorId),
+  installedAt: Schema.String,
+  updatedAt: Schema.String,
+});
+export type PluginPackageView = typeof PluginPackageView.Type;
+
+export const PluginPackageListInput = Schema.Struct({
+  spaceRoots: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+});
+export type PluginPackageListInput = typeof PluginPackageListInput.Type;
+
+export const PluginPackageListResult = Schema.Struct({
+  packages: Schema.Array(PluginPackageView),
+});
+export type PluginPackageListResult = typeof PluginPackageListResult.Type;
+
+export const PluginPackageImportInput = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("git"),
+    url: TrimmedNonEmptyString,
+    ref: Schema.optional(TrimmedNonEmptyString),
+    scope: ManagedSkillScope,
+    spaceRoot: Schema.optional(TrimmedNonEmptyString),
+    enableConnectors: Schema.optional(Schema.Boolean),
+    overwrite: Schema.optional(Schema.Boolean),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("manifest"),
+    manifestJson: TrimmedNonEmptyString,
+    skills: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          slug: ManagedSkillSlug,
+          content: TrimmedNonEmptyString,
+        }),
+      ),
+    ),
+    scope: ManagedSkillScope,
+    spaceRoot: Schema.optional(TrimmedNonEmptyString),
+    enableConnectors: Schema.optional(Schema.Boolean),
+    overwrite: Schema.optional(Schema.Boolean),
+  }),
+]);
+export type PluginPackageImportInput = typeof PluginPackageImportInput.Type;
+
+export const PluginPackageSetEnabledInput = Schema.Struct({
+  id: PluginId,
+  enabled: Schema.Boolean,
+});
+export type PluginPackageSetEnabledInput = typeof PluginPackageSetEnabledInput.Type;
+
+export const PluginPackageDeleteInput = Schema.Struct({
+  id: PluginId,
+});
+export type PluginPackageDeleteInput = typeof PluginPackageDeleteInput.Type;
+
+export const PluginPackageRefreshInput = Schema.Struct({
+  id: PluginId,
+});
+export type PluginPackageRefreshInput = typeof PluginPackageRefreshInput.Type;
+
+export const PluginErrorCode = Schema.Literals([
+  "invalid_input",
+  "not_found",
+  "already_exists",
+  "path_out_of_bounds",
+  "transport_error",
+  "oauth_error",
+  "import_error",
+  "policy_denied",
+  "internal_error",
+]);
+export type PluginErrorCode = typeof PluginErrorCode.Type;
+
+export class PluginError extends Schema.TaggedError<PluginError>()("PluginError", {
+  code: PluginErrorCode,
+  message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {}

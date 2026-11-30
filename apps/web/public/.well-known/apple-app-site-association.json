@@ -1,0 +1,14 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "YOUR_APPLE_TEAM_ID.im.anywork.mobile",
+          "YOUR_APPLE_TEAM_ID.im.anywork.mobile.preview",
+          "YOUR_APPLE_TEAM_ID.im.anywork.mobile.dev"
+        ],
+        "components": [{ "/": "/threads/*" }]
+      }
+    ]
+  }
+}

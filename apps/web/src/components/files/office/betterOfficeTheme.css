@@ -1,0 +1,156 @@
+/*
+ * Native T3 Work theme bridge for @betteroffice/{docx,pptx,xlsx}-react editors.
+ * Strictly scoped to [data-bo-editor] so nothing leaks into host surfaces.
+ */
+
+[data-bo-editor] {
+  --bo-toolbar-rail: var(--background);
+  --bo-toolbar-surface: var(--popover);
+  --bo-toolbar-ink: var(--foreground);
+  --bo-toolbar-ink-muted: var(--muted-foreground);
+  --bo-toolbar-hover: color-mix(in srgb, var(--foreground) 7%, transparent);
+  --bo-toolbar-selected: color-mix(in srgb, var(--foreground) 12%, transparent);
+  --bo-toolbar-line: var(--border);
+  --bo-toolbar-accent: var(--primary);
+  --bo-toolbar-accent-ink: var(--primary-foreground);
+}
+
+/* ---------------- DOCX ---------------- */
+[data-bo-editor="docx"] .oox-root {
+  --doc-bg: var(--muted);
+  --doc-surface: var(--background);
+  --doc-card: var(--card);
+  --doc-bg-subtle: color-mix(in srgb, var(--muted) 70%, var(--background));
+  --doc-bg-hover: color-mix(in srgb, var(--foreground) 7%, transparent);
+  --doc-bg-input: var(--card);
+  --doc-border: var(--border);
+  --doc-border-light: var(--border);
+  --doc-border-dark: var(--border);
+  --doc-border-input: var(--border);
+  --doc-text: var(--foreground);
+  --doc-text-muted: var(--muted-foreground);
+  --doc-text-placeholder: var(--muted-foreground);
+  --doc-primary: var(--primary);
+  --doc-on-primary: var(--primary-foreground);
+  --doc-toolbar-rail: var(--background);
+  --doc-toolbar-surface: var(--popover);
+  --doc-toolbar-ink: var(--foreground);
+  --doc-toolbar-ink-muted: var(--muted-foreground);
+  --doc-toolbar-accent: var(--primary);
+  --doc-toggle-active-bg: color-mix(in srgb, var(--foreground) 12%, transparent);
+  --doc-toggle-active-fg: var(--foreground);
+}
+
+[data-bo-editor="docx"] .oox-root [data-testid="editor-toolbar"] {
+  box-shadow: none;
+  border-bottom: 1px solid var(--border);
+}
+
+/* ---------------- PPTX ---------------- */
+[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] {
+  color: var(--foreground) !important;
+  background: var(--background) !important;
+  font-family: var(--font-sans) !important;
+}
+
+/* Slide thumbnail rail & stage: align inline light-mode palette to T3 Work surfaces */
+[data-bo-editor="pptx"]
+  [data-testid="pptx-worker-editor"]
+  [style*="background: rgb(238, 241, 245)"],
+[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] [style*="background:#eef1f5"] {
+  background: color-mix(in srgb, var(--muted) 55%, var(--background)) !important;
+  border-right-color: var(--border) !important;
+  color: var(--foreground) !important;
+}
+
+[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] aside {
+  background: transparent !important;
+  color: var(--foreground) !important;
+}
+
+[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] aside button > span {
+  color: var(--muted-foreground) !important;
+}
+
+/* Slide strip action buttons (Add slide, Delete slide, Present) */
+[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] aside + div button,
+[data-bo-editor="pptx"]
+  [data-testid="pptx-worker-editor"]
+  button[style*="border: 1px solid rgb(203, 213, 225)"] {
+  background: var(--card) !important;
+  border-color: var(--border) !important;
+  color: var(--foreground) !important;
+}
+
+[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] aside + div button:hover:not(:disabled),
+[data-bo-editor="pptx"]
+  [data-testid="pptx-worker-editor"]
+  button[style*="border: 1px solid rgb(203, 213, 225)"]:hover:not(:disabled) {
+  background: var(--accent) !important;
+  color: var(--accent-foreground) !important;
+}
+
+/* Slide stage surround */
+[data-bo-editor="pptx"]
+  [data-testid="pptx-worker-editor"]
+  [style*="background: rgb(226, 232, 240)"],
+[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] [style*="background:#e2e8f0"] {
+  background: color-mix(in srgb, var(--muted) 80%, var(--background)) !important;
+}
+
+.dark
+  [data-bo-editor="pptx"]
+  [data-testid="pptx-worker-editor"]
+  [style*="background: rgb(226, 232, 240)"],
+.dark [data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] [style*="background:#e2e8f0"] {
+  background: color-mix(in srgb, var(--background) 82%, black) !important;
+}
+
+/* Speaker notes panel container & textarea */
+[data-bo-editor="pptx"] label:has([data-testid="pptx-notes-textarea"]) {
+  background: var(--background) !important;
+  border-top-color: var(--border) !important;
+  color: var(--muted-foreground) !important;
+}
+
+[data-bo-editor="pptx"] label:has([data-testid="pptx-notes-textarea"]) > span {
+  color: var(--muted-foreground) !important;
+}
+
+[data-bo-editor="pptx"] [data-testid="pptx-notes-textarea"] {
+  background: var(--card) !important;
+  color: var(--foreground) !important;
+  border-color: var(--border) !important;
+}
+
+[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] [data-testid="pptx-slide-canvas"] {
+  border-radius: 2px;
+}
+
+/* ---------------- XLSX ---------------- */
+[data-bo-editor="xlsx"] [data-testid="xlsx-toolbar"] {
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+}
+
+[data-bo-editor="xlsx"] [data-testid="xlsx-sheet-tabs"] {
+  background: color-mix(in srgb, var(--muted) 50%, var(--background)) !important;
+  border-top-color: var(--border) !important;
+  color: var(--foreground) !important;
+}
+
+[data-bo-editor="xlsx"] [data-testid="xlsx-sheet-tabs"] [role="tab"] {
+  color: var(--muted-foreground) !important;
+  border-radius: 4px 4px 0 0;
+}
+
+[data-bo-editor="xlsx"] [data-testid="xlsx-sheet-tabs"] [role="tab"][aria-selected="true"] {
+  background: var(--background) !important;
+  color: var(--foreground) !important;
+}
+
+/* Keep the in-cell text input crisp against the white spreadsheet grid in every theme. */
+[data-bo-editor="xlsx"] [data-testid="xlsx-cell-editor"] {
+  background: #ffffff !important;
+  color: #111827 !important;
+}
