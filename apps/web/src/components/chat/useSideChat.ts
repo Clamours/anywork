@@ -14,6 +14,7 @@ import { useRef } from "react";
 import { newMessageId, newThreadId } from "~/lib/utils";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { focusSideChatComposer } from "../../lib/sideChatPane";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { readThreadShell, waitForThreadShell } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
@@ -24,6 +25,16 @@ export type SideChatMessage = Pick<
   StartThreadTurnInput["message"],
   "text" | "attachments" | "context"
 > & { readonly titleSeed: string };
+
+interface SideChatDraftSeed {
+  readonly draftPrompt: string;
+}
+
+type SideChatOpenInput = SideChatMessage | SideChatDraftSeed;
+
+function isSideChatDraftSeed(input: SideChatOpenInput | undefined): input is SideChatDraftSeed {
+  return input !== undefined && "draftPrompt" in input;
+}
 
 /**
  * Starts side chats from `threadRef`, or offers none when it is null. `open` forks the
@@ -56,7 +67,7 @@ export function useSideChat(input: {
     const error = squashAtomCommandFailure(failure);
     input.onError(thrownErrorMessage(error, m) ?? fallback);
   };
-  const start = async (threadRef: ScopedThreadRef, message: SideChatMessage | undefined) => {
+  const start = async (threadRef: ScopedThreadRef, message: SideChatOpenInput | undefined) => {
     const { runtimeMode, modelSelection } = input.readSettings();
     const targetThreadId = newThreadId();
     const fork = await forkSideChat({
@@ -98,7 +109,7 @@ export function useSideChat(input: {
       }
     }
     // Send before showing the tab: closing a tab whose side chat has no run deletes it.
-    if (message) {
+    if (message && !isSideChatDraftSeed(message)) {
       const { titleSeed, ...content } = message;
       const turn = await startThreadTurn({
         environmentId: threadRef.environmentId,
@@ -117,13 +128,22 @@ export function useSideChat(input: {
         discard();
         return false;
       }
-    } else if (modelSelection !== undefined) {
-      useComposerDraftStore.getState().setModelSelection(targetRef, modelSelection);
+    } else {
+      const draftStore = useComposerDraftStore.getState();
+      if (modelSelection !== undefined) {
+        draftStore.setModelSelection(targetRef, modelSelection);
+      }
+      if (isSideChatDraftSeed(message)) {
+        draftStore.setPrompt(targetRef, message.draftPrompt);
+      }
     }
     useRightPanelStore.getState().openSideChat(threadRef, targetThreadId);
+    if (!message || isSideChatDraftSeed(message)) {
+      focusSideChatComposer(targetThreadId);
+    }
     return true;
   };
-  const open = async (message?: SideChatMessage) => {
+  const open = async (message?: SideChatOpenInput) => {
     const { threadRef } = input;
     if (!threadRef || pendingRef.current) return false;
     pendingRef.current = true;

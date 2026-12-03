@@ -36,7 +36,7 @@ export function promptLinkFor(
   return buildNewThreadLink({ prompt: trimmed, ...context, origin: configuredHostedAppUrl() });
 }
 
-export function promptLinkRepositoryOf(
+function promptLinkRepositoryOf(
   project: Pick<EnvironmentProject, "repositoryIdentity"> | undefined,
 ): PromptLinkRepository | null {
   const identity = project?.repositoryIdentity;

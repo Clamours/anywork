@@ -200,6 +200,7 @@ function ChatWithSideChatPane(props: { ran: string[] }) {
     keybindings: [
       ctrlAlt("b", "rightPanel.toggle"),
       ctrlAlt("k", "rightPanel.close"),
+      ctrlAlt("e", "sideChat.new"),
       ctrlShift("x", "thread.stop"),
     ],
     scriptKeybindings: [],
@@ -218,6 +219,7 @@ function ChatWithSideChatPane(props: { ran: string[] }) {
     commands: {
       "rightPanel.toggle": () => void props.ran.push("toggle"),
       "rightPanel.close": () => void props.ran.push("close"),
+      "sideChat.new": () => void props.ran.push("sideChat.new"),
       "thread.stop": () => void props.ran.push("stop"),
     },
     fallback: () => undefined,
@@ -237,11 +239,11 @@ it("runs right panel commands from inside a side chat pane, but not thread comma
   await using screen = await render(<ChatWithSideChatPane ran={ran} />, options);
 
   await userEvent.click(screen.getByLabelText("Message Side chat"));
-  await userEvent.keyboard("{Control>}{Alt>}BK{/Alt}{/Control}");
+  await userEvent.keyboard("{Control>}{Alt>}BKE{/Alt}{/Control}");
   await userEvent.keyboard("{Control>}{Shift>}X{/Shift}{/Control}");
   await userEvent.click(screen.getByRole("region", { name: "Conversation" }));
   await userEvent.keyboard("{Control>}{Alt>}B{/Alt}{/Control}");
   await userEvent.keyboard("q");
 
-  expect(ran).toEqual(["toggle", "close", "toggle"]);
+  expect(ran).toEqual(["toggle", "close", "sideChat.new", "toggle"]);
 });

@@ -146,6 +146,18 @@ export function isScratchProject(
   );
 }
 
+export function isBotWorkspaceProject(
+  project: { readonly workspaceRoot: string; readonly isBotWorkspace?: true },
+  botWorkspacesRoot: string | null | undefined,
+): boolean {
+  if (project.isBotWorkspace === true) return true;
+  if (botWorkspacesRoot == null) return false;
+  const normalizedRoot = normalizeProjectPathForComparison(botWorkspacesRoot);
+  const normalizedProject = normalizeProjectPathForComparison(project.workspaceRoot);
+  if (normalizedRoot.length === 0 || normalizedProject.length === 0) return false;
+  return normalizedProject === normalizedRoot || normalizedProject.startsWith(`${normalizedRoot}/`);
+}
+
 export function inferProjectTitleFromPath(value: string): string {
   const normalized = normalizeProjectPathForDispatch(value);
   const absolutePath = splitAbsolutePath(normalized);

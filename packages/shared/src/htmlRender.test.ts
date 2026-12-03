@@ -1,9 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  formatHtmlRenderSubmissionMessage,
   injectHtmlRenderBootstrap,
   readHtmlRenderImageRequest,
   readHtmlRenderLinkRequest,
+  readHtmlRenderSubmitRequest,
 } from "./htmlRender.ts";
 import { htmlRenderFromToolItem } from "./toolOutput.ts";
 
@@ -155,6 +157,70 @@ describe("readHtmlRenderImageRequest", () => {
     // An index that does not point at the clicked image falls back to that image alone.
     expect(request({ index: 0 })).toEqual({ images: [b], index: 0 });
     expect(request({ index: -1 })).toEqual({ images: [b], index: 0 });
+  });
+});
+
+describe("readHtmlRenderSubmitRequest & formatHtmlRenderSubmissionMessage", () => {
+  it("validates structured submit requests and strips prototype pollution keys", () => {
+    const payload = JSON.parse(
+      '{"jsonrpc":"2.0","id":"sub-1","method":"t3/submit","params":{"action":"deploy","label":"Deploy staging","data":{"env":"staging","tags":["web","api"],"__proto__":{"polluted":true}}}}',
+    );
+    const parsed = readHtmlRenderSubmitRequest(payload);
+    expect(parsed).toEqual({
+      id: "sub-1",
+      action: "deploy",
+      label: "Deploy staging",
+      data: { env: "staging", tags: ["web", "api"] },
+    });
+    expect(Object.prototype.hasOwnProperty.call(parsed?.data ?? {}, "__proto__")).toBe(false);
+
+    expect(
+      readHtmlRenderSubmitRequest({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "t3/submit",
+        params: {},
+      }),
+    ).toBeUndefined();
+    expect(
+      readHtmlRenderSubmitRequest({
+        jsonrpc: "2.0",
+        method: "t3/submit",
+        params: { message: "missing id" },
+      }),
+    ).toBeUndefined();
+  });
+
+  it("formats plain messages verbatim and structured submissions into readable Markdown", () => {
+    expect(formatHtmlRenderSubmissionMessage({ id: 1, message: "Use option B" }, "Choices")).toBe(
+      "Use option B",
+    );
+
+    const flat = formatHtmlRenderSubmissionMessage(
+      {
+        id: 2,
+        action: "deploy",
+        label: "Deploy staging",
+        data: { env: "staging", notify: true, regions: ["us", "eu"] },
+      },
+      "Release Plan",
+    );
+    expect(flat).toContain("**[Release Plan] Deploy staging**");
+    expect(flat).toContain("Action: `deploy`");
+    expect(flat).toContain("- **env**: staging");
+    expect(flat).toContain("- **notify**: true");
+    expect(flat).toContain("- **regions**: us, eu");
+
+    const nested = formatHtmlRenderSubmissionMessage(
+      {
+        id: 3,
+        action: "configure",
+        data: { schedule: { cron: "0 9 * * *", tz: "UTC" } },
+      },
+      "Config",
+    );
+    expect(nested).toContain("```json");
+    expect(nested).toContain('"cron": "0 9 * * *"');
   });
 });
 

@@ -2,6 +2,7 @@ import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-mes
 import {
   EnvironmentContextRecord,
   type OrchestrationMessageContext,
+  ProjectContextRecord,
   ThreadContextRecord,
 } from "@t3tools/contracts";
 import {
@@ -17,6 +18,7 @@ const TRAILING_LEGACY_CONTEXT =
   /\n*<(terminal_context|element_context|preview_annotation)>\n([\s\S]*?)\n<\/\1>\s*$/;
 
 const isThreadContextRecord = Schema.is(ThreadContextRecord);
+const isProjectContextRecord = Schema.is(ProjectContextRecord);
 const isEnvironmentContextRecord = Schema.is(EnvironmentContextRecord);
 
 type ComposerPromptHistoryMessage = Parameters<typeof resolveUserMessagePresentation>[0] & {
@@ -24,13 +26,18 @@ type ComposerPromptHistoryMessage = Parameters<typeof resolveUserMessagePresenta
   readonly context?: OrchestrationMessageContext | undefined;
 };
 
-/** Thread and machine mentions; the draft holds these records, so recall can restore their chips. */
+/** Thread, project, and machine mentions; the draft holds these records, so recall can restore their chips. */
 export interface ComposerPromptHistoryMentions {
   readonly threadContexts: ReadonlyArray<ThreadContextRecord>;
+  readonly projectContexts?: ReadonlyArray<ProjectContextRecord>;
   readonly environmentContexts: ReadonlyArray<EnvironmentContextRecord>;
 }
 
-const NO_MENTIONS: ComposerPromptHistoryMentions = { threadContexts: [], environmentContexts: [] };
+const NO_MENTIONS: ComposerPromptHistoryMentions = {
+  threadContexts: [],
+  projectContexts: [],
+  environmentContexts: [],
+};
 
 interface ComposerPromptHistoryEntry {
   readonly id: string;
@@ -147,19 +154,26 @@ export function recallComposerMessage(
 ): Pick<ComposerPromptHistoryEntry, "prompt" | "mentions"> {
   const records = message.context?.records ?? [];
   const threadRecords = records.filter(isThreadContextRecord);
+  const projectRecords = records.filter(isProjectContextRecord);
   const environmentRecords = records.filter(isEnvironmentContextRecord);
   const prompt = recallableComposerPrompt(
     message.text,
-    new Set([...threadRecords, ...environmentRecords].map((record) => record.contextId)),
+    new Set(
+      [...threadRecords, ...projectRecords, ...environmentRecords].map(
+        (record) => record.contextId,
+      ),
+    ),
   );
   // A record whose chip is gone from the text would put the chip back when written to the draft.
   const referenced = new Set<string>(
     collectComposerContextReferences(prompt).map((reference) => reference.contextId),
   );
+  const keptProjects = projectRecords.filter((record) => referenced.has(record.contextId));
   return {
     prompt,
     mentions: {
       threadContexts: threadRecords.filter((record) => referenced.has(record.contextId)),
+      ...(keptProjects.length > 0 ? { projectContexts: keptProjects } : {}),
       environmentContexts: environmentRecords.filter((record) => referenced.has(record.contextId)),
     },
   };

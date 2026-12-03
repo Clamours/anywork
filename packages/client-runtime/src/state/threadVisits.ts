@@ -22,13 +22,6 @@ interface VisitedShell {
   readonly updatedAt: string;
   readonly lastVisitedAt?: string | null | undefined;
   readonly latestRun: { readonly completedAt: string | null } | null;
-  /**
-   * When a scheduled wake the user is looking at took effect. A wake later
-   * than `updatedAt` is an update the server never sent, so the watermark
-   * advances to it, and at once: leaving within the throttle would cancel
-   * the dispatch and keep the thread marked Woke.
-   */
-  readonly wokeAt?: string | null | undefined;
 }
 
 export interface ThreadVisitTrackerOptions {
@@ -130,12 +123,9 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
         clearTimer();
         if (shell === null) return;
 
-        const shellUpdatedAtMs = Date.parse(shell.updatedAt);
-        if (Number.isNaN(shellUpdatedAtMs)) return;
-        const wokeAtMs = shell.wokeAt ? Date.parse(shell.wokeAt) : NaN;
-        const wakeIsLatest = wokeAtMs > shellUpdatedAtMs;
-        const visitedAt = wakeIsLatest && shell.wokeAt ? shell.wokeAt : shell.updatedAt;
-        const updatedAtMs = wakeIsLatest ? wokeAtMs : shellUpdatedAtMs;
+        const updatedAtMs = Date.parse(shell.updatedAt);
+        if (Number.isNaN(updatedAtMs)) return;
+        const visitedAt = shell.updatedAt;
         if (shell.lastVisitedAt === undefined) {
           options.markLocalVisit?.(ref, visitedAt);
           return;
@@ -187,7 +177,7 @@ export function createThreadVisitTracker(options: ThreadVisitTrackerOptions) {
         const hasUnseenCompletion =
           !Number.isNaN(completedAtMs) &&
           (Number.isNaN(lastVisitedAtMs) || completedAtMs > lastVisitedAtMs);
-        if (hasUnseenCompletion || wakeIsLatest || elapsed >= VISIT_DISPATCH_THROTTLE_MS) {
+        if (hasUnseenCompletion || elapsed >= VISIT_DISPATCH_THROTTLE_MS) {
           dispatch(shell, visitedAt, false);
           return;
         }

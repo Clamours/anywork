@@ -9,7 +9,11 @@ import {
 } from "@t3tools/contracts";
 import { searchableMessageSegments, searchablePlanSegments } from "@t3tools/shared/threadFindText";
 import { countThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
-import { htmlRenderFromToolItem, mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
+import {
+  htmlRenderFromToolItem,
+  mcpAppFromToolItem,
+  scheduledTaskProposalFromToolItem,
+} from "@t3tools/shared/toolOutput";
 import * as Cache from "effect/Cache";
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
@@ -435,7 +439,8 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           const { item } = yield* decode(payload);
           if (
             item.type === "dynamic_tool" &&
-            ((item.status === "completed" && htmlRenderFromToolItem(item)) ||
+            ((item.status === "completed" &&
+              (htmlRenderFromToolItem(item) || scheduledTaskProposalFromToolItem(item))) ||
               mcpAppFromToolItem(item))
           )
             embeddedResultRunIds.add(item.runId);

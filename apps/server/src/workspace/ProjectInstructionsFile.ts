@@ -14,8 +14,8 @@ import {
   type ProjectReadInstructionsResult,
 } from "@t3tools/contracts";
 
-export const PROJECT_INSTRUCTIONS_PRIMARY_FILE = "AGENTS.md";
-export const PROJECT_INSTRUCTIONS_MIRROR_FILES: ReadonlyArray<ProjectInstructionMirrorFileName> = [
+const PROJECT_INSTRUCTIONS_PRIMARY_FILE = "AGENTS.md";
+const PROJECT_INSTRUCTIONS_MIRROR_FILES: ReadonlyArray<ProjectInstructionMirrorFileName> = [
   "CLAUDE.md",
   "GEMINI.md",
 ];

@@ -60,7 +60,7 @@ describe("toolCallDiff", () => {
     }
   });
 
-  it("keeps content-only writes out of the patch and preserves empty recorded content", () => {
+  it("synthesizes unified diffs from oldStr/newStr and falls back to content only for empty files", () => {
     for (const operation of ["add", "delete"]) {
       expect(
         toolCallDiff({
@@ -75,17 +75,33 @@ describe("toolCallDiff", () => {
         },
       ]);
     }
-    expect(toolCallDiff({ fileName: "a.ts", oldStr: "before", newStr: "" })).toEqual({
-      patch: undefined,
-      content: [
-        { label: "Recorded content before", text: "before" },
-        { label: "Recorded content after", text: "" },
-      ],
-      truncated: false,
+
+    const cleared = toolCallDiff({ fileName: "a.ts", oldStr: "before\n", newStr: "" });
+    expect(cleared.content).toEqual([]);
+    expect(cleared.truncated).toBe(false);
+    const clearedRendered = getRenderablePatch(cleared.patch);
+    expect(clearedRendered?.kind).toBe("files");
+    if (clearedRendered?.kind !== "files") throw new Error("Expected a file diff");
+    expect(clearedRendered.files[0]!.deletionLines.join("")).toContain("before");
+
+    const edited = toolCallDiff({
+      fileName: "a.ts",
+      oldStr: "line1\nold\nline3\n",
+      newStr: "line1\nnew\nline3\n",
     });
-    expect(toolCallDiff({ fileName: "a.ts", newStr: "after" }).content).toEqual([
-      { label: "Recorded content after", text: "after" },
-    ]);
+    expect(edited.content).toEqual([]);
+    const editedRendered = getRenderablePatch(edited.patch);
+    expect(editedRendered?.kind).toBe("files");
+    if (editedRendered?.kind !== "files") throw new Error("Expected a file diff");
+    expect(editedRendered.files[0]!.deletionLines.join("")).toContain("old");
+    expect(editedRendered.files[0]!.additionLines.join("")).toContain("new");
+
+    const added = toolCallDiff({ fileName: "a.ts", newStr: "after\n" });
+    expect(added.content).toEqual([]);
+    const addedRendered = getRenderablePatch(added.patch);
+    expect(addedRendered?.kind).toBe("files");
+    if (addedRendered?.kind !== "files") throw new Error("Expected a file diff");
+    expect(addedRendered.files[0]!.additionLines.join("")).toContain("after");
   });
 
   it("removes transport truncation markers before converting file contents", () => {
@@ -98,10 +114,10 @@ describe("toolCallDiff", () => {
     expect(diff.truncated).toBe(true);
     expect(diff.patch).not.toContain("output truncated");
     expect(getRenderablePatch(diff.patch)?.kind).toBe("files");
-    expect(toolCallDiff({ fileName: "a.ts", newStr: `content${suffix}` })).toMatchObject({
-      content: [{ label: "Recorded content after", text: "content" }],
-      truncated: true,
-    });
+    const newOnly = toolCallDiff({ fileName: "a.ts", newStr: `content${suffix}` });
+    expect(newOnly.truncated).toBe(true);
+    expect(newOnly.patch).not.toContain("output truncated");
+    expect(getRenderablePatch(newOnly.patch)?.kind).toBe("files");
   });
 
   it("names files under the workspace relative to it in headers only", () => {

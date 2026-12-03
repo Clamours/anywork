@@ -1,4 +1,4 @@
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type { StartThreadTurnInput } from "@t3tools/client-runtime/operations";
 import {
@@ -14,6 +14,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { msg, useGT } from "gt-react-native";
+import { useRef } from "react";
 import { m } from "../../i18n/messages";
 
 import * as Dialog from "../../components/ui/Dialog";
@@ -21,6 +22,7 @@ import { uuidv4 } from "../../lib/uuid";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { setComposerDraftText, updateComposerDraftSettings } from "../../state/use-composer-drafts";
 import { waitForThreadShell } from "./threadForkNavigation";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 
@@ -29,13 +31,25 @@ export type SideChatMessage = Pick<
   "text" | "attachments" | "context"
 > & { readonly titleSeed: string };
 
+interface SideChatDraftSeed {
+  readonly draftPrompt: string;
+}
+
+type SideChatOpenInput = SideChatMessage | SideChatDraftSeed;
+
+function isSideChatDraftSeed(input: SideChatOpenInput | undefined): input is SideChatDraftSeed {
+  return input !== undefined && "draftPrompt" in input;
+}
+
 /**
- * Forks `source` at its latest stable point into a side chat, sends `message` there, and opens
- * it like any linked thread. Resolves false when the side chat did not start. `settings` are
- * what the parent's composer would send, which its thread gets only on its next send.
+ * Forks `source` at its latest stable point into a side chat, sends `message` or seeds its
+ * draft there, and opens it like any linked thread. Resolves false when the side chat did not
+ * start. `settings` are what the parent's composer would send, which its thread gets only on its
+ * next send.
  */
 export function useStartSideChat() {
   const gt = useGT();
+  const pendingRef = useRef(false);
   const forkSideChat = useAtomCommand(threadEnvironment.forkSideChat, { reportFailure: false });
   const deleteThread = useAtomCommand(threadEnvironment.delete, { reportFailure: false });
   const setRuntimeMode = useAtomCommand(threadEnvironment.setRuntimeMode, { reportFailure: false });
@@ -51,10 +65,13 @@ export function useStartSideChat() {
     Dialog.alert(gt("Side chat not started"), errorDisplayMessage(error, m) ?? fallback);
   };
 
-  return async (
+  const run = async (
     source: ScopedThreadRef,
-    message: SideChatMessage,
-    settings: { readonly runtimeMode: RuntimeMode; readonly modelSelection: ModelSelection },
+    message: SideChatOpenInput | undefined,
+    settings: {
+      readonly runtimeMode: RuntimeMode;
+      readonly modelSelection?: ModelSelection | undefined;
+    },
   ): Promise<boolean> => {
     const targetThreadId = ThreadId.make(uuidv4());
     const fork = await forkSideChat({
@@ -106,25 +123,54 @@ export function useStartSideChat() {
         return false;
       }
     }
-    const { titleSeed, ...content } = message;
-    const turn = await startTurn({
-      environmentId: source.environmentId,
-      input: {
-        threadId: targetThreadId,
-        message: { messageId: MessageId.make(uuidv4()), role: "user", ...content },
-        modelSelection: settings.modelSelection,
-        titleSeed,
-        runtimeMode: settings.runtimeMode,
-        interactionMode: "default",
-        createdAt: new Date().toISOString(),
-      },
-    });
-    if (turn._tag === "Failure") {
-      alertFailure(turn, gt("Could not send the side chat message."));
-      discard();
-      return false;
+    if (message && !isSideChatDraftSeed(message)) {
+      if (settings.modelSelection === undefined) {
+        discard();
+        return false;
+      }
+      const { titleSeed, ...content } = message;
+      const turn = await startTurn({
+        environmentId: source.environmentId,
+        input: {
+          threadId: targetThreadId,
+          message: { messageId: MessageId.make(uuidv4()), role: "user", ...content },
+          modelSelection: settings.modelSelection,
+          titleSeed,
+          runtimeMode: settings.runtimeMode,
+          interactionMode: "default",
+          createdAt: new Date().toISOString(),
+        },
+      });
+      if (turn._tag === "Failure") {
+        alertFailure(turn, gt("Could not send the side chat message."));
+        discard();
+        return false;
+      }
+    } else {
+      const draftKey = scopedThreadKey(targetRef);
+      if (settings.modelSelection !== undefined) {
+        updateComposerDraftSettings(draftKey, { modelSelection: settings.modelSelection });
+      }
+      if (isSideChatDraftSeed(message)) {
+        setComposerDraftText(draftKey, message.draftPrompt);
+      }
     }
     openLinkedThread({ environmentId: source.environmentId, threadId: targetThreadId });
     return true;
+  };
+
+  return async (
+    source: ScopedThreadRef,
+    message: SideChatOpenInput | undefined,
+    settings: {
+      readonly runtimeMode: RuntimeMode;
+      readonly modelSelection?: ModelSelection | undefined;
+    },
+  ): Promise<boolean> => {
+    if (pendingRef.current) return false;
+    pendingRef.current = true;
+    return run(source, message, settings).finally(() => {
+      pendingRef.current = false;
+    });
   };
 }

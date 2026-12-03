@@ -161,6 +161,18 @@ export function createProjectEnvironmentAtoms<R, E>(
           (result, isCurrent) => fileMetadata.rememberEntries(input.cwd, result.entries, isCurrent),
         ),
     }),
+    // Interactive typeahead variant: cancels stale in-flight RPCs as soon as the query changes.
+    searchEntriesLive: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:projects:search-entries-live",
+      tag: WS_METHODS.projectsSearchEntries,
+      staleTimeMs: 0,
+      idleTtlMs: 0,
+      execute: (input) =>
+        fileMetadata.seedAfterRead(
+          request(WS_METHODS.projectsSearchEntries, input),
+          (result, isCurrent) => fileMetadata.rememberEntries(input.cwd, result.entries, isCurrent),
+        ),
+    }),
     listEntries: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:projects:list-entries",
       tag: WS_METHODS.projectsListEntries,

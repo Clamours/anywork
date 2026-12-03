@@ -12,6 +12,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -674,6 +675,67 @@ describe("PluginManagerService", () => {
               yield* fs.readFileString(path.join(spaceClaudeDir, "scripts", "extract.py")),
             ).toContain("extract v1");
             expect(yield* fs.exists(path.join(spaceClaudeDir, "scripts", "leak.txt"))).toBe(false);
+          }).pipe(Effect.provide(pluginLayer));
+        }),
+      ).pipe(Effect.provide(testLayer));
+    },
+  );
+
+  it.effect(
+    "caches listSkills within its TTL, invalidates immediately on mutations, and refreshes after expiry",
+    () => {
+      const testLayer = makeTestLayer();
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const config = yield* ServerConfig.ServerConfig;
+          const spaceRoot = path.join(config.stateDir, "cache-space");
+          yield* fs.makeDirectory(spaceRoot, { recursive: true });
+
+          const pluginLayer = PluginManagerService.layerWithOptions({
+            personalProjectionRoots: [],
+          });
+
+          yield* Effect.gen(function* () {
+            const manager = yield* PluginManagerService.PluginManagerService;
+
+            yield* manager.upsertSkill({
+              scope: "space",
+              spaceRoot,
+              slug: decodeSkillSlug("alpha-skill"),
+              displayName: "Alpha Skill",
+              description: "First skill",
+              instructions: "Do alpha.",
+            });
+
+            const first = yield* manager.listSkills({ spaceRoots: [spaceRoot] });
+            expect(first.skills.map((s) => s.slug)).toEqual(["alpha-skill"]);
+
+            // Out-of-band disk addition is served from cache within TTL.
+            const externalDir = path.join(spaceRoot, ".agents", "skills", "external-skill");
+            yield* fs.makeDirectory(externalDir, { recursive: true });
+            yield* fs.writeFileString(
+              path.join(externalDir, "SKILL.md"),
+              "---\nname: external-skill\ndescription: Added directly on disk\n---\n\n# External\n",
+            );
+            const cached = yield* manager.listSkills({ spaceRoots: [spaceRoot] });
+            expect(cached).toBe(first);
+
+            // Advancing past the 15s TTL refreshes from disk.
+            yield* TestClock.adjust("16 seconds");
+            const refreshed = yield* manager.listSkills({ spaceRoots: [spaceRoot] });
+            expect(refreshed.skills.map((s) => s.slug)).toEqual(["alpha-skill", "external-skill"]);
+
+            // In-app mutation invalidates the cache immediately without waiting for TTL.
+            yield* manager.deleteSkill({
+              scope: "space",
+              spaceRoot,
+              slug: decodeSkillSlug("alpha-skill"),
+            });
+            const afterDelete = yield* manager.listSkills({ spaceRoots: [spaceRoot] });
+            expect(afterDelete.skills.map((s) => s.slug)).toEqual(["external-skill"]);
           }).pipe(Effect.provide(pluginLayer));
         }),
       ).pipe(Effect.provide(testLayer));

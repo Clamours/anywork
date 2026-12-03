@@ -15,13 +15,14 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { useDiffPanelStore } from "../../diffPanelStore";
+import { selectThreadDiffPanelSelection, useDiffPanelStore } from "../../diffPanelStore";
 import { type ThreadPanelPresentation } from "../../rightPanelLayout";
 import {
   selectThreadPanelOpen,
   type RightPanelSurface,
   useRightPanelStore,
 } from "../../rightPanelStore";
+import { focusSideChatComposer } from "../../lib/sideChatPane";
 import { requestWorkspaceContentFocus, requestWorkspaceFocus } from "../../lib/workspaceFocus";
 import { setActivePreviewTab } from "../../previewStateStore";
 import { isBrowserSettingsReadError } from "../../browser/openFileInPreview";
@@ -99,15 +100,20 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
 
   const openPreview = useAtomCommand(previewEnvironment.open, { reportFailure: false });
   const onToggleDiff = () => {
-    if (!isServerThread) {
+    if (!isServerThread || !activeThreadRef) {
       return;
     }
     if (!diffOpen) {
+      const selection = selectThreadDiffPanelSelection(
+        useDiffPanelStore.getState().byThreadKey,
+        activeThreadRef,
+      );
+      if (!isGitRepo && selection.kind !== "turn" && selection.kind !== "tool-call") {
+        return;
+      }
       onDiffPanelOpen?.();
     }
-    if (activeThreadRef) {
-      useRightPanelStore.getState().toggle(activeThreadRef, "diff");
-    }
+    useRightPanelStore.getState().toggle(activeThreadRef, "diff");
   };
   const onToggleDiffStable = useStableCallback(onToggleDiff);
   const createBrowserSurface = (profileId?: string) => {
@@ -209,10 +215,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
       focusTerminal(activeThreadRef, surface.activeTerminalId);
     }
     if (surface.kind === "side-chat") {
-      requestWorkspaceFocus({
-        area: "panel",
-        selector: `[data-side-chat-pane="${CSS.escape(surface.threadId)}"] [data-workspace-area="composer"] [contenteditable="true"]`,
-      });
+      focusSideChatComposer(surface.threadId);
     }
     if (surface.kind === "diff" && !diffOpen) {
       onDiffPanelOpen?.();

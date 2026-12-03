@@ -13,7 +13,7 @@ import {
   type ProviderSkillSourceKind,
 } from "./providerSkills.ts";
 
-export const CUSTOMIZE_TABS = ["connectors", "skills"] as const;
+const CUSTOMIZE_TABS = ["connectors", "skills"] as const;
 export type CustomizeTab = (typeof CUSTOMIZE_TABS)[number];
 
 export type SkillScopeFilter = "all" | "space" | "personal" | "builtin";
@@ -78,7 +78,7 @@ export function normalizeCustomizeTab(value: unknown): CustomizeTab | undefined 
   return undefined;
 }
 
-export function isInternalDevProvider(provider: {
+function isInternalDevProvider(provider: {
   readonly driver: string;
   readonly instanceId: string;
 }): boolean {

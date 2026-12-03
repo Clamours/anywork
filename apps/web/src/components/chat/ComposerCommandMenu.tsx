@@ -8,6 +8,7 @@ import {
   type EnvironmentId,
   type EnvironmentMachineKind,
   type ProjectEntry,
+  type ProjectId,
   type ProviderDriverKind,
   type ProviderInstanceId,
   type PullRequestContextMetadata,
@@ -82,6 +83,15 @@ export type ComposerCommandItem =
       id: string;
       type: "thread";
       thread: ScopedThreadRef;
+      label: string;
+      description: string;
+    }
+  | {
+      id: string;
+      type: "project";
+      environmentId: EnvironmentId;
+      projectId: ProjectId;
+      workspaceRoot: string;
       label: string;
       description: string;
     }
@@ -243,6 +253,9 @@ const ComposerCommandMenuItem = memo(function ComposerCommandMenuItem(props: {
       ) : null}
       {props.item.type === "thread" ? (
         <MessagesSquareIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
+      ) : null}
+      {props.item.type === "project" ? (
+        <FolderIcon aria-hidden="true" className="size-4 shrink-0 text-secondary-label" />
       ) : null}
       {props.item.type === "environment" ? (
         <EnvironmentMachineIcon

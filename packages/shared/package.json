@@ -3,10 +3,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./png": {
-      "types": "./src/png.ts",
-      "import": "./src/png.ts"
-    },
     "./pullRequestAnchor": {
       "types": "./src/pullRequestAnchor.ts",
       "import": "./src/pullRequestAnchor.ts"
@@ -30,6 +26,14 @@
     "./deliverables": {
       "types": "./src/deliverables.ts",
       "import": "./src/deliverables.ts"
+    },
+    "./scheduledTaskProposal": {
+      "types": "./src/scheduledTaskProposal.ts",
+      "import": "./src/scheduledTaskProposal.ts"
+    },
+    "./botStarterPatrol": {
+      "types": "./src/botStarterPatrol.ts",
+      "import": "./src/botStarterPatrol.ts"
     },
     "./orchestrationV2ThreadError": {
       "types": "./src/orchestrationV2ThreadError.ts",
@@ -62,6 +66,10 @@
     "./textDirection": {
       "types": "./src/textDirection.ts",
       "import": "./src/textDirection.ts"
+    },
+    "./textDiff": {
+      "types": "./src/textDiff.ts",
+      "import": "./src/textDiff.ts"
     },
     "./projectFavicon": {
       "types": "./src/projectFavicon.ts",

@@ -128,6 +128,8 @@ export interface DraftState {
   readonly savedRunAt: string;
   readonly weekdays: ReadonlySet<number>;
   readonly projectId: string;
+  readonly botId: string;
+  readonly silentUnlessSent: boolean;
   readonly threadId: string;
   /** The thread the form opened with, so a save can tell a cleared destination from an unbound one. */
   readonly savedThreadId: string;
@@ -331,6 +333,8 @@ export function taskToDraft(task: ScheduledTask): DraftState {
     savedRunAt: schedule.type === "once" ? schedule.runAt : "",
     weekdays,
     projectId: task.projectId,
+    botId: task.botId ?? "",
+    silentUnlessSent: task.silentUnlessSent ?? false,
     threadId: task.threadId ?? "",
     savedThreadId: task.threadId ?? "",
     threadMode: scheduledTaskThreadMode(task),

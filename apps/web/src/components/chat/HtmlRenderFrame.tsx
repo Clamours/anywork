@@ -38,6 +38,7 @@ export function HtmlRenderFrame(props: {
   readonly environmentId: EnvironmentId;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef: ScopedThreadRef | undefined;
+  readonly onSendMessage?: ((text: string) => Promise<void>) | undefined;
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
 }) {
   const gt = useGT();
@@ -91,6 +92,7 @@ export function HtmlRenderFrame(props: {
             src={src}
             title={title}
             threadRef={props.threadRef}
+            onSendMessage={props.onSendMessage}
             className="block size-full"
             containScroll
             onContentHeight={(height) => {
@@ -135,6 +137,7 @@ export function HtmlRenderFrame(props: {
               src={expandedSrc}
               htmlRender={props.htmlRender}
               threadRef={props.threadRef}
+              onSendMessage={props.onSendMessage}
               onClose={() => setExpandedSrc(null)}
             />
           ) : null}

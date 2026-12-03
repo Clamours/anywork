@@ -22,6 +22,7 @@ const CHIP_ACCENTS = [
         "pull-request",
         "skill",
         "thread",
+        "project",
         "environment",
       ].map((kind) => contextChipPresentation(kind)),
       ...[

@@ -25,15 +25,16 @@ export function WorkPageShell(props: {
   readonly headerLeft?: ReactNode;
   readonly headerRight?: ReactNode;
   readonly headerBorder?: boolean;
+  readonly hideHeader?: boolean;
   readonly width?: WorkspacePageWidth;
   readonly body?: "scroll" | "fill";
   readonly containerClassName?: string;
   readonly extra?: ReactNode;
   readonly children: ReactNode;
 }) {
-  const { body = "scroll", width = "wide", headerBorder = false } = props;
+  const { body = "scroll", width = "wide", headerBorder = false, hideHeader = false } = props;
   const hasHeaderContent = Boolean(props.headerLeft || props.headerRight);
-  const showHeader = isElectron || hasHeaderContent;
+  const showHeader = !hideHeader && (isElectron || hasHeaderContent);
   return (
     <SidebarInset
       {...workspaceAreaProps("home", 1, props.label)}
@@ -95,7 +96,7 @@ export interface WorkBreadcrumbFilterOption {
   readonly label: string;
 }
 
-/** Calm pill-shaped inline dropdown menu for space/assistant filtering on Work pages. */
+/** Inline dropdown menu for space/assistant filtering on Work pages. */
 export function WorkBreadcrumbFilter(props: {
   readonly value: string;
   readonly label: string;
@@ -108,7 +109,7 @@ export function WorkBreadcrumbFilter(props: {
     <Menu>
       <MenuTrigger
         aria-label={`${props.ariaLabel}: ${props.label}`}
-        render={<Button size="sm-pill" variant="ghost-muted" />}
+        render={<Button size="sm" variant="ghost-muted" />}
         className="group/breadcrumb-filter min-w-0 max-w-48"
       >
         <span className="min-w-0 truncate">{props.label}</span>
@@ -143,7 +144,7 @@ export function WorkBreadcrumbFilter(props: {
   );
 }
 
-export function WorkPillSearch(props: {
+export function WorkSearchInput(props: {
   readonly value: string;
   readonly onChange: (value: string) => void;
   readonly placeholder: string;
@@ -154,12 +155,11 @@ export function WorkPillSearch(props: {
   readonly onBlurEmpty?: () => void;
 }) {
   return (
-    <InputGroup variant="pill" className={cn("w-56 sm:w-64", props.className)}>
+    <InputGroup className={cn("w-56 sm:w-64", props.className)}>
       <InputGroupAddon align="inline-start">
-        <SearchIcon className="size-3.5 text-muted-foreground" aria-hidden />
+        <SearchIcon className="size-3.5" aria-hidden />
       </InputGroupAddon>
       <InputGroupInput
-        size="sm"
         type="search"
         autoFocus={props.autoFocus}
         value={props.value}
@@ -169,6 +169,7 @@ export function WorkPillSearch(props: {
         }}
         onKeyDown={(event) => {
           if (event.key === "Escape") {
+            event.preventDefault();
             props.onChange("");
             props.onBlurEmpty?.();
           }
@@ -182,6 +183,7 @@ export function WorkPillSearch(props: {
             size="icon-micro"
             variant="ghost-muted"
             aria-label={props.clearLabel}
+            onMouseDown={(event) => event.preventDefault()}
             onClick={() => props.onChange("")}
           >
             <XIcon className="size-3" aria-hidden />
@@ -219,7 +221,7 @@ export function WorkExpandableSearch(props: {
   }
 
   return (
-    <WorkPillSearch
+    <WorkSearchInput
       value={props.value}
       onChange={props.onChange}
       placeholder={props.placeholder}

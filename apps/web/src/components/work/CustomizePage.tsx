@@ -69,7 +69,14 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "../ui/empty";
 import { Input } from "../ui/input";
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -91,7 +98,7 @@ import {
   WorkBreadcrumbFilter,
   WorkPageIntro,
   WorkPageShell,
-  WorkPillSearch,
+  WorkSearchInput,
   WorkSection,
 } from "./WorkPageChrome";
 import { isScratchSpaceGroup } from "./workOutputModel";
@@ -682,18 +689,18 @@ export function CustomizePage(props?: {
                         <T>Starter templates:</T>
                       </span>
                       {skillTemplates.map((tpl) => (
-                        <button
+                        <Button
                           key={tpl.id}
-                          type="button"
+                          size="xs"
+                          variant="outline"
                           onClick={() => {
                             setCreateName(tpl.name);
                             setCreateDescription(tpl.description);
                             setCreateInstructions(tpl.instructions);
                           }}
-                          className="cursor-pointer rounded-full border border-border/65 bg-background/80 px-2.5 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground"
                         >
                           {tpl.label}
-                        </button>
+                        </Button>
                       ))}
                     </div>
                   ) : null}
@@ -1018,7 +1025,7 @@ export function CustomizePage(props?: {
                           <T>Edit</T>
                         </Button>
                         <Button
-                          variant="outline"
+                          variant="destructive-outline"
                           onClick={() => void handleDeleteManagedSkill(selectedManagedSkill)}
                         >
                           <Trash2Icon className="size-3.5" aria-hidden />
@@ -1192,7 +1199,7 @@ export function CustomizePage(props?: {
           actions={
             tab === "connectors" ? (
               <>
-                <WorkPillSearch
+                <WorkSearchInput
                   value={query}
                   onChange={setQuery}
                   placeholder={gt("Search connectors…")}
@@ -1202,7 +1209,7 @@ export function CustomizePage(props?: {
                 {canManagePackages ? (
                   <>
                     <Menu>
-                      <MenuTrigger render={<Button size="pill" variant="secondary" />}>
+                      <MenuTrigger render={<Button variant="outline" />}>
                         <DownloadIcon className="size-3.5" aria-hidden />
                         <T>Import</T>
                         <ChevronDownIcon className="size-3.5 opacity-70" aria-hidden />
@@ -1218,10 +1225,7 @@ export function CustomizePage(props?: {
                         </MenuItem>
                       </MenuPopup>
                     </Menu>
-                    <Button
-                      size="pill"
-                      onClick={() => connectorsActionsRef.current?.openAddCustom()}
-                    >
+                    <Button onClick={() => connectorsActionsRef.current?.openAddCustom()}>
                       <T>Add custom</T>
                     </Button>
                   </>
@@ -1229,7 +1233,7 @@ export function CustomizePage(props?: {
               </>
             ) : (
               <>
-                <WorkPillSearch
+                <WorkSearchInput
                   value={query}
                   onChange={setQuery}
                   placeholder={gt("Search skills…")}
@@ -1237,17 +1241,13 @@ export function CustomizePage(props?: {
                   clearLabel={gt("Clear search")}
                 />
                 {canManagePackages ? (
-                  <Button
-                    size="pill"
-                    variant="secondary"
-                    onClick={() => setImportPackageOpen(true)}
-                  >
+                  <Button variant="outline" onClick={() => setImportPackageOpen(true)}>
                     <PackageIcon className="size-3.5" aria-hidden />
                     <T>Import package</T>
                   </Button>
                 ) : null}
                 {canCreateAnySkill ? (
-                  <Button size="pill" onClick={openCreateSkillDialog}>
+                  <Button onClick={openCreateSkillDialog}>
                     <T>New skill</T>
                   </Button>
                 ) : null}
@@ -1259,7 +1259,6 @@ export function CustomizePage(props?: {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
             <ToggleGroup
-              variant="pill"
               aria-label={gt("Customize sections")}
               value={[tab]}
               onValueChange={(next) => {
@@ -1279,7 +1278,7 @@ export function CustomizePage(props?: {
             </ToggleGroup>
 
             {packages.length > 0 ? (
-              <Button size="sm-pill" variant="secondary" onClick={() => openPackageManager(null)}>
+              <Button size="sm" variant="outline" onClick={() => openPackageManager(null)}>
                 <PackageIcon className="size-3.5" aria-hidden />
                 {gt("Imported packages ({count})", { count: packages.length })}
               </Button>
@@ -1306,7 +1305,6 @@ export function CustomizePage(props?: {
               <>
                 {scopeOptions.length > 1 ? (
                   <ToggleGroup
-                    variant="pill"
                     aria-label={gt("Skill scope")}
                     value={[scopeFilter]}
                     onValueChange={(next) => {
@@ -1366,12 +1364,12 @@ export function CustomizePage(props?: {
                   return (
                     <div
                       key={skill.id}
-                      className="flex min-w-0 items-center gap-3 rounded-2xl border border-border/45 bg-card/45 px-3.5 py-3"
+                      className="flex min-w-0 items-center gap-3 rounded-2xl border border-border/60 bg-card/75 px-3.5 py-3 shadow-xs/5"
                     >
                       <button
                         type="button"
                         onClick={() => void openManagedSkillDetail(entry)}
-                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left outline-none"
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                       >
                         <SkillIcon
                           skill={{
@@ -1458,10 +1456,10 @@ export function CustomizePage(props?: {
 
           {reconciledSkills.scopeCounts.all === 0 ? (
             <Empty size="compact">
+              <EmptyMedia variant="icon">
+                <PuzzleIcon />
+              </EmptyMedia>
               <EmptyHeader className="max-w-md">
-                <EmptyMedia variant="icon">
-                  <PuzzleIcon />
-                </EmptyMedia>
                 <EmptyTitle>
                   <T>No skills discovered yet</T>
                 </EmptyTitle>
@@ -1471,50 +1469,55 @@ export function CustomizePage(props?: {
                     across all assistants automatically.
                   </T>
                 </EmptyDescription>
-                <div className="mt-4 flex justify-center gap-2">
+              </EmptyHeader>
+              <EmptyContent className="max-w-md">
+                <div className="flex flex-wrap justify-center gap-2">
                   {canCreateAnySkill ? (
-                    <Button size="pill" variant="secondary" onClick={openCreateSkillDialog}>
+                    <Button size="sm" variant="outline" onClick={openCreateSkillDialog}>
                       <PlusIcon className="size-3.5" aria-hidden />
                       <T>New skill</T>
                     </Button>
                   ) : null}
                   {canManagePackages ? (
-                    <Button
-                      size="pill"
-                      variant="secondary"
-                      onClick={() => setImportPackageOpen(true)}
-                    >
+                    <Button size="sm" variant="outline" onClick={() => setImportPackageOpen(true)}>
                       <PackageIcon className="size-3.5" aria-hidden />
                       <T>Import package</T>
                     </Button>
                   ) : null}
                   <Button
-                    size="pill"
-                    variant="secondary"
+                    size="sm"
+                    variant="outline"
                     onClick={() => void navigate({ to: "/settings/providers" })}
                   >
                     <T>Configure assistants</T>
                   </Button>
                 </div>
-              </EmptyHeader>
+              </EmptyContent>
             </Empty>
           ) : filteredSkills.totalCount === 0 ? (
-            <div className="flex flex-col items-center gap-3 py-14 text-center">
-              <p className="text-sm text-muted-foreground">
-                <T>No matching skills</T>
-              </p>
-              <Button
-                size="pill"
-                variant="secondary"
-                onClick={() => {
-                  setQuery("");
-                  setScopeFilter("all");
-                  setProviderFilter(ALL_PROVIDERS_VALUE);
-                }}
-              >
-                <T>Reset filters</T>
-              </Button>
-            </div>
+            <Empty size="compact">
+              <EmptyMedia variant="icon">
+                <PuzzleIcon />
+              </EmptyMedia>
+              <EmptyHeader className="max-w-md">
+                <EmptyTitle>
+                  <T>No matching skills</T>
+                </EmptyTitle>
+              </EmptyHeader>
+              <EmptyContent>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setQuery("");
+                    setScopeFilter("all");
+                    setProviderFilter(ALL_PROVIDERS_VALUE);
+                  }}
+                >
+                  <T>Reset filters</T>
+                </Button>
+              </EmptyContent>
+            </Empty>
           ) : filteredSkills.discovered.length > 0 ? (
             <section className="space-y-4">
               <div className="flex items-center justify-between border-b border-border/50 pb-2.5">

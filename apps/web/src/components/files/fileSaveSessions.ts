@@ -190,7 +190,3 @@ export function changeFileSaveSession(target: FileSaveTarget, contents: string):
 export function flushFileSaveSession(target: FileSaveTarget): void {
   fileSaveSessions.flush(target);
 }
-
-export function discardFileSaveSession(target: FileSaveTarget): void {
-  fileSaveSessions.discard(target);
-}

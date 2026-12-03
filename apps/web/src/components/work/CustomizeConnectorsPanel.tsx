@@ -37,6 +37,7 @@ import { pluginsEnvironment } from "../../state/plugins";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { Alert, AlertDescription } from "../ui/alert";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { CheckboxMark } from "../ui/checkbox";
@@ -716,7 +717,6 @@ export function CustomizeConnectorsPanel({
                     <T>Transport</T>
                   </span>
                   <ToggleGroup
-                    variant="pill"
                     value={[connTransportKind]}
                     onValueChange={(next) => {
                       const first = next[0];
@@ -949,9 +949,9 @@ export function CustomizeConnectorsPanel({
               <DialogPanel>
                 <div className="flex flex-col gap-3">
                   {inspectConnector.errorMessage ? (
-                    <div className="rounded-xl border border-destructive/30 bg-destructive/8 px-3 py-2 text-xs text-destructive">
-                      {inspectConnector.errorMessage}
-                    </div>
+                    <Alert variant="error">
+                      <AlertDescription>{inspectConnector.errorMessage}</AlertDescription>
+                    </Alert>
                   ) : null}
                   {inspectConnector.pluginId ? (
                     <div className="flex items-center justify-between gap-2 rounded-xl border border-border/55 bg-card/70 px-3 py-2">
@@ -1115,10 +1115,10 @@ export function CustomizeConnectorsPanel({
                 </p>
               ) : localCandidates.length === 0 ? (
                 <Empty size="compact">
+                  <EmptyMedia variant="icon">
+                    <PlugIcon />
+                  </EmptyMedia>
                   <EmptyHeader className="max-w-md">
-                    <EmptyMedia variant="icon">
-                      <PlugIcon />
-                    </EmptyMedia>
                     <EmptyTitle>
                       <T>No local MCP servers found</T>
                     </EmptyTitle>
@@ -1140,7 +1140,7 @@ export function CustomizeConnectorsPanel({
                           key={key}
                           type="button"
                           onClick={() => toggleLocalSelection(key)}
-                          className="flex w-full cursor-pointer items-start gap-2.5 rounded-xl border border-border/55 bg-card/70 px-3 py-2.5 text-left transition-colors hover:border-border"
+                          className="flex w-full cursor-pointer items-start gap-2.5 rounded-xl border border-border/55 bg-card/70 px-3 py-2.5 text-left outline-none transition-colors hover:border-border focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                         >
                           <div className="pt-0.5">
                             <CheckboxMark checked={checked} />
@@ -1240,7 +1240,7 @@ export function CustomizeConnectorsPanel({
         surface="plain"
         headerAction={
           <Button
-            size="sm-pill"
+            size="sm"
             variant="ghost-muted"
             disabled={!canManage || refreshingAll}
             onClick={() => void handleRefreshAll()}
@@ -1253,7 +1253,7 @@ export function CustomizeConnectorsPanel({
           </Button>
         }
       >
-        <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-border/45 bg-card/45 px-3.5 py-3">
+        <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/75 px-3.5 py-3 shadow-xs/5">
           <div className="flex min-w-0 items-center gap-3">
             <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-border/50 bg-card text-foreground/80">
               <ShieldCheckIcon className="size-4" aria-hidden />
@@ -1280,10 +1280,10 @@ export function CustomizeConnectorsPanel({
         {filteredConnectors.length === 0 ? (
           <div className="border-t border-border/50 pt-4">
             <Empty size="compact">
+              <EmptyMedia variant="icon">
+                <PlugIcon />
+              </EmptyMedia>
               <EmptyHeader className="max-w-md">
-                <EmptyMedia variant="icon">
-                  <PlugIcon />
-                </EmptyMedia>
                 <EmptyTitle>
                   <T>No MCP connectors configured yet</T>
                 </EmptyTitle>
@@ -1312,12 +1312,12 @@ export function CustomizeConnectorsPanel({
               return (
                 <div
                   key={connector.id}
-                  className="flex min-w-0 items-center gap-3 rounded-2xl border border-border/45 bg-card/45 px-3.5 py-3 transition-colors hover:border-border/80"
+                  className="flex min-w-0 items-center gap-3 rounded-2xl border border-border/60 bg-card/75 px-3.5 py-3 shadow-xs/5 transition-colors hover:border-border/80"
                 >
                   <button
                     type="button"
                     onClick={() => setInspectConnector(connector)}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left outline-none"
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
                     <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-border/50 bg-card text-foreground/80">
                       {connector.transport.kind === "stdio" ? (
@@ -1372,7 +1372,7 @@ export function CustomizeConnectorsPanel({
                     ) : null}
                     {canManage && needsOAuthSignIn ? (
                       <Button
-                        size="sm-pill"
+                        size="xs"
                         variant="secondary"
                         onClick={() => void handleStartOAuth(connector)}
                       >
@@ -1459,7 +1459,7 @@ export function CustomizeConnectorsPanel({
                 </div>
                 <div className="flex shrink-0 items-center gap-1.5">
                   <Button
-                    size="icon-sm-pill"
+                    size="icon-sm"
                     variant="ghost-muted"
                     aria-label={gt("Open documentation")}
                     render={<a href={entry.docsUrl} target="_blank" rel="noopener noreferrer" />}
@@ -1468,7 +1468,7 @@ export function CustomizeConnectorsPanel({
                   </Button>
                   {configuredConnector ? (
                     <Button
-                      size="sm-pill"
+                      size="sm"
                       variant="ghost-muted"
                       onClick={() => setInspectConnector(configuredConnector)}
                     >
@@ -1477,8 +1477,8 @@ export function CustomizeConnectorsPanel({
                     </Button>
                   ) : (
                     <Button
-                      size="sm-pill"
-                      variant="secondary"
+                      size="sm"
+                      variant="outline"
                       disabled={!canManage}
                       onClick={() => openNewConnectorDialog(entry)}
                     >

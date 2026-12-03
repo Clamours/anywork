@@ -21,11 +21,11 @@ import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import type { OutputFileItem } from "./workOutputModel";
 
-export function outputItemKey(item: OutputFileItem): string {
+function outputItemKey(item: OutputFileItem): string {
   return `${item.projectKey}:${item.isWorkspaceFile === false ? "ext" : "ws"}:${item.path}:${item.name}`;
 }
 
-export function OutputItemActionsMenu(props: {
+function OutputItemActionsMenu(props: {
   readonly item: OutputFileItem;
   readonly threadId: string | null;
   readonly canTrash: boolean;
@@ -126,7 +126,7 @@ export function OutputSessionSectionHeader(props: {
         type="button"
         aria-expanded={expanded}
         onClick={props.onToggle}
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
       >
         <ChevronDownIcon
           className={cn(
@@ -146,7 +146,7 @@ export function OutputSessionSectionHeader(props: {
         </span>
       </button>
       {isThread ? (
-        <div className="shrink-0 opacity-0 transition-opacity focus-within:opacity-100 group-hover/session:opacity-100">
+        <div className="shrink-0 opacity-0 transition-opacity focus-within:opacity-100 group-hover/session:opacity-100 pointer-coarse:opacity-100">
           <Button
             size="xs"
             variant="ghost-muted"
@@ -206,7 +206,7 @@ export function OutputSectionItemsList(props: {
             <button
               type="button"
               onClick={() => props.onOpen(item)}
-              className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 py-0.5 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-md py-0.5 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
               <div className={cn("flex min-w-0 flex-1 items-center gap-2.5", indentClass)}>
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-lg bg-muted/70">
@@ -288,7 +288,7 @@ export function OutputSectionItemsGrid(props: {
             <button
               type="button"
               onClick={() => props.onOpen(item)}
-              className="flex min-w-0 flex-1 cursor-pointer flex-col gap-2 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              className="flex min-w-0 flex-1 cursor-pointer flex-col gap-2 rounded-2xl text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
             >
               <div className="relative flex aspect-16/10 w-full items-center justify-center overflow-hidden rounded-2xl border border-border/55 bg-muted/55 transition-colors group-hover:border-border group-hover:bg-muted/80 dark:bg-card/85 dark:group-hover:bg-card">
                 <FileVisualThumbnail
@@ -308,7 +308,7 @@ export function OutputSectionItemsGrid(props: {
                 ) : null}
               </div>
             </button>
-            <div className="absolute top-2 right-2 z-20 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+            <div className="absolute top-2 right-2 z-20 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
               <OutputItemActionsMenu
                 item={item}
                 threadId={props.threadId}

@@ -56,7 +56,6 @@ import { revisionedQuery } from "~/state/revisionedQuery";
 import { useEnvironmentScope } from "~/state/session";
 import { shellEnvironment } from "~/state/shell";
 import { useAtomCommand } from "~/state/use-atom-command";
-import type { TurnDiffSummary } from "~/types";
 import { Button } from "../ui/button";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { MiddleTruncate } from "../ui/middle-truncate";
@@ -651,7 +650,6 @@ export function ThreadContentChangesSection(props: {
   readonly threadTitle?: string | null | undefined;
   readonly cwd: string | null;
   readonly workspaceMutationId: string | null;
-  readonly turnDiffSummaries: ReadonlyArray<TurnDiffSummary>;
   readonly officeDocuments: ReadonlyArray<ThreadOfficeDocument>;
   readonly threadContentChanges?:
     | ReadonlyArray<OrchestrationV2ThreadContentChangeEntry>
@@ -738,7 +736,6 @@ export function ThreadContentChangesSection(props: {
     officeToolItems,
     officeDocuments: props.officeDocuments,
     connectedHosts,
-    turnDiffSummaries: props.turnDiffSummaries,
     threadContentChanges,
     hostLabels: {
       word: gt("Word"),

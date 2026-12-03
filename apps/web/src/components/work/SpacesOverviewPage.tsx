@@ -41,7 +41,14 @@ import { useEnvironmentsWithScope } from "../../state/session";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "../ui/empty";
 import { Menu, MenuPopup, MenuRadioGroup, MenuRadioItem, MenuTrigger } from "../ui/menu";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { WorkExpandableSearch, WorkPageIntro, WorkPageShell } from "./WorkPageChrome";
@@ -222,7 +229,7 @@ export function SpacesOverviewPage() {
               </MenuPopup>
             </Menu>
             {canAddSpace ? (
-              <Button size="pill" onClick={() => openCommandPalette({ open: "add-project" })}>
+              <Button onClick={() => openCommandPalette({ open: "add-project" })}>
                 <T>New project</T>
               </Button>
             ) : null}
@@ -236,10 +243,10 @@ export function SpacesOverviewPage() {
         </div>
       ) : visibleSpaces.length === 0 ? (
         <Empty size="compact">
+          <EmptyMedia variant="icon">
+            <FolderKanbanIcon />
+          </EmptyMedia>
           <EmptyHeader className="max-w-md">
-            <EmptyMedia variant="icon">
-              <FolderKanbanIcon />
-            </EmptyMedia>
             <EmptyTitle>
               {spaceCards.length === 0 ? <T>No projects yet</T> : <T>No matching projects</T>}
             </EmptyTitle>
@@ -253,25 +260,27 @@ export function SpacesOverviewPage() {
                 <T>Try a different search term or clear your filter.</T>
               )}
             </EmptyDescription>
-            <div className="mt-4 flex justify-center gap-2">
-              {spaceCards.length === 0 ? (
-                canAddSpace ? (
-                  <Button
-                    size="pill"
-                    variant="outline"
-                    onClick={() => openCommandPalette({ open: "add-project" })}
-                  >
-                    <PlusIcon className="size-3.5" aria-hidden />
-                    <T>New project</T>
-                  </Button>
-                ) : null
-              ) : (
-                <Button size="pill" variant="outline" onClick={() => setQuery("")}>
-                  <T>Clear search</T>
-                </Button>
-              )}
-            </div>
           </EmptyHeader>
+          {spaceCards.length === 0 ? (
+            canAddSpace ? (
+              <EmptyContent>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => openCommandPalette({ open: "add-project" })}
+                >
+                  <PlusIcon className="size-3.5" aria-hidden />
+                  <T>New project</T>
+                </Button>
+              </EmptyContent>
+            ) : null
+          ) : (
+            <EmptyContent>
+              <Button size="sm" variant="outline" onClick={() => setQuery("")}>
+                <T>Clear search</T>
+              </Button>
+            </EmptyContent>
+          )}
         </Empty>
       ) : (
         <div
@@ -315,7 +324,7 @@ export function SpacesOverviewPage() {
                   <p className="truncate text-xs text-muted-foreground/80">{metaLine}</p>
                 </button>
 
-                <div className="absolute top-3.5 right-3.5 flex items-center gap-0.5 rounded-full bg-card/90 p-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                <div className="absolute top-3.5 right-3.5 flex items-center gap-0.5 rounded-lg bg-card/90 p-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
                   <Tooltip>
                     <TooltipTrigger
                       render={
@@ -423,7 +432,7 @@ export function SpacesOverviewPage() {
                     <button
                       type="button"
                       onClick={() => openSpaceSettings(card.group)}
-                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                     >
                       <ProjectFavicon project={card.group} className="size-4 shrink-0 opacity-75" />
                       <div className="min-w-0 flex-1">

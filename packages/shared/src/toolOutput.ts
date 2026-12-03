@@ -1,6 +1,7 @@
 import {
   isProviderSendTurnSupportedImageMimeType,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  type ScheduledTaskProposal,
 } from "@t3tools/contracts";
 import * as Predicate from "effect/Predicate";
 
@@ -9,6 +10,10 @@ import {
   readHtmlRenderReference,
   type HtmlRenderReference,
 } from "./htmlRender.ts";
+import {
+  PROPOSE_SCHEDULED_TASK_TOOL_NAME,
+  readScheduledTaskProposal,
+} from "./scheduledTaskProposal.ts";
 import {
   claudeMcpToolName,
   MCP_APP_OUTPUT_KEY,
@@ -65,6 +70,7 @@ interface CompactToolOutput {
   linkedCount?: number;
   unlinkedCount?: number;
   sentMessage?: string;
+  scheduledTaskProposal?: ScheduledTaskProposal;
   officeSummary?: CompactOfficeToolSummary;
 }
 
@@ -171,6 +177,8 @@ export function compactDynamicToolOutput(
     }
     const htmlRender = readHtmlRenderReference(data.htmlRender);
     if (htmlRender !== undefined) output.htmlRender = htmlRender;
+    const scheduledTaskProposal = readScheduledTaskProposal(data.scheduledTaskProposal);
+    if (scheduledTaskProposal !== undefined) output.scheduledTaskProposal = scheduledTaskProposal;
     const mcpApp = readMcpAppReference(data[MCP_APP_OUTPUT_KEY]);
     if (mcpApp !== undefined) output[MCP_APP_OUTPUT_KEY] = mcpApp;
     const existingOfficeSummary = readOfficeSummaryFromToolOutput(data);
@@ -279,6 +287,21 @@ export function sentMessageFromToolItem(item: {
   }
   const output = compactDynamicToolOutput(item.output);
   return output?.isError ? undefined : output?.sentMessage;
+}
+
+/** The scheduled task draft `propose_scheduled_task` returned for one-click confirmation. */
+export function scheduledTaskProposalFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}): ScheduledTaskProposal | undefined {
+  if (
+    item.toolName !== OPENCODE_CODE_MODE_TOOL_NAME &&
+    resolveT3McpToolId(item.toolName) !== PROPOSE_SCHEDULED_TASK_TOOL_NAME
+  ) {
+    return undefined;
+  }
+  const output = compactDynamicToolOutput(item.output);
+  return output?.isError ? undefined : output?.scheduledTaskProposal;
 }
 
 /** The thread-owned file `preview_recording_stop` stored for the agent. */

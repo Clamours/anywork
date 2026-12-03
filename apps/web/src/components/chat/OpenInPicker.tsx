@@ -284,8 +284,8 @@ export const OpenInPicker = memo(function OpenInPicker({
       aria-label={primaryControlLabel}
       // Tooltip replaces the button data-slot, so toolbar theming needs a separate hook.
       data-toolbar-control=""
-      size={isPanel ? "sm" : "xs"}
-      variant={isPanel ? "ghost" : "outline"}
+      size={isPanel ? "sm" : compact ? (singleOptionOnly ? "icon-sm" : "sm") : "xs"}
+      variant={isPanel || (compact && singleOptionOnly) ? "ghost" : "outline"}
       part={singleOptionOnly ? "row" : "primary"}
       panel={isPanel}
       disabled={!primaryEditorId || !openInCwd || !canOpenEditor}
@@ -302,7 +302,7 @@ export const OpenInPicker = memo(function OpenInPicker({
         <primaryOption.Icon
           aria-hidden="true"
           className={cn(
-            isPanel ? THREAD_DETAILS_PANEL_ICON_CLASS : "size-3.5",
+            isPanel ? THREAD_DETAILS_PANEL_ICON_CLASS : compact ? "size-4" : "size-3.5",
             getOpenInIconClass(primaryOption.kind),
           )}
         />

@@ -94,6 +94,10 @@ vi.mock("../../components/ui/ThemedSwitch", () => ({
   }) => <button onClick={() => onValueChange(!value)}>Toggle enabled</button>,
 }));
 vi.mock("../../state/entities", () => ({
+  useAllProjects: () => [
+    { environmentId: "environment", id: "project", title: "Project" },
+    { environmentId: "target", id: "target-project", title: "Target project" },
+  ],
   useProjects: () => [
     { environmentId: "environment", id: "project", title: "Project" },
     { environmentId: "target", id: "target-project", title: "Target project" },

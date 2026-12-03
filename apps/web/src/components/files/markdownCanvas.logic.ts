@@ -62,7 +62,7 @@ function escapeHtml(text: string): string {
     .replaceAll('"', "&quot;");
 }
 
-export function isSafeLinkHref(url: string): boolean {
+function isSafeLinkHref(url: string): boolean {
   const trimmed = url.trim();
   if (!trimmed || trimmed.startsWith("//")) return false;
   if (

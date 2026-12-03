@@ -79,8 +79,11 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { Kbd } from "~/components/ui/kbd";
 import {
   Menu,
+  MenuGroup,
+  MenuGroupLabel,
   MenuItem,
   MenuPopup,
+  MenuSeparator,
   MenuShortcut,
   MenuSub,
   MenuSubPopup,
@@ -88,6 +91,7 @@ import {
   MenuTrigger,
 } from "~/components/ui/menu";
 import { useBrowserDefaults } from "~/browser/browserDefaults";
+import { browserProfileDisplayName } from "~/browser/browserProfileLabel";
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { PanelTabCloseButton } from "~/components/ui/panel-tab-close-button";
 import { faviconUrlForOrigin } from "@t3tools/shared/favicon";
@@ -151,6 +155,9 @@ export interface RightPanelTabsProps {
   onAddDevice: () => void;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  /** Saved side questions belonging to the parent thread, for quick reopening. */
+  sideChats?: ReadonlyArray<EnvironmentThreadShell> | undefined;
+  onOpenSideChat?: ((threadId: ThreadId) => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -335,6 +342,9 @@ function RightPanelEmptyState(props: {
   onAddDevice: () => void;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  /** Saved side questions belonging to the parent thread, for quick reopening. */
+  sideChats?: ReadonlyArray<EnvironmentThreadShell> | undefined;
+  onOpenSideChat?: ((threadId: ThreadId) => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -366,6 +376,18 @@ function RightPanelEmptyState(props: {
       disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.files),
       onClick: props.onAddFiles,
     },
+    ...(props.diffAvailable
+      ? [
+          {
+            label: msg("Workspace Git"),
+            icon: FileDiff,
+            shortcut: "D",
+            available: true,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.diff),
+            onClick: props.onAddDiff,
+          },
+        ]
+      : []),
     ...(props.onAddSideChat
       ? [
           {
@@ -511,7 +533,9 @@ function RightPanelEmptyState(props: {
                           key={profile.id}
                           onClick={() => props.onAddBrowserInProfile(profile.id)}
                         >
-                          <span className="min-w-0 truncate">{profile.name}</span>
+                          <span className="min-w-0 truncate">
+                            {browserProfileDisplayName(profile, messages)}
+                          </span>
                         </MenuItem>
                       ))}
                     </MenuPopup>
@@ -537,6 +561,26 @@ function RightPanelEmptyState(props: {
             ),
           )}
         </div>
+        {props.sideChats && props.sideChats.length > 0 && props.onOpenSideChat ? (
+          <div className="mt-4 border-t border-border/60 pt-3">
+            <p className="mb-1.5 px-2.5 font-medium text-muted-foreground text-xs">
+              <T>Saved side questions</T>
+            </p>
+            <div className="flex max-h-48 flex-col gap-0.5 overflow-y-auto">
+              {props.sideChats.map((sideChat) => (
+                <button
+                  key={sideChat.id}
+                  type="button"
+                  onClick={() => props.onOpenSideChat?.(sideChat.id)}
+                  className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-2.5 text-left text-sm transition-colors hover:bg-accent/60"
+                >
+                  <MessagesSquare className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate">{sideChat.title}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -591,8 +635,8 @@ function PreviewFavicon({ capturedUrl, url }: { capturedUrl: string | null; url:
   return (
     <FaviconImage
       sources={[capturedUrl, publicProviderUrl]}
-      fallback={<Globe2 className="size-3 shrink-0" />}
-      className="size-3 shrink-0 rounded-sm object-contain"
+      fallback={<Globe2 className="size-4 shrink-0" />}
+      className="size-4 shrink-0 rounded-sm object-contain"
     />
   );
 }
@@ -637,20 +681,20 @@ function SurfaceIcon({
     case "preview":
       return <PreviewFavicon capturedUrl={previewCapturedUrl} url={previewUrl} />;
     case "diff":
-      return <FileDiff className="size-3 shrink-0" />;
+      return <FileDiff className="size-4 shrink-0" />;
     case "files":
-      return <Files className="size-3 shrink-0" />;
+      return <Files className="size-4 shrink-0" />;
     case "file":
       return (
         <PierreEntryIcon
           pathValue={surface.relativePath}
           kind="file"
           theme={theme}
-          className="size-3"
+          className="size-4"
         />
       );
     case "terminal":
-      return <TerminalSquare className="size-3 shrink-0" />;
+      return <TerminalSquare className="size-4 shrink-0" />;
     case "pull-request":
       return (
         <PullRequestSurfaceIcon
@@ -660,18 +704,18 @@ function SurfaceIcon({
         />
       );
     case "pull-requests":
-      return <PullRequestGlyph.link className="size-3 shrink-0" />;
+      return <PullRequestGlyph.link className="size-4 shrink-0" />;
     case "issue":
       return <IssueSurfaceIcon surface={surface} environmentId={environmentId} />;
     case "side-chat":
       return <SideChatTabIcon environmentId={environmentId} threadId={surface.threadId} />;
     case "device":
       return surface.target?.platform === "ios" ? (
-        <AppleIcon className="size-3 shrink-0" />
+        <AppleIcon className="size-4 shrink-0" />
       ) : surface.target?.platform === "android" ? (
-        <AndroidIcon className="size-3 shrink-0" />
+        <AndroidIcon className="size-4 shrink-0" />
       ) : (
-        <Smartphone className="size-3 shrink-0" />
+        <Smartphone className="size-4 shrink-0" />
       );
   }
 }
@@ -703,7 +747,7 @@ function SideChatTabIcon(props: { environmentId: EnvironmentId | null; threadId:
   );
   return (
     <>
-      <MessagesSquare className="size-3 shrink-0" />
+      <MessagesSquare className="size-4 shrink-0" />
       {state === null ? null : (
         <span
           className={cn(
@@ -765,13 +809,13 @@ function IssueSurfaceIcon({
           },
         }),
   ).data;
-  if (detail === null) return <CircleDotIcon className="size-3 shrink-0" />;
+  if (detail === null) return <CircleDotIcon className="size-4 shrink-0" />;
   const presentation = issueStatePresentation(detail.state);
   return (
     <presentation.Icon
       role="img"
       aria-label={presentation.label}
-      className={cn("size-3 shrink-0", presentation.toneClassName)}
+      className={cn("size-4 shrink-0", presentation.toneClassName)}
     />
   );
 }
@@ -831,13 +875,13 @@ function PullRequestSurfaceIcon({
   const sharedSummary = useSharedPullRequestSummary(resolvedEnvironmentId, reference);
   const status = linkedSnapshot ?? newestPullRequestSummary(detail, sharedSummary) ?? seed ?? null;
   if (status === null) {
-    return <PullRequestGlyph.pullRequest className="size-3 shrink-0 text-muted-foreground" />;
+    return <PullRequestGlyph.pullRequest className="size-4 shrink-0 text-muted-foreground" />;
   }
   const presentation = resolvePullRequestState({
     state: status.state,
     isDraft: status.isDraft ?? detail?.isDraft ?? seed?.isDraft ?? false,
   });
-  return <presentation.Icon className={cn("size-3 shrink-0", presentation.toneClassName)} />;
+  return <presentation.Icon className={cn("size-4 shrink-0", presentation.toneClassName)} />;
 }
 
 function SortableTabList(props: {
@@ -928,7 +972,11 @@ function RightPanelTab(
   const sideChatState = sideChatTabState(sideChatShell);
   const content = (
     <>
-      <PanelTabCloseButton label={gt("Close {title}", { title })} onClick={() => onClose(surface)}>
+      <PanelTabCloseButton
+        size="md"
+        label={gt("Close {title}", { title })}
+        onClick={() => onClose(surface)}
+      >
         <SurfaceIcon
           surface={surface}
           previewUrl={props.previewUrl}
@@ -950,7 +998,7 @@ function RightPanelTab(
             render={
               <button
                 type="button"
-                className="cursor-pointer flex size-4 shrink-0 items-center justify-center rounded-sm hover:bg-muted"
+                className="cursor-pointer flex size-5 shrink-0 items-center justify-center rounded-sm hover:bg-muted"
                 aria-label={
                   audio === "muted"
                     ? gt("Unmute {title}", { title })
@@ -964,9 +1012,9 @@ function RightPanelTab(
                 }}
               >
                 {audio === "muted" ? (
-                  <VolumeOffIcon className="size-3" />
+                  <VolumeOffIcon className="size-3.5" />
                 ) : (
-                  <Volume2Icon className="size-3" />
+                  <Volume2Icon className="size-3.5" />
                 )}
               </button>
             }
@@ -1044,10 +1092,10 @@ function RightPanelTab(
       ref={setNodeRef}
       style={{ transform: CSS.Translate.toString(transform), transition }}
       className={cn(
-        "cursor-pointer group/tab flex h-6 max-w-36 shrink-0 items-center gap-0.5 rounded-md pr-2 pl-1.5 text-xs",
+        "cursor-pointer group/tab flex h-7.5 max-w-44 shrink-0 items-center gap-1.5 rounded-md pr-2.5 pl-1.5 text-sm",
         props.ownsDesktopTitleBar && "[-webkit-app-region:no-drag]",
         props.active
-          ? "bg-accent text-foreground"
+          ? "bg-accent font-medium text-foreground"
           : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
         isDragging && "relative z-10",
       )}
@@ -1144,6 +1192,18 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
       disabledReason: messages(SURFACE_DISABLED_REASONS.files),
       onClick: props.onAddFiles,
     },
+    ...(props.diffAvailable
+      ? [
+          {
+            label: msg("Workspace Git"),
+            icon: FileDiff,
+            shortcut: "D",
+            available: true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.diff),
+            onClick: props.onAddDiff,
+          },
+        ]
+      : []),
     ...(props.onAddSideChat
       ? [
           {
@@ -1158,6 +1218,16 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
         ]
       : []),
   ] as const;
+
+  const closedSideChats =
+    props.onOpenSideChat && props.sideChats
+      ? props.sideChats.filter(
+          (sideChat) =>
+            !props.surfaces.some(
+              (surface) => surface.kind === "side-chat" && surface.threadId === sideChat.id,
+            ),
+        )
+      : [];
 
   const handleAddSurfaceMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     const action = surfaceShortcutActionForKey(addSurfaceActions, event.nativeEvent);
@@ -1422,12 +1492,12 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                     <Button
                       aria-label={gt("Add panel surface")}
                       className="shrink-0"
-                      size="icon-xs"
+                      size="icon-sm"
                       variant="ghost-muted"
                     />
                   }
                 >
-                  <Plus className="size-3.5" />
+                  <Plus className="size-4" />
                 </MenuTrigger>
                 <MenuPopup
                   align="start"
@@ -1465,7 +1535,9 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                                 key={profile.id}
                                 onClick={() => props.onAddBrowserInProfile(profile.id)}
                               >
-                                <span className="min-w-0 truncate">{profile.name}</span>
+                                <span className="min-w-0 truncate">
+                                  {browserProfileDisplayName(profile, messages)}
+                                </span>
                               </MenuItem>
                             ))}
                           </MenuSubPopup>
@@ -1485,6 +1557,25 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                       </SurfaceMenuItem>
                     );
                   })}
+                  {closedSideChats.length > 0 && props.onOpenSideChat ? (
+                    <>
+                      <MenuSeparator />
+                      <MenuGroup>
+                        <MenuGroupLabel>
+                          <T>Saved side questions</T>
+                        </MenuGroupLabel>
+                        {closedSideChats.slice(0, 8).map((sideChat) => (
+                          <MenuItem
+                            key={sideChat.id}
+                            onClick={() => props.onOpenSideChat?.(sideChat.id)}
+                          >
+                            <MessagesSquare className="size-3.5 shrink-0" />
+                            <span className="min-w-0 flex-1 truncate">{sideChat.title}</span>
+                          </MenuItem>
+                        ))}
+                      </MenuGroup>
+                    </>
+                  ) : null}
                 </MenuPopup>
               </Menu>
             ) : null}
@@ -1504,7 +1595,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                       aria-label={gt("Scroll tabs left")}
                       disabled={!tabScrollState.canScrollLeft}
                       onClick={() => scrollTabs(-1)}
-                      size="icon-xs"
+                      size="icon-sm"
                       variant="ghost"
                     >
                       <ChevronLeft />
@@ -1524,7 +1615,7 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
                       aria-label={gt("Scroll tabs right")}
                       disabled={!tabScrollState.canScrollRight}
                       onClick={() => scrollTabs(1)}
-                      size="icon-xs"
+                      size="icon-sm"
                       variant="ghost"
                     >
                       <ChevronRight />
@@ -1562,6 +1653,8 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
             onAddPullRequests={props.onAddPullRequests}
             onAddDevice={props.onAddDevice}
             onAddSideChat={props.onAddSideChat}
+            sideChats={props.sideChats}
+            onOpenSideChat={props.onOpenSideChat}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
             diffAvailable={props.diffAvailable}

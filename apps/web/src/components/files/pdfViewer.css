@@ -45,8 +45,12 @@
   display: contents;
 }
 [data-pdf-text-layer] ::selection {
-  background: #4a90e266;
+  background: color-mix(in srgb, var(--info) 35%, transparent);
 }
 [data-pdf-text-layer] .pdf-find-match {
-  background: #ffc80066;
+  background: color-mix(
+    in srgb,
+    var(--app-theme-search-match-background, oklch(0.915 0.11 85)) 50%,
+    transparent
+  );
 }

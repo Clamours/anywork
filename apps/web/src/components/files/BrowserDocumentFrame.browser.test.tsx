@@ -61,6 +61,65 @@ describe("HtmlRenderDocument", () => {
     await expect.element(viewer.getByRole("button", { name: "Next media" })).toBeVisible();
     await expect.element(viewer.getByRole("button", { name: "Previous media" })).toBeVisible();
   });
+
+  it("submits interactive forms on user click and blocks unsolicited script submissions on load", async () => {
+    const html = injectHtmlRenderBootstrap(
+      `<!doctype html><html><body>
+        <form data-t3-submit data-t3-action="deploy" data-t3-label="Deploy now">
+          <input name="target" value="staging" />
+          <button id="go" type="submit" data-t3-submitted-label="Sent">Confirm</button>
+        </form>
+        <script>
+          window.t3.submit({ action: "unsolicited", message: "should be ignored" }).catch(function(){});
+          parent.postMessage({ type: "card-booted" }, "*");
+          new MutationObserver(function() {
+            var form = document.querySelector("form");
+            var btn = document.getElementById("go");
+            if (form && form.getAttribute("data-t3-submitted") === "true" && btn) {
+              parent.postMessage({ type: "card-submitted", text: btn.textContent, disabled: btn.disabled }, "*");
+            }
+          }).observe(document.querySelector("form"), { attributes: true });
+        </script>
+      </body></html>`,
+    );
+    const src = URL.createObjectURL(new Blob([html], { type: "text/html" }));
+    using _url = { [Symbol.dispose]: () => URL.revokeObjectURL(src) };
+    const booted = vi.fn();
+    const submitted = vi.fn();
+    const messages = new AbortController();
+    using _messages = { [Symbol.dispose]: () => messages.abort() };
+    window.addEventListener(
+      "message",
+      (event) => {
+        if (event.data?.type === "card-booted") booted();
+        if (event.data?.type === "card-submitted") submitted(event.data);
+      },
+      { signal: messages.signal },
+    );
+    const onSendMessage = vi.fn<(text: string) => Promise<void>>(async () => undefined);
+    await using screen = await render(
+      <HtmlRenderDocument src={src} title="Deploy card" onSendMessage={onSendMessage} />,
+    );
+
+    await vi.waitFor(() => expect(booted).toHaveBeenCalledTimes(1));
+    expect(onSendMessage).not.toHaveBeenCalled();
+
+    await page
+      .frameLocator(screen.getByTitle("Deploy card"))
+      .getByRole("button", { name: "Confirm" })
+      .click();
+
+    await vi.waitFor(() => expect(onSendMessage).toHaveBeenCalledTimes(1));
+    expect(onSendMessage.mock.calls[0]?.[0]).toContain("**[Deploy card] Deploy now**");
+    expect(onSendMessage.mock.calls[0]?.[0]).toContain("- **target**: staging");
+    await vi.waitFor(() =>
+      expect(submitted).toHaveBeenCalledWith({
+        type: "card-submitted",
+        text: "Sent",
+        disabled: true,
+      }),
+    );
+  });
 });
 
 it("keeps the chat in place when a label far from its hidden radio is clicked", async () => {

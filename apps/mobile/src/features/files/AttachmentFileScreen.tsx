@@ -1,6 +1,6 @@
 import * as Dialog from "../../components/ui/Dialog";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { CommandId, EnvironmentId, MessageId, ThreadId } from "@t3tools/contracts";
 import {
   clampFileAttachmentUploadBytes,
   formatAttachmentSize,
@@ -16,7 +16,9 @@ import { useAttachmentDocument } from "../../lib/attachmentDocument";
 import { nativeViewerErrorMessage } from "../../lib/attachmentDownload";
 import { isFileBackedComposerAttachment } from "../../lib/composerImages";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { uuidv4 } from "../../lib/uuid";
 import { removeComposerDraftAttachment, useComposerDraft } from "../../state/use-composer-drafts";
+import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useRefreshAssetUrl } from "../../state/assets";
 import { scopedThreadKey } from "../../lib/scopedEntities";
@@ -253,6 +255,11 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
     );
   }
 
+  const htmlRenderThreadId =
+    params.htmlRender === "1" && environmentId && params.threadId?.trim()
+      ? ThreadId.make(params.threadId.trim())
+      : null;
+
   return (
     <View className="flex-1 bg-sheet">
       <AppBar title={params.name} subtitle={subtitle} onBack={handleBack} menus={[fileMenu]} />
@@ -261,6 +268,22 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
         name={params.name}
         environmentId={environmentId}
         htmlRender={params.htmlRender === "1"}
+        onSendHtmlRenderMessage={
+          environmentId && htmlRenderThreadId
+            ? async (text) => {
+                await enqueueThreadOutboxMessage({
+                  environmentId,
+                  threadId: htmlRenderThreadId,
+                  messageId: MessageId.make(uuidv4()),
+                  commandId: CommandId.make(uuidv4()),
+                  text,
+                  attachments: [],
+                  dispatchMode: "queue",
+                  createdAt: new Date().toISOString(),
+                });
+              }
+            : undefined
+        }
         nativeViewer={nativeViewer}
         nativeError={nativeError}
         onOpenNative={() => {

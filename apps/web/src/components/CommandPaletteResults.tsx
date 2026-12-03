@@ -27,6 +27,7 @@ import {
 import { getVirtualizedScrollFadeClassName } from "./ui/scroll-area";
 import { ProjectPinButton } from "./ProjectPinButton";
 import { SearchMatchHintLine, ThreadSearchMatchExcerpt } from "./ThreadSearchMatch";
+import { ThreadSearchPullRequestNumber } from "./ThreadStatusIndicators";
 
 interface CommandPaletteResultsProps {
   emptyStateMessage?: string;
@@ -35,6 +36,8 @@ interface CommandPaletteResultsProps {
   isActionsOnly: boolean;
   keybindings: ResolvedKeybindingsConfig;
   onExecuteItem: (item: CommandPaletteActionItem | CommandPaletteSubmenuItem) => void;
+  /** Active thread search query, rendered lazily for PR badges on mounted rows only. */
+  searchQuery?: string;
 }
 
 function CommandPaletteEmptyState(props: { emptyStateMessage?: string; isActionsOnly: boolean }) {
@@ -59,7 +62,11 @@ export function CommandPaletteResults(props: CommandPaletteResultsProps) {
           <CommandCollection>
             {(item) =>
               item.disabled ? (
-                <DisabledCommandPaletteResultRow item={item} key={item.value} />
+                <DisabledCommandPaletteResultRow
+                  item={item}
+                  key={item.value}
+                  searchQuery={props.searchQuery}
+                />
               ) : (
                 <CommandPaletteResultRow
                   item={item}
@@ -67,6 +74,7 @@ export function CommandPaletteResults(props: CommandPaletteResultsProps) {
                   keybindings={props.keybindings}
                   isActive={props.highlightedItemValue === item.value}
                   onExecuteItem={props.onExecuteItem}
+                  searchQuery={props.searchQuery}
                 />
               )
             }
@@ -126,14 +134,18 @@ export function CommandPaletteVirtualizedResults(props: CommandPaletteVirtualize
         initialScrollOffset={0}
         keyExtractor={(row) => row.key}
         getItemType={(row) => row.kind}
-        extraData={props.highlightedItemValue}
+        extraData={
+          props.searchQuery
+            ? `${props.highlightedItemValue ?? ""}\0${props.searchQuery}`
+            : props.highlightedItemValue
+        }
         renderItem={({ item: row }) =>
           row.kind === "label" ? (
             <div className={row.first ? undefined : "pt-1.5"}>
               <CommandListHeading>{row.label}</CommandListHeading>
             </div>
           ) : row.itemIndex === null ? (
-            <DisabledCommandPaletteResultRow item={row.item} />
+            <DisabledCommandPaletteResultRow item={row.item} searchQuery={props.searchQuery} />
           ) : (
             <CommandPaletteResultRow
               index={row.itemIndex}
@@ -141,6 +153,7 @@ export function CommandPaletteVirtualizedResults(props: CommandPaletteVirtualize
               keybindings={props.keybindings}
               isActive={props.highlightedItemValue === row.item.value}
               onExecuteItem={props.onExecuteItem}
+              searchQuery={props.searchQuery}
             />
           )
         }
@@ -201,6 +214,7 @@ function ThreadRowContext({
 
 function DisabledCommandPaletteResultRow(props: {
   item: CommandPaletteActionItem | CommandPaletteSubmenuItem;
+  searchQuery?: string | undefined;
 }) {
   return (
     <div className="flex min-h-8 select-none items-center gap-2 rounded-sm px-2 py-1.5 text-base opacity-64 sm:min-h-7 sm:text-sm">
@@ -228,6 +242,12 @@ function DisabledCommandPaletteResultRow(props: {
           <CommandPaletteTitle item={props.item} />
         </span>
       )}
+      {props.item.pullRequestSearchThread && props.searchQuery ? (
+        <ThreadSearchPullRequestNumber
+          thread={props.item.pullRequestSearchThread}
+          query={props.searchQuery}
+        />
+      ) : null}
       {props.item.titleTrailingContent}
     </div>
   );
@@ -239,6 +259,7 @@ function CommandPaletteResultRow(props: {
   isActive: boolean;
   keybindings: ResolvedKeybindingsConfig;
   onExecuteItem: (item: CommandPaletteActionItem | CommandPaletteSubmenuItem) => void;
+  searchQuery?: string | undefined;
 }) {
   const shortcutLabel = props.item.shortcutCommand
     ? shortcutLabelForCommand(props.keybindings, props.item.shortcutCommand)
@@ -293,6 +314,12 @@ function CommandPaletteResultRow(props: {
           <CommandPaletteTitle item={props.item} />
         </span>
       )}
+      {props.item.pullRequestSearchThread && props.searchQuery ? (
+        <ThreadSearchPullRequestNumber
+          thread={props.item.pullRequestSearchThread}
+          query={props.searchQuery}
+        />
+      ) : null}
       {props.item.titleTrailingContent}
       {props.item.kind === "action" && props.item.pin ? (
         <ProjectPinButton

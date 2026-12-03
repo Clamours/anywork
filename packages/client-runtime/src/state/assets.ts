@@ -331,7 +331,7 @@ export function projectFaviconResource(cwd: string, path: string | null | undefi
   return { _tag: "project-favicon" as const, cwd, ...(path ? { path } : {}) };
 }
 
-export function skillIconResource(skillPath: string, iconPath: string | null | undefined) {
+function skillIconResource(skillPath: string, iconPath: string | null | undefined) {
   return { _tag: "skill-icon" as const, skillPath, ...(iconPath ? { iconPath } : {}) };
 }
 

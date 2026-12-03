@@ -9,6 +9,9 @@ import {
 import {
   type FilePreviewScroll,
   filePreviewRestoreScrollMessage,
+  formatHtmlRenderSubmissionMessage,
+  htmlRenderErrorResult,
+  htmlRenderSubmitResult,
   isFilePreviewScrollRestored,
   readFilePreviewScroll,
   type HtmlRenderShortcut,
@@ -21,6 +24,7 @@ import {
   readHtmlRenderImageRequest,
   readHtmlRenderKeyDown,
   readHtmlRenderLinkRequest,
+  readHtmlRenderSubmitRequest,
 } from "@t3tools/shared/htmlRender";
 import {
   isMacPlatform,
@@ -51,6 +55,7 @@ import { useOpenChangeRequestLink } from "~/lib/openPullRequestLink";
 import { readLocalApi } from "~/localApi";
 import { cn } from "~/lib/utils";
 import { primaryServerKeybindingsAtom, serverEnvironment } from "~/state/server";
+import { toastManager } from "~/components/ui/toast";
 
 /**
  * The page reports the keys, and a page script can report any key it likes,
@@ -306,6 +311,8 @@ export function HtmlRenderDocument(props: {
   readonly className?: string;
   readonly threadRef?: ScopedThreadRef | undefined;
   readonly onContentHeight?: (height: number) => void;
+  /** Sends a structured interactive card submission directly to the thread. */
+  readonly onSendMessage?: ((text: string) => Promise<void>) | undefined;
   /** Keeps the page's scrollIntoView calls from scrolling the host, for frames inline in the chat. */
   readonly containScroll?: boolean | undefined;
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
@@ -313,6 +320,7 @@ export function HtmlRenderDocument(props: {
 }) {
   const theme = useHtmlRenderTheme();
   const frameRef = useRef<HTMLIFrameElement>(null);
+  const submittingRef = useRef(false);
   const [src] = useState(
     () =>
       `${props.src.split("#", 1)[0]}${htmlRenderThemeFragment(theme)}${props.containScroll ? HTML_RENDER_CONTAIN_SCROLL_FRAGMENT : ""}`,
@@ -432,6 +440,48 @@ export function HtmlRenderDocument(props: {
     const imageRequest = readHtmlRenderImageRequest(event.data);
     if (imageRequest !== undefined) {
       setExpandedImage({ images: [...imageRequest.images], index: imageRequest.index });
+      return;
+    }
+    const submitRequest = readHtmlRenderSubmitRequest(event.data);
+    if (submitRequest !== undefined) {
+      if (!props.onSendMessage) {
+        frame.contentWindow?.postMessage(
+          htmlRenderErrorResult(submitRequest.id, "Interactive submission is unavailable here."),
+          "*",
+        );
+        return;
+      }
+      if (submittingRef.current) {
+        frame.contentWindow?.postMessage(
+          htmlRenderErrorResult(submitRequest.id, "A submission is already in progress."),
+          "*",
+        );
+        return;
+      }
+      submittingRef.current = true;
+      const text = formatHtmlRenderSubmissionMessage(submitRequest, props.title);
+      void props
+        .onSendMessage(text)
+        .then(() => {
+          frame.contentWindow?.postMessage(htmlRenderSubmitResult(submitRequest.id), "*");
+        })
+        .catch((cause: unknown) => {
+          const errorMessage =
+            cause instanceof Error && cause.message.trim().length > 0
+              ? cause.message
+              : "Could not submit card response.";
+          frame.contentWindow?.postMessage(
+            htmlRenderErrorResult(submitRequest.id, errorMessage),
+            "*",
+          );
+          toastManager.add({
+            type: "error",
+            title: errorMessage,
+          });
+        })
+        .finally(() => {
+          submittingRef.current = false;
+        });
     }
   });
   // Attach at commit because a fast page may post its initial height before passive effects run.

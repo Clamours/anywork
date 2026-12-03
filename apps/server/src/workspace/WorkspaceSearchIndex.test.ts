@@ -626,6 +626,40 @@ it.effect("answers from the last symlink scan while a slow rescan runs", () =>
   ).pipe(Effect.provide(testLayer)),
 );
 
+it.effect("returns empty symlinks when a slow initial scan exceeds the cold wait budget", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      if ((yield* HostProcess.Platform) === "win32") return;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3code-symlink-cold-" });
+      yield* fileSystem.writeFileString(path.join(cwd, "a.ts"), "");
+      yield* fileSystem.symlink("a.ts", path.join(cwd, "cold-link.ts"));
+      fakeSymlinkFinder([]);
+
+      const gate = yield* Deferred.make<void>();
+      const vcsProcess = yield* VcsProcess.VcsProcess;
+      const searchIndex = yield* WorkspaceSearchIndex.make(cwd).pipe(
+        Effect.provideService(VcsProcess.VcsProcess, {
+          ...vcsProcess,
+          run: (input) =>
+            input.operation === "WorkspaceSearchIndex.listGitIgnored"
+              ? Deferred.await(gate).pipe(Effect.andThen(vcsProcess.run(input)))
+              : vcsProcess.run(input),
+        }),
+      );
+
+      const coldCall = yield* Effect.forkChild(listedPaths(searchIndex));
+      yield* TestClock.adjust("50 millis");
+      expect(yield* Fiber.join(coldCall)).toEqual([]);
+
+      // The forked background scan finishes once unblocked, populating subsequent queries.
+      yield* Deferred.succeed(gate, undefined);
+      expect(yield* listedPaths(searchIndex)).toEqual(["cold-link.ts"]);
+    }),
+  ).pipe(Effect.provide(testLayer)),
+);
+
 it.effect("keeps symlinks once the watcher subscribes after starting late", () =>
   Effect.scoped(
     Effect.gen(function* () {

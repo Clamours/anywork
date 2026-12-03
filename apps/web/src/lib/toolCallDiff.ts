@@ -1,4 +1,5 @@
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
+import { buildUnifiedDiffPatch } from "@t3tools/shared/textDiff";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../i18n/messages";
@@ -103,16 +104,32 @@ export function toolCallDiff(
   resolve: MessageResolver = m,
 ) {
   const diff = recordedText(item.diffStr);
-  const operation = item.changes?.[0]?.operation;
+  const change = item.changes?.[0];
+  const operation = change?.operation;
   const emptyContent = diff.text === "" ? "" : undefined;
   const before = recordedText(item.oldStr ?? (operation === "delete" ? emptyContent : undefined));
   const after = recordedText(item.newStr ?? (operation === "add" ? emptyContent : undefined));
+  const recordedPatch = toolCallPatch({
+    ...item,
+    ...(diff.text === undefined ? {} : { diffStr: diff.text }),
+  });
+  const synthesizedPatch =
+    recordedPatch?.trim() || (before.text === undefined && after.text === undefined)
+      ? undefined
+      : buildUnifiedDiffPatch({
+          oldPath: change?.oldPath ?? item.fileName,
+          newPath: change?.path ?? item.fileName,
+          ...(before.text === undefined ? {} : { oldText: before.text }),
+          ...(after.text === undefined ? {} : { newText: after.text }),
+          ...(operation === undefined ? {} : { operation }),
+        });
+  const patch = relativeHeaderPaths(
+    recordedPatch?.trim() ? recordedPatch : (synthesizedPatch ?? recordedPatch),
+    workspaceRoot,
+  );
   return {
-    patch: relativeHeaderPaths(
-      toolCallPatch({ ...item, ...(diff.text === undefined ? {} : { diffStr: diff.text }) }),
-      workspaceRoot,
-    ),
-    content: diff.text?.trim()
+    patch,
+    content: patch?.trim()
       ? []
       : [
           { label: resolve(msg("Recorded content before")), text: before.text },

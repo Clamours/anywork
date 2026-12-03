@@ -389,6 +389,16 @@ export function ComposerContextSheet(props: {
                 ) : null}
               </View>
             ) : null}
+            {record.kind === "project" ? (
+              <View className="gap-3">
+                <ContextField label={gt("Project", { $context: "noun" })} value={record.title} />
+                <ContextField
+                  label={gt("Path", { $context: "file path" })}
+                  value={record.workspaceRoot}
+                  code
+                />
+              </View>
+            ) : null}
             {record.kind === "environment" ? (
               <ContextField label={gt("Machine", { $context: "computer" })} value={record.label} />
             ) : null}

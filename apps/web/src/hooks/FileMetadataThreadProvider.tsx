@@ -1,6 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { OrchestrationV2ThreadProjection, ScopedThreadRef } from "@t3tools/contracts";
-import { resolveWorkspaceFilePath } from "@t3tools/shared/path";
+import type { OrchestrationV2ThreadContentChangeEntry, ScopedThreadRef } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { createContext, useEffect, useRef, type ReactNode } from "react";
 
@@ -14,10 +13,10 @@ const EMPTY_RETENTION = Atom.make(undefined);
 export function FileMetadataThreadProvider(props: {
   threadRef: ScopedThreadRef | null;
   cwd: string | undefined;
-  checkpoints: OrchestrationV2ThreadProjection["checkpoints"] | undefined;
+  contentChanges: ReadonlyArray<OrchestrationV2ThreadContentChangeEntry> | undefined;
   children?: ReactNode;
 }) {
-  const { threadRef, cwd, checkpoints, children } = props;
+  const { threadRef, cwd, contentChanges, children } = props;
   useAtomValue(threadRef ? projectEnvironment.fileMetadataThread(threadRef) : EMPTY_RETENTION);
   const invalidate = useAtomCommand(projectEnvironment.invalidateFileMetadata, {
     reportFailure: false,
@@ -26,17 +25,17 @@ export function FileMetadataThreadProvider(props: {
     environmentId: ScopedThreadRef["environmentId"];
     threadId: ScopedThreadRef["threadId"];
     cwd: string;
-    checkpoints: OrchestrationV2ThreadProjection["checkpoints"];
+    contentChanges: ReadonlyArray<OrchestrationV2ThreadContentChangeEntry>;
   } | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- invalidates the server file metadata cache for files whose checkpoints changed
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- invalidates the server file metadata cache when thread content changes update
   useEffect(() => {
-    if (!threadRef || !cwd || !checkpoints) {
+    if (!threadRef || !cwd || !contentChanges) {
       previous.current = null;
       return;
     }
     const before = previous.current;
-    previous.current = { ...threadRef, cwd, checkpoints };
+    previous.current = { ...threadRef, cwd, contentChanges };
     if (
       !before ||
       before.environmentId !== threadRef.environmentId ||
@@ -44,20 +43,21 @@ export function FileMetadataThreadProvider(props: {
       before.cwd !== cwd
     )
       return;
-    const oldById = new Map(before.checkpoints.map((checkpoint) => [checkpoint.id, checkpoint]));
+    const oldById = new Map(before.contentChanges.map((entry) => [entry.id, entry]));
     const paths = new Set<string>();
-    for (const checkpoint of checkpoints) {
-      const old = oldById.get(checkpoint.id);
-      oldById.delete(checkpoint.id);
-      if (old?.files === checkpoint.files && old?.status === checkpoint.status) continue;
-      for (const file of checkpoint.files) paths.add(resolveWorkspaceFilePath(file.path, cwd));
-      for (const file of old?.files ?? []) paths.add(resolveWorkspaceFilePath(file.path, cwd));
+    for (const entry of contentChanges) {
+      const old = oldById.get(entry.id);
+      oldById.delete(entry.id);
+      if (old?.updatedAt === entry.updatedAt && old?.sizeBytes === entry.sizeBytes) continue;
+      if (entry.localPath) paths.add(entry.localPath);
+      if (old?.localPath) paths.add(old.localPath);
     }
-    for (const checkpoint of oldById.values())
-      for (const file of checkpoint.files) paths.add(resolveWorkspaceFilePath(file.path, cwd));
+    for (const entry of oldById.values()) {
+      if (entry.localPath) paths.add(entry.localPath);
+    }
     if (paths.size > 0)
       void invalidate({ environmentId: threadRef.environmentId, input: { paths: [...paths] } });
-  }, [threadRef, cwd, checkpoints, invalidate]);
+  }, [threadRef, cwd, contentChanges, invalidate]);
 
   return <FileMetadataThreadContext value={threadRef}>{children}</FileMetadataThreadContext>;
 }

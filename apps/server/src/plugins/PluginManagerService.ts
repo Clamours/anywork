@@ -31,6 +31,7 @@ import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { isRecordObject } from "@t3tools/shared/mcpHub";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 import { extractSkillIconFrontmatter } from "@t3tools/shared/skillIconMetadata";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -66,6 +67,8 @@ import { probeSkillDirectoryIconMetadata } from "./SkillIconDiscovery.ts";
 
 const GIT_CLONE_TIMEOUT = Duration.seconds(45);
 const GIT_REF_PATTERN = /^[a-zA-Z0-9._/-]{1,128}$/;
+const LIST_CACHE_TTL_MS = 15_000;
+const LIST_CACHE_MAX_ENTRIES = 16;
 
 type InstallableSkillSource =
   | {
@@ -135,7 +138,7 @@ interface ParsedSkillMarkdown {
   readonly requiredConnectorIds: ReadonlyArray<McpConnectorId>;
 }
 
-export function parseManagedSkillMarkdown(raw: string, fallbackSlug: string): ParsedSkillMarkdown {
+function parseManagedSkillMarkdown(raw: string, fallbackSlug: string): ParsedSkillMarkdown {
   const match = FRONTMATTER_PATTERN.exec(raw);
   let description = "";
   let frontmatterName: string | undefined;
@@ -184,7 +187,7 @@ export function parseManagedSkillMarkdown(raw: string, fallbackSlug: string): Pa
   };
 }
 
-export function renderManagedSkillMarkdown(input: {
+function renderManagedSkillMarkdown(input: {
   readonly slug: string;
   readonly displayName: string;
   readonly description: string;
@@ -387,9 +390,7 @@ export class PluginManagerService extends Context.Service<
   }
 >()("t3/plugins/PluginManagerService") {}
 
-export const make = Effect.fn("PluginManagerService.make")(function* (
-  options: PluginManagerOptions = {},
-) {
+const make = Effect.fn("PluginManagerService.make")(function* (options: PluginManagerOptions = {}) {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -416,6 +417,43 @@ export const make = Effect.fn("PluginManagerService.make")(function* (
   });
   const writeSemaphore = yield* Semaphore.make(1);
 
+  let listCacheGeneration = 0;
+  const skillsListCache = new Map<
+    string,
+    { readonly expiresAtMs: number; readonly result: ManagedSkillListResult }
+  >();
+  const packagesListCache = new Map<
+    string,
+    { readonly expiresAtMs: number; readonly result: PluginPackageListResult }
+  >();
+
+  const invalidateListCaches = (): void => {
+    listCacheGeneration += 1;
+    skillsListCache.clear();
+    packagesListCache.clear();
+  };
+
+  const makeSpaceRootsCacheKey = (spaceRoots: ReadonlyArray<string> | undefined): string => {
+    if (!spaceRoots || spaceRoots.length === 0) return "";
+    return [...new Set(spaceRoots.map((root) => path.resolve(root)))].sort().join("\0");
+  };
+
+  const setBoundedCacheEntry = <T>(
+    cache: Map<string, { readonly expiresAtMs: number; readonly result: T }>,
+    key: string,
+    expiresAtMs: number,
+    result: T,
+  ): void => {
+    cache.delete(key);
+    if (cache.size >= LIST_CACHE_MAX_ENTRIES) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey !== undefined) {
+        cache.delete(oldestKey);
+      }
+    }
+    cache.set(key, { expiresAtMs, result });
+  };
+
   const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
   const writeAtomic = (filePath: string, contents: string) =>
@@ -431,6 +469,7 @@ export const make = Effect.fn("PluginManagerService.make")(function* (
         yield* fileSystem.makeDirectory(pluginsRoot, { recursive: true });
         const current = yield* Ref.get(registryRef);
         yield* writeAtomic(registryPath, encodeStoredRegistry(current));
+        invalidateListCaches();
       }).pipe(
         Effect.mapError(
           (cause) =>
@@ -702,6 +741,14 @@ export const make = Effect.fn("PluginManagerService.make")(function* (
   const listSkills: PluginManagerService["Service"]["listSkills"] = Effect.fn(
     "PluginManagerService.listSkills",
   )(function* (input) {
+    const cacheKey = makeSpaceRootsCacheKey(input.spaceRoots);
+    const nowMs = yield* Clock.currentTimeMillis;
+    const cached = skillsListCache.get(cacheKey);
+    if (cached && cached.expiresAtMs > nowMs) {
+      return cached.result;
+    }
+
+    const generation = listCacheGeneration;
     const registry = yield* Ref.get(registryRef);
     const disabledPersonal = new Set(registry.disabledPersonalSkills);
     const collected: Array<ManagedSkillSummary> = [];
@@ -749,7 +796,12 @@ export const make = Effect.fn("PluginManagerService.make")(function* (
     }
 
     collected.sort((a, b) => a.slug.localeCompare(b.slug));
-    return { skills: collected };
+    const result: ManagedSkillListResult = { skills: collected };
+    if (listCacheGeneration === generation) {
+      const storedAtMs = yield* Clock.currentTimeMillis;
+      setBoundedCacheEntry(skillsListCache, cacheKey, storedAtMs + LIST_CACHE_TTL_MS, result);
+    }
+    return result;
   });
 
   const getSkill: PluginManagerService["Service"]["getSkill"] = Effect.fn(
@@ -885,6 +937,7 @@ export const make = Effect.fn("PluginManagerService.make")(function* (
       enabled,
       sourceDir: targetDir,
     });
+    invalidateListCaches();
 
     return yield* getSkill({
       scope: input.scope,
@@ -940,6 +993,7 @@ export const make = Effect.fn("PluginManagerService.make")(function* (
       }));
       yield* persistRegistry();
     }
+    invalidateListCaches();
   });
 
   const setSkillEnabled: PluginManagerService["Service"]["setSkillEnabled"] = Effect.fn(
@@ -978,6 +1032,7 @@ export const make = Effect.fn("PluginManagerService.make")(function* (
         enabled: pkg.enabled && input.enabled,
         sourceDir: skillDir,
       });
+      invalidateListCaches();
       const detail = yield* getSkill({
         scope: pkg.scope,
         slug: input.slug,
@@ -1031,6 +1086,7 @@ export const make = Effect.fn("PluginManagerService.make")(function* (
         enabled: input.enabled,
         sourceDir: targetDir,
       });
+      invalidateListCaches();
 
       const updated = yield* getSkill({
         scope: "space",
@@ -1057,6 +1113,7 @@ export const make = Effect.fn("PluginManagerService.make")(function* (
       enabled: input.enabled,
       sourceDir: targetDir,
     });
+    invalidateListCaches();
 
     const updated = yield* getSkill({
       scope: "personal",
@@ -1100,6 +1157,14 @@ export const make = Effect.fn("PluginManagerService.make")(function* (
   const listPackages: PluginManagerService["Service"]["listPackages"] = Effect.fn(
     "PluginManagerService.listPackages",
   )(function* (input) {
+    const cacheKey = makeSpaceRootsCacheKey(input.spaceRoots);
+    const nowMs = yield* Clock.currentTimeMillis;
+    const cached = packagesListCache.get(cacheKey);
+    if (cached && cached.expiresAtMs > nowMs) {
+      return cached.result;
+    }
+
+    const generation = listCacheGeneration;
     const registry = yield* Ref.get(registryRef);
     const filterSpaces =
       input.spaceRoots && input.spaceRoots.length > 0
@@ -1113,7 +1178,12 @@ export const make = Effect.fn("PluginManagerService.make")(function* (
     );
     const packages = yield* Effect.forEach(visible, buildPackageView);
     packages.sort((a, b) => a.name.localeCompare(b.name));
-    return { packages };
+    const result: PluginPackageListResult = { packages };
+    if (listCacheGeneration === generation) {
+      const storedAtMs = yield* Clock.currentTimeMillis;
+      setBoundedCacheEntry(packagesListCache, cacheKey, storedAtMs + LIST_CACHE_TTL_MS, result);
+    }
+    return result;
   });
 
   const installParsedBundle = Effect.fn("PluginManagerService.installParsedBundle")(
@@ -1745,6 +1815,7 @@ export const make = Effect.fn("PluginManagerService.make")(function* (
     }
 
     yield* mcpHub.setPluginConnectorsEnabled(updated.id, input.enabled);
+    invalidateListCaches();
     return yield* buildPackageView(updated);
   });
 

@@ -13,7 +13,6 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 
 import type { ComposerThreadTarget, DraftId } from "../../composerDraftStore";
 import { useT3ProjectFileScripts } from "../../hooks/useT3ProjectFileScripts";
-import type { TurnDiffSummary } from "../../types";
 import { type EnvMode, type EnvironmentOption } from "../BranchToolbar.logic";
 import { BranchToolbar } from "../BranchToolbar";
 import GitActionsControl from "../GitActionsControl";
@@ -85,7 +84,6 @@ interface ThreadDetailsPanelProps extends Pick<
   onComposerFocusRequest: () => void;
   onOpenChanges?: () => void;
   threadTitle?: string | null | undefined;
-  turnDiffSummaries?: ReadonlyArray<TurnDiffSummary>;
   officeDocuments?: ReadonlyArray<ThreadOfficeDocument>;
   threadContentChanges?: ReadonlyArray<OrchestrationV2ThreadContentChangeEntry> | undefined;
   threadContentChangesTruncated?: boolean | undefined;
@@ -100,7 +98,6 @@ interface ThreadDetailsPanelProps extends Pick<
   usage: ThreadDetailsUsageInput;
 }
 
-const EMPTY_TURN_DIFF_SUMMARIES: ReadonlyArray<TurnDiffSummary> = [];
 const EMPTY_OFFICE_DOCUMENTS: ReadonlyArray<ThreadOfficeDocument> = [];
 
 export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
@@ -175,7 +172,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
           scripts: false,
           branch: false,
           pullRequests: false,
-          git: false,
+          git: props.isGitRepo && Boolean(props.gitCwd) && visible.changes && !props.draftId,
         };
         return (
           <>
@@ -251,7 +248,7 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                     {show.git && props.gitCwd ? (
                       <GitActionsControl
                         compact={density !== "full"}
-                        showActions={visible.gitActions}
+                        showActions={false}
                         showChanges={visible.changes}
                         gitCwd={props.gitCwd}
                         workspaceMutationId={props.workspaceMutationId}
@@ -271,7 +268,6 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
                   threadTitle={props.threadTitle}
                   cwd={props.gitCwd}
                   workspaceMutationId={props.workspaceMutationId}
-                  turnDiffSummaries={props.turnDiffSummaries ?? EMPTY_TURN_DIFF_SUMMARIES}
                   officeDocuments={props.officeDocuments ?? EMPTY_OFFICE_DOCUMENTS}
                   threadContentChanges={props.threadContentChanges}
                   threadContentChangesTruncated={props.threadContentChangesTruncated}

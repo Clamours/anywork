@@ -43,7 +43,14 @@ import { buildThreadRouteParams } from "../../threadRoutes";
 import { requestThreadOutputReveal } from "../chat/threadOutputRevealStore";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Button } from "../ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from "../ui/empty";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
@@ -56,7 +63,7 @@ import {
   WorkBreadcrumbFilter,
   WorkPageIntro,
   WorkPageShell,
-  WorkPillSearch,
+  WorkSearchInput,
 } from "./WorkPageChrome";
 import {
   filterAndSortOutputItems,
@@ -69,7 +76,6 @@ import {
 
 const INITIAL_SPACES_TO_SCAN = 8;
 const MAX_SPACES_TO_SCAN = 48;
-const MAX_FILES_PER_SPACE = 160;
 const ALL_SPACES_VALUE = "__all__";
 
 const outputsManagePermissionsAtom = environmentAtomList(
@@ -94,18 +100,6 @@ function SpaceOutputsLoader(props: {
   const workspaceRoot = member?.workspaceRoot ?? null;
   const access = useFilesystemReadAccess(environmentId, messages);
   const ready = environmentId !== null && workspaceRoot !== null && access.canReadFiles;
-  const query = useEnvironmentQuery(
-    ready
-      ? revisionedQuery(
-          projectEnvironment.searchEntries({
-            environmentId,
-            input: { cwd: workspaceRoot, query: "", limit: MAX_FILES_PER_SPACE },
-          }),
-          String(props.refreshTick),
-        )
-      : null,
-    messages,
-  );
   const trackedQuery = useEnvironmentQuery(
     ready
       ? revisionedQuery(
@@ -120,17 +114,16 @@ function SpaceOutputsLoader(props: {
   );
 
   const items =
-    ready && (query.data || trackedQuery.data)
+    ready && trackedQuery.data
       ? toOutputFileItems({
           projectKey: props.routeProjectKey,
           projectDisplayName: props.group.displayName,
           environmentId,
           workspaceRoot,
-          entries: query.data?.entries ?? [],
-          trackedOutputs: trackedQuery.data?.outputs,
+          trackedOutputs: trackedQuery.data.outputs,
         })
       : [];
-  const loading = access.isPending || query.isPending || trackedQuery.isPending;
+  const loading = access.isPending || trackedQuery.isPending;
 
   const reportResult = useStableCallback(props.onResult);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- aggregates per-space query results into the parent library view after commit
@@ -375,7 +368,7 @@ export function OutputsLibraryPage() {
           type="button"
           aria-expanded={expanded}
           onClick={() => toggleProjectCollapsed(projectGroup.projectKey)}
-          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         >
           <ChevronDownIcon
             className={cn(
@@ -392,11 +385,9 @@ export function OutputsLibraryPage() {
           <span className="truncate text-sm font-medium text-foreground">
             {projectGroup.projectDisplayName}
           </span>
-          <span className="shrink-0 rounded-full bg-muted/75 px-2 py-0.5 text-2xs tabular-nums text-muted-foreground">
-            {countLabel}
-          </span>
+          <span className="shrink-0 text-xs tabular-nums text-muted-foreground">{countLabel}</span>
         </button>
-        <div className="shrink-0 opacity-0 transition-opacity focus-within:opacity-100 group-hover/project:opacity-100">
+        <div className="shrink-0 opacity-0 transition-opacity focus-within:opacity-100 group-hover/project:opacity-100 pointer-coarse:opacity-100">
           <Button
             size="xs"
             variant="ghost-muted"
@@ -432,7 +423,7 @@ export function OutputsLibraryPage() {
         <WorkPageIntro
           title={<T>Outputs</T>}
           actions={
-            <WorkPillSearch
+            <WorkSearchInput
               value={query}
               onChange={setQuery}
               placeholder={gt("Search files, chats, or projects…")}
@@ -444,7 +435,6 @@ export function OutputsLibraryPage() {
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <ToggleGroup
-            variant="pill"
             aria-label={gt("Document categories")}
             value={[category]}
             onValueChange={(next) => {
@@ -477,7 +467,6 @@ export function OutputsLibraryPage() {
               />
             ) : null}
             <ToggleGroup
-              variant="pill"
               aria-label={gt("Outputs layout")}
               value={[viewMode]}
               onValueChange={(next) => {
@@ -499,10 +488,10 @@ export function OutputsLibraryPage() {
       <div className="flex flex-col gap-4">
         {spaces.length === 0 ? (
           <Empty size="compact">
+            <EmptyMedia variant="icon">
+              <LayersIcon />
+            </EmptyMedia>
             <EmptyHeader className="max-w-md">
-              <EmptyMedia variant="icon">
-                <LayersIcon />
-              </EmptyMedia>
               <EmptyTitle>
                 <T>No projects connected yet</T>
               </EmptyTitle>
@@ -512,24 +501,24 @@ export function OutputsLibraryPage() {
                   and PDFs here.
                 </T>
               </EmptyDescription>
-              <div className="mt-4 flex justify-center">
-                <Button
-                  size="pill"
-                  variant="outline"
-                  onClick={() => openCommandPalette({ open: "add-project" })}
-                >
-                  <PlusIcon className="size-3.5" aria-hidden />
-                  <T>New project</T>
-                </Button>
-              </div>
             </EmptyHeader>
+            <EmptyContent>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => openCommandPalette({ open: "add-project" })}
+              >
+                <PlusIcon className="size-3.5" aria-hidden />
+                <T>New project</T>
+              </Button>
+            </EmptyContent>
           </Empty>
         ) : visibleItems.length === 0 && !isLoading ? (
           <Empty size="compact">
+            <EmptyMedia variant="icon">
+              <LayersIcon />
+            </EmptyMedia>
             <EmptyHeader className="max-w-md">
-              <EmptyMedia variant="icon">
-                <LayersIcon />
-              </EmptyMedia>
               <EmptyTitle>
                 {isSearching || category !== "all" ? (
                   <T>No matching files</T>
@@ -547,21 +536,21 @@ export function OutputsLibraryPage() {
                   </T>
                 )}
               </EmptyDescription>
-              {isSearching || category !== "all" ? (
-                <div className="mt-4 flex justify-center">
-                  <Button
-                    size="pill"
-                    variant="outline"
-                    onClick={() => {
-                      setQuery("");
-                      setCategory("all");
-                    }}
-                  >
-                    <T>Reset filters</T>
-                  </Button>
-                </div>
-              ) : null}
             </EmptyHeader>
+            {isSearching || category !== "all" ? (
+              <EmptyContent>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setQuery("");
+                    setCategory("all");
+                  }}
+                >
+                  <T>Reset filters</T>
+                </Button>
+              </EmptyContent>
+            ) : null}
           </Empty>
         ) : viewMode === "list" ? (
           <div data-testid="outputs-library-list" className="@container flex flex-col gap-4">

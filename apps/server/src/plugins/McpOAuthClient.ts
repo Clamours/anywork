@@ -184,7 +184,7 @@ export class McpOAuthClient extends Context.Service<
   }
 >()("t3/plugins/McpOAuthClient") {}
 
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const serverConfig = yield* ServerConfig.ServerConfig;
   const httpClient = yield* HttpClient.HttpClient;

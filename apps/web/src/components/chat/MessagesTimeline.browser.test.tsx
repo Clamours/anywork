@@ -1240,8 +1240,9 @@ const CITATION_REQUEST = {
 } satisfies NonNullable<TimelineProps["citationRequest"]>;
 
 describe("MessagesTimeline citations", () => {
-  it("offers Cite for text an agent sent with send_to_user", async () => {
+  it("offers Cite and Side question for selected assistant text and handles Side question click", async () => {
     const text = "The draft the next question refers to";
+    const onSideQuestion = vi.fn();
     await using screen = await renderTimeline(
       [
         {
@@ -1252,13 +1253,28 @@ describe("MessagesTimeline citations", () => {
           text,
         },
       ],
-      { onCiteAssistantText: () => true },
+      {
+        onCiteAssistantText: () => true,
+        onSideQuestionAssistantText: onSideQuestion,
+        sideQuestionShortcutLabel: "⌘E",
+      },
     );
     await expect.element(screen.getByText(text)).toHaveStyle({ pointerEvents: "auto" });
     await userEvent.tripleClick(screen.getByText(text));
     await expect
       .element(page.getByRole("button", { name: "Cite selection in composer" }))
       .toBeVisible();
+    const sideQuestionButton = page.getByRole("button", {
+      name: "Ask a side question about selection",
+    });
+    await expect.element(sideQuestionButton).toBeVisible();
+    await sideQuestionButton.click();
+    expect(onSideQuestion).toHaveBeenCalledTimes(1);
+    expect(onSideQuestion).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text,
+      }),
+    );
   });
 
   it("lands a citation present at mount under StrictMode", async () => {

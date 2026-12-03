@@ -112,6 +112,15 @@ const knownRecords: Record<(typeof COMPOSER_CONTEXT_KINDS)[number], Record<strin
     threadId: "thread-1",
     title: "Fix login flow",
   },
+  project: {
+    ...base,
+    kind: "project",
+    label: "my-app",
+    environmentId: "environment-1",
+    projectId: "project-1",
+    title: "my-app",
+    workspaceRoot: "/tmp/my-app",
+  },
   environment: {
     ...base,
     kind: "environment",

@@ -80,7 +80,7 @@ const isSafeDownloadMimeType = (mimeType: string): boolean =>
   DOWNLOAD_MIME_TYPE_PATTERN.test(mimeType) &&
   !/(?:^text\/html$|\/xml(?:$|-)|\+xml$)/i.test(mimeType.trim().toLowerCase());
 const isSafeInlineMediaMimeType = (mimeType: string): boolean =>
-  DOWNLOAD_MIME_TYPE_PATTERN.test(mimeType) && /^(?:audio|video)\//i.test(mimeType);
+  DOWNLOAD_MIME_TYPE_PATTERN.test(mimeType) && /^(?:audio|video|font)\//i.test(mimeType);
 const isSafeInlineDocumentMimeType = (mimeType: string): boolean =>
   mimeType.toLowerCase() === "application/pdf" || mimeType.toLowerCase() === "text/html";
 
@@ -107,12 +107,15 @@ export function assetResponseHeaders(
     readonly download?: boolean;
     readonly fileName?: string;
     readonly mimeType?: string;
+    readonly immutable?: boolean;
   },
 ): Record<string, string> {
   const lowerPath = filePath.toLowerCase();
   const inlineMimeType = options?.mimeType?.split(";", 1)[0]?.trim();
   return {
-    "Cache-Control": "private, max-age=3600",
+    "Cache-Control": options?.immutable
+      ? "private, max-age=86400, immutable"
+      : "private, max-age=3600",
     "X-Content-Type-Options": "nosniff",
     ...(options?.download
       ? {
@@ -175,6 +178,7 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     readonly download?: boolean;
     readonly fileName?: string;
     readonly mimeType?: string;
+    readonly immutable?: boolean;
     readonly file?: OpenMediaFile;
     readonly renderIntent?: "mcp-app" | "file-preview";
   },
@@ -501,7 +505,13 @@ export const layerAssetRoute = HttpRouter.add(
     if (asset.kind === "bytes") {
       return HttpServerResponse.uint8Array(asset.bytes, {
         contentType: asset.mimeType,
-        headers: { "cache-control": "private, max-age=3600", "x-content-type-options": "nosniff" },
+        headers: {
+          "cache-control":
+            "immutable" in asset && asset.immutable
+              ? "private, max-age=86400, immutable"
+              : "private, max-age=3600",
+          "x-content-type-options": "nosniff",
+        },
       });
     }
     if (asset.kind === "source-control-media") {

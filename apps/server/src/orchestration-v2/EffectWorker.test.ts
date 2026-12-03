@@ -13,7 +13,6 @@ import {
   RunId,
   RuntimeRequestId,
   ThreadId,
-  VcsProcessExitError,
   type OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -31,7 +30,6 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as CheckpointRollbackService from "./CheckpointRollbackService.ts";
-import * as CheckpointService from "./CheckpointService.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -232,39 +230,29 @@ it.effect.each([
   }),
 );
 
-const lockedIndexMessage =
-  "Git's index is locked. Wait for other Git operations to finish, then try again.";
 const rollbackCheckpointId = CheckpointId.make("checkpoint:effect-worker-rollback");
 const rollbackScopeId = CheckpointScopeId.make("checkpoint-scope:effect-worker-rollback");
-const restoreFailure = (detail: string) =>
-  new CheckpointRollbackService.CheckpointRollbackExecutionError({
-    reason: "unexpected-failure",
-    threadId,
-    providerThreadId,
-    checkpointId: rollbackCheckpointId,
-    cause: new CheckpointService.CheckpointRestoreError({
-      scopeId: rollbackScopeId,
-      checkpointId: rollbackCheckpointId,
-      cause: new VcsProcessExitError({
-        operation: "GitVcsDriverCore.restoreCheckpoint",
-        command: "git",
-        cwd: "/private/repo",
-        exitCode: 128,
-        detail,
-        failureKind: "command-failed",
-      }),
-    }),
-  });
 
 it.effect.each([
   {
-    name: "a held Git index lock",
-    failure: restoreFailure(lockedIndexMessage),
-    message: lockedIndexMessage,
+    name: "unsupported file restore",
+    failure: new CheckpointRollbackService.CheckpointRollbackExecutionError({
+      reason: "file-restore-unsupported",
+      threadId,
+      providerThreadId,
+      checkpointId: rollbackCheckpointId,
+    }),
+    message: CheckpointRollbackService.FILE_RESTORE_UNSUPPORTED_MESSAGE,
   },
   {
-    name: "raw Git output",
-    failure: restoreFailure("error: could not clean /private/repo/secret.txt"),
+    name: "an unexpected provider rollback error",
+    failure: new CheckpointRollbackService.CheckpointRollbackExecutionError({
+      reason: "unexpected-failure",
+      threadId,
+      providerThreadId,
+      checkpointId: rollbackCheckpointId,
+      cause: new Error("internal provider failure /private/repo/secret.txt"),
+    }),
     message: CheckpointRollbackService.ROLLBACK_FAILED_MESSAGE,
   },
 ])("reports a rollback blocked by $name only after the last attempt", ({ failure, message }) =>
@@ -290,7 +278,7 @@ it.effect.each([
           providerThreadId,
           checkpointId: rollbackCheckpointId,
           scopeId: rollbackScopeId,
-          restoreFiles: true,
+          restoreFiles: false,
         },
       };
       yield* Effect.flip(executor.execute(rollback, { willRetry: true }));

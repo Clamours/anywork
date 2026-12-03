@@ -16,14 +16,12 @@ const toggleVariants = cva(
           "h-7 min-w-7 rounded-md px-[calc(--spacing(1)-1px)] text-xs before:rounded-[calc(var(--radius-md)-1px)] [&_svg:not([class*='size-'])]:size-3.5",
         default: "h-9 min-w-9 px-[calc(--spacing(2)-1px)] sm:h-8 sm:min-w-8",
         lg: "h-10 min-w-10 px-[calc(--spacing(2.5)-1px)] sm:h-9 sm:min-w-9",
-        pill: "h-8 min-w-0 rounded-full px-3.5 text-sm before:rounded-full sm:h-7.5 sm:text-xs",
         segmented: "h-7 min-w-0 rounded-full px-3 text-xs before:rounded-full sm:h-6.5",
         sm: "h-8 min-w-8 px-[calc(--spacing(1.5)-1px)] sm:h-7 sm:min-w-7",
         xs: "h-7 min-w-7 px-[calc(--spacing(1)-1px)] sm:h-6 sm:min-w-6 rounded-md",
       },
       variant: {
         default: "border-transparent",
-        pill: "border-transparent rounded-full font-normal text-muted-foreground shadow-none before:shadow-none transition-colors hover:bg-accent/70 hover:text-foreground data-pressed:bg-secondary data-pressed:font-medium data-pressed:text-foreground dark:data-pressed:bg-accent",
         ghost:
           "border-transparent text-foreground shadow-none [:disabled,:active,[data-pressed]]:shadow-none before:shadow-none data-pressed:bg-accent data-pressed:text-accent-foreground disabled:opacity-100 disabled:text-muted-foreground disabled:[&_svg]:opacity-100",
         outline:

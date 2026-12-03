@@ -73,6 +73,10 @@ export function composerCommandKeyHandler(input: {
     target: ChatComposerProps["composerDraftTarget"],
     records: ReadonlyArray<ThreadContextRecord>,
   ) => void;
+  readonly setComposerDraftProjectContexts: (
+    target: ChatComposerProps["composerDraftTarget"],
+    records: ReadonlyArray<import("@t3tools/contracts").ProjectContextRecord>,
+  ) => void;
   readonly setComposerDraftEnvironmentContexts: (
     target: ChatComposerProps["composerDraftTarget"],
     records: ReadonlyArray<EnvironmentContextRecord>,
@@ -126,6 +130,7 @@ export function composerCommandKeyHandler(input: {
     activeComposerMenuItemRef,
     setComposerDraftPrompt,
     setComposerDraftThreadContexts,
+    setComposerDraftProjectContexts,
     setComposerDraftEnvironmentContexts,
     setComposerCursor,
     setComposerTrigger,
@@ -153,6 +158,7 @@ export function composerCommandKeyHandler(input: {
     promptRef.current = nextPrompt;
     setComposerDraftPrompt(composerDraftTarget, nextPrompt);
     setComposerDraftThreadContexts(composerDraftTarget, mentions.threadContexts);
+    setComposerDraftProjectContexts(composerDraftTarget, mentions.projectContexts ?? []);
     setComposerDraftEnvironmentContexts(composerDraftTarget, mentions.environmentContexts);
     setComposerCursor(collapseExpandedComposerCursor(nextPrompt, nextPrompt.length));
     setComposerTrigger(null);

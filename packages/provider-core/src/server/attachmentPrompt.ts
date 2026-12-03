@@ -163,6 +163,7 @@ export const providerMessageTextWithAttachmentPaths = Effect.fn(
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly resolveAttachmentPath: (attachment: ChatAttachment) => string | null;
+  readonly stagedAttachmentPaths?: Readonly<Record<string, string>> | undefined;
   readonly resolveExtractedTextPath?:
     | ((path: string) => Effect.Effect<string | undefined>)
     | undefined;
@@ -170,15 +171,16 @@ export const providerMessageTextWithAttachmentPaths = Effect.fn(
   let text = input.text;
   // The text-input budget must never hide the existence of an attachment.
   for (const attachment of input.attachments) {
-    const path = input.resolveAttachmentPath(attachment);
+    const storedPath = input.resolveAttachmentPath(attachment);
+    const displayPath = input.stagedAttachmentPaths?.[attachment.id] ?? storedPath;
     const extracted =
-      path === null || !input.resolveExtractedTextPath
+      storedPath === null || !input.resolveExtractedTextPath
         ? undefined
-        : yield* input.resolveExtractedTextPath(path);
+        : yield* input.resolveExtractedTextPath(storedPath);
     const context =
-      path === null
+      displayPath === null
         ? `[Attached ${attachment.type} "${attachment.name}" is unavailable: could not resolve a saved path for attachment '${attachment.id}'.]`
-        : `[Attached ${attachment.type} "${attachment.name}" is saved at: ${path}${extracted ? ` (text extracted to: ${extracted})` : ""}]`;
+        : `[Attached ${attachment.type} "${attachment.name}" is saved at: ${displayPath}${extracted ? ` (text extracted to: ${extracted})` : ""}]`;
     text = text ? `${text}\n\n${context}` : context;
   }
 

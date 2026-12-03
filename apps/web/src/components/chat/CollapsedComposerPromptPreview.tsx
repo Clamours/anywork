@@ -5,6 +5,7 @@ import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
 import { fileBasename } from "@t3tools/shared/path";
 import {
   CircleDashedIcon,
+  FolderKanbanIcon,
   ImageIcon,
   MessageCircleIcon,
   MessagesSquareIcon,
@@ -39,6 +40,7 @@ const CONTEXT_REFERENCE_ICONS: Record<
   "preview-annotation": () => <MousePointerClickIcon />,
   "review-comment": () => <MessageCircleIcon />,
   thread: () => <MessagesSquareIcon />,
+  project: () => <FolderKanbanIcon />,
   environment: () => <MonitorIcon />,
 };
 

@@ -10,6 +10,7 @@ import { Image } from "expo-image";
 import { useState } from "react";
 import { View } from "react-native";
 
+import { cn } from "../../lib/cn";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { skillIconUrlAtom } from "../../state/assets";
@@ -54,14 +55,13 @@ function SkillTileFrame({
 }) {
   return (
     <View
-      className="h-9 w-9 items-center justify-center overflow-hidden rounded-xl"
+      className={cn(
+        "h-9 w-9 items-center justify-center overflow-hidden rounded-xl",
+        neutral && "border border-border bg-subtle",
+      )}
       style={
         neutral
-          ? {
-              backgroundColor: "#E4E4E7",
-              borderWidth: 1,
-              borderColor: "rgba(24,24,27,0.12)",
-            }
+          ? undefined
           : {
               backgroundColor: palette.bg,
               borderWidth: 1,

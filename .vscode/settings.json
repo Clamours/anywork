@@ -15,7 +15,7 @@
   "search.exclude": {
     ".repos/**": true
   },
-  "devin.implicitContext.enabled": true,
+  "devin.implicitContext.enabled": false,
   "devin.defaultMode": "bypass",
   "devin.defaultModel": "swe-2-max"
 }

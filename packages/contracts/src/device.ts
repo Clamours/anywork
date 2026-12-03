@@ -11,9 +11,6 @@ export type DevicePlatform = typeof DevicePlatform.Type;
 export const DeviceHostId = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
 export type DeviceHostId = typeof DeviceHostId.Type;
 
-export const LOCAL_DEVICE_HOST_ID = "local" as DeviceHostId;
-export const LOCAL_DEVICE_HOST_LABEL = "This machine";
-
 const ConfiguredDeviceHostId = DeviceHostId.check(
   Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/),
   Schema.makeFilter((id) => id !== "local" || "The local host id is reserved."),
@@ -727,13 +724,3 @@ export const DeviceToolError = Schema.Union([
   DeviceActionUnavailableError,
 ]);
 export type DeviceToolError = typeof DeviceToolError.Type;
-
-export function deviceToolInstallMessage(name: string, tool: DeviceToolVersion | undefined) {
-  if (!tool) return `Installing ${name}…`;
-  const previous =
-    tool.runningVersion ??
-    [...tool.installedVersions].sort((a, b) => a.localeCompare(b, "en", { numeric: true })).at(-1);
-  return previous && !tool.installedVersions.includes(tool.requiredVersion)
-    ? `Updating ${name} from ${previous} to ${tool.requiredVersion}…`
-    : `Installing ${name} ${tool.requiredVersion}…`;
-}

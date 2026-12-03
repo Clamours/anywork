@@ -492,7 +492,7 @@ export function FileVisualThumbnail(props: {
   const liveAllowed = props.enableLiveMedia !== false && fileAccess.canReadFiles;
   const canFetchAsset = !isExternal || isLocalHostFile;
   const needsAssetUrl = liveAllowed && canFetchAsset && (isImage || isPdf || isBinaryOffice);
-  const needsTextRead = liveAllowed && !isExternal && !isLocalHostFile && isTextDocument;
+  const needsTextRead = liveAllowed && canFetchAsset && isTextDocument;
   const shouldObserve = needsAssetUrl || needsTextRead;
 
   // Lazy-activate media/content extraction once the card approaches the viewport.

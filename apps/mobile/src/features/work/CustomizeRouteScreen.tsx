@@ -23,22 +23,32 @@ import {
   type PluginPackageView,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react-native";
-import { useState } from "react";
-import { Pressable, ScrollView as HorizontalScrollView, TextInput, View } from "react-native";
+import { useState, type ReactNode } from "react";
+import { Platform, Pressable, ScrollView as HorizontalScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useResolveClassNames } from "uniwind";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
-import { AppText as Text } from "../../components/ui/AppText";
+import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { Chip } from "../../components/ui/Chip";
 import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { ErrorBanner } from "../../components/ui/ErrorBanner";
 import { FitSheet } from "../../components/ui/FitSheet";
+import { ListRow } from "../../components/ui/ListRow";
+import { ListSection } from "../../components/ui/ListSection";
+import { ListToggleRow } from "../../components/ui/ListToggleRow";
 import { Notice } from "../../components/ui/Notice";
+import { RowPressable } from "../../components/ui/RowPressable";
 import { ScreenContent } from "../../components/ui/ScreenContent";
-import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import {
+  ScreenScrollView as ScrollView,
+  ScreenScrollViewSurface,
+} from "../../components/ui/ScreenScrollView";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { Sheet } from "../../components/ui/Sheet";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { cn } from "../../lib/cn";
@@ -73,13 +83,13 @@ function localConnectorSelectionKey(item: {
 function connectorStatusTone(status: McpConnectorView["status"]): string {
   switch (status) {
     case "connected":
-      return "bg-emerald-500";
+      return "bg-adaptive-emerald-600-400";
     case "auth_required":
-      return "bg-amber-500";
+      return "bg-warning-foreground";
     case "error":
-      return "bg-rose-500";
+      return "bg-danger-foreground";
     case "connecting":
-      return "bg-sky-500";
+      return "bg-adaptive-blue-500-400";
     case "disconnected":
       return "bg-foreground-muted/60";
     case "disabled":
@@ -125,13 +135,44 @@ export function CustomizeRouteScreen({
     }
   };
 
-  const tabs: ReadonlyArray<{ readonly id: CustomizeTab; readonly label: string }> = [
-    { id: "connectors", label: gt("Connectors") },
-    { id: "skills", label: gt("Skills") },
+  const tabOptions: ReadonlyArray<{ readonly value: CustomizeTab; readonly label: string }> = [
+    { value: "connectors", label: gt("Connectors") },
+    { value: "skills", label: gt("Skills") },
   ];
 
+  const filterHeader = (
+    <View className="gap-2.5">
+      <SegmentedControl
+        size="compact"
+        options={tabOptions}
+        selected={section}
+        onSelect={(next) => {
+          setSection(next);
+          setSearchQuery("");
+        }}
+      />
+      {environments.length > 1 ? (
+        <HorizontalScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          className="-mx-4"
+          contentContainerClassName="items-center gap-2 px-4 py-0.5"
+        >
+          {environments.map((env) => (
+            <Chip
+              key={env.environmentId}
+              label={env.environmentLabel}
+              selected={activeEnvironment?.environmentId === env.environmentId}
+              onPress={() => setSelectedEnvId(env.environmentId)}
+            />
+          ))}
+        </HorizontalScrollView>
+      ) : null}
+    </View>
+  );
+
   return (
-    <View className="flex-1 bg-screen">
+    <View collapsable={false} className="flex-1 bg-screen">
       <AppBar
         title={gt("Customize")}
         onBack={handleBack}
@@ -146,79 +187,34 @@ export function CustomizeRouteScreen({
           onPress: () => setRefreshTick((tick) => tick + 1),
         }}
       />
-      <ScreenContent>
-        <HorizontalScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          className="max-h-12 border-b border-border bg-card"
-          contentContainerClassName="items-center gap-2 px-4 py-2"
-        >
-          {tabs.map((tab) => {
-            const active = section === tab.id;
-            return (
-              <Pressable
-                key={tab.id}
-                onPress={() => {
-                  setSection(tab.id);
-                  setSearchQuery("");
-                }}
-                className={cn("rounded-full px-3.5 py-1", active ? "bg-primary" : "bg-subtle")}
-              >
-                <Text
-                  className={cn(
-                    "font-t3-medium text-xs",
-                    active ? "text-primary-foreground" : "text-foreground",
-                  )}
-                >
-                  {tab.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-          {environments.length > 1
-            ? environments.map((env) => {
-                const selected = activeEnvironment?.environmentId === env.environmentId;
-                return (
-                  <Pressable
-                    key={env.environmentId}
-                    onPress={() => setSelectedEnvId(env.environmentId)}
-                    className={cn(
-                      "rounded-full border px-3 py-1",
-                      selected ? "border-primary bg-subtle" : "border-border bg-card",
-                    )}
-                  >
-                    <Text className="font-t3-medium text-xs text-foreground" numberOfLines={1}>
-                      {env.environmentLabel}
-                    </Text>
-                  </Pressable>
-                );
-              })
-            : null}
-        </HorizontalScrollView>
-
-        {activeEnvironment === null ? (
-          <View className="flex-1 items-center justify-center px-6">
-            <EmptyState
-              title={gt("No connected environment")}
-              detail={gt("Connect to a T3 server to manage MCP connectors and skills.")}
+      <ScreenScrollViewSurface value="bg-screen">
+        <ScreenContent surface="screen">
+          {activeEnvironment === null ? (
+            <View className="flex-1 items-center justify-center px-6">
+              <EmptyState
+                variant="plain"
+                title={gt("No connected environment")}
+                detail={gt("Connect to a T3 server to manage MCP connectors and skills.")}
+              />
+            </View>
+          ) : (
+            <CustomizeEnvironmentBody
+              key={`${activeEnvironment.environmentId}:${refreshTick}`}
+              environmentId={activeEnvironment.environmentId}
+              environmentLabel={activeEnvironment.environmentLabel}
+              section={section}
+              searchQuery={searchQuery}
+              initialPackageId={initialPackageId}
+              bottomInset={insets.bottom}
+              header={filterHeader}
+              onNavigateToItem={(nextTab, nextQuery) => {
+                setSection(nextTab);
+                setSearchQuery(nextQuery);
+              }}
             />
-          </View>
-        ) : (
-          <CustomizeEnvironmentBody
-            key={`${activeEnvironment.environmentId}:${refreshTick}`}
-            environmentId={activeEnvironment.environmentId}
-            environmentLabel={activeEnvironment.environmentLabel}
-            section={section}
-            searchQuery={searchQuery}
-            initialPackageId={initialPackageId}
-            bottomInset={insets.bottom}
-            onNavigateToItem={(nextTab, nextQuery) => {
-              setSection(nextTab);
-              setSearchQuery(nextQuery);
-            }}
-          />
-        )}
-      </ScreenContent>
+          )}
+        </ScreenContent>
+      </ScreenScrollViewSurface>
     </View>
   );
 }
@@ -230,6 +226,7 @@ function CustomizeEnvironmentBody(props: {
   readonly searchQuery: string;
   readonly initialPackageId: PluginId | null;
   readonly bottomInset: number;
+  readonly header: ReactNode;
   readonly onNavigateToItem: (tab: CustomizeTab, query: string) => void;
 }) {
   const {
@@ -239,12 +236,14 @@ function CustomizeEnvironmentBody(props: {
     searchQuery,
     initialPackageId,
     bottomInset,
+    header,
     onNavigateToItem,
   } = props;
   const gt = useGT();
   const projects = useProjects();
   const serverConfig = useEnvironmentServerConfig(environmentId);
   const selectDetail = useSelectWorkspaceDetail();
+  const rippleStyle = useResolveClassNames("bg-subtle-strong");
 
   const [busyId, setBusyId] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -874,30 +873,21 @@ function CustomizeEnvironmentBody(props: {
       contentInsetAdjustmentBehavior="automatic"
       showsVerticalScrollIndicator={false}
       className="flex-1"
-      contentContainerClassName="gap-3 px-4 pt-3"
+      contentContainerClassName="gap-4 px-4 pt-3"
       contentContainerStyle={{ paddingBottom: Math.max(bottomInset, 18) + 24 }}
     >
+      {header}
       {errorMessage ? <ErrorBanner message={errorMessage} /> : null}
       {noticeMessage ? <Notice tone="default" message={noticeMessage} /> : null}
 
       {packages.length > 0 ? (
-        <Pressable
-          onPress={() => openPackagesSheet(null)}
-          className="flex-row items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-2.5"
-        >
-          <View className="flex-row items-center gap-2.5">
-            <SymbolView name="cube" size={15} tintColorClassName="accent-icon" type="monochrome" />
-            <Text className="font-t3-medium text-xs text-foreground">
-              {gt("Imported packages ({count})", { count: packages.length })}
-            </Text>
-          </View>
-          <SymbolView
-            name="chevron.right"
-            size={12}
-            tintColorClassName="accent-icon"
-            type="monochrome"
+        <ListSection>
+          <ListRow
+            icon="cube"
+            label={gt("Imported packages ({count})", { count: packages.length })}
+            onPress={() => openPackagesSheet(null)}
           />
-        </Pressable>
+        </ListSection>
       ) : null}
 
       {loading ? (
@@ -907,71 +897,44 @@ function CustomizeEnvironmentBody(props: {
       ) : null}
 
       {section === "connectors" && !loading ? (
-        <>
-          <View className="flex-row items-center gap-3 rounded-2xl border border-border bg-card px-4 py-3.5">
-            <View className="h-9 w-9 items-center justify-center rounded-xl bg-subtle">
-              <SymbolView
-                name="cable.connector"
-                size={18}
-                tintColorClassName="accent-icon"
-                type="monochrome"
-              />
-            </View>
-            <View className="min-w-0 flex-1 gap-0.5">
-              <Text className="font-t3-bold text-sm text-foreground">
-                {gt("Use AnyWork MCP Hub exclusively")}
-              </Text>
-              <Text className="text-xs text-foreground-muted">
-                {gt(
-                  "Disable local Codex, Claude Code, Cursor, and fx MCP configs (plus hosted Codex/Claude connectors) so sessions only use connectors enabled here.",
-                )}
-              </Text>
-            </View>
-            <ThemedSwitch
+        <View className="gap-5">
+          <ListSection>
+            <ListToggleRow
+              icon="cable.connector"
+              label={gt("Use AnyWork MCP Hub exclusively")}
+              description={gt(
+                "Disable local Codex, Claude Code, Cursor, and fx MCP configs (plus hosted Codex/Claude connectors) so sessions only use connectors enabled here.",
+              )}
               value={isolateProviderMcpServers}
               disabled={!canUpdateSettings || busyId === "setting:isolate-mcp"}
               onValueChange={(next) => void handleToggleIsolateProviderMcp(next)}
             />
-          </View>
-
-          <View className="flex-row items-center justify-between gap-2">
-            <Text className="font-t3-semibold text-xs uppercase tracking-wider text-foreground-muted">
-              {gt("Connected MCP Hub ({count})", { count: filteredConnectors.length })}
-            </Text>
-            {canManageConnectors ? (
-              <View className="flex-row items-center gap-1.5">
-                <Pressable
-                  onPress={() => void handleOpenLocalImport()}
-                  className="flex-row items-center gap-1 rounded-full bg-subtle px-3 py-1"
-                >
-                  <SymbolView
-                    name="tray.and.arrow.down"
-                    size={12}
-                    tintColorClassName="accent-foreground"
-                    type="monochrome"
-                  />
-                  <Text className="font-t3-medium text-xs text-foreground">{gt("Import CLI")}</Text>
-                </Pressable>
-                <Pressable
-                  onPress={() => void handleRefreshHub()}
-                  disabled={busyId === "refresh:hub"}
-                  className="flex-row items-center gap-1 rounded-full bg-subtle px-3 py-1"
-                >
-                  <SymbolView
-                    name="arrow.clockwise"
-                    size={12}
-                    tintColorClassName="accent-foreground"
-                    type="monochrome"
-                  />
-                  <Text className="font-t3-medium text-xs text-foreground">{gt("Reconnect")}</Text>
-                </Pressable>
-              </View>
-            ) : null}
-          </View>
+          </ListSection>
 
           {filteredConnectors.length === 0 ? (
-            <View className="rounded-2xl border border-border bg-card p-5">
+            <View className="gap-2">
+              <View className="flex-row items-center justify-between gap-2 px-2">
+                <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+                  {gt("Connected MCP Hub ({count})", { count: filteredConnectors.length })}
+                </Text>
+                {canManageConnectors ? (
+                  <View className="flex-row items-center gap-1.5">
+                    <Chip
+                      label={gt("Import CLI")}
+                      icon="tray.and.arrow.down"
+                      onPress={() => void handleOpenLocalImport()}
+                    />
+                    <Chip
+                      label={gt("Reconnect")}
+                      icon="arrow.clockwise"
+                      disabled={busyId === "refresh:hub"}
+                      onPress={() => void handleRefreshHub()}
+                    />
+                  </View>
+                ) : null}
+              </View>
               <EmptyState
+                variant="plain"
                 title={gt("No connectors configured")}
                 detail={gt(
                   "Add an official remote MCP connector below or configure a custom HTTP/stdio server on desktop or web.",
@@ -979,142 +942,185 @@ function CustomizeEnvironmentBody(props: {
               />
             </View>
           ) : (
-            filteredConnectors.map((connector) => {
-              const isBusy =
-                busyId === `conn:${connector.id}` || busyId === `oauth:${connector.id}`;
-              const isHttp = connector.transport.kind === "http";
-              return (
-                <View
-                  key={connector.id}
-                  className="overflow-hidden rounded-2xl border border-border bg-card"
-                >
-                  <View className="flex-row items-start gap-3 px-4 py-3.5">
-                    <View className="h-9 w-9 items-center justify-center rounded-xl bg-subtle">
-                      <SymbolView
-                        name={isHttp ? "globe" : "terminal"}
-                        size={18}
-                        tintColorClassName="accent-icon"
-                        type="monochrome"
-                      />
-                    </View>
-                    <View className="min-w-0 flex-1 gap-1">
-                      <View className="flex-row items-center gap-2">
-                        <View
-                          className={cn(
-                            "h-2 w-2 rounded-full",
-                            connectorStatusTone(connector.status),
-                          )}
-                        />
-                        <Text
-                          className="flex-1 font-t3-bold text-base text-foreground"
-                          numberOfLines={1}
-                        >
-                          {connector.name}
-                        </Text>
-                      </View>
-                      <Text className="text-xs text-foreground-muted" numberOfLines={2}>
-                        {connector.description ??
-                          (connector.transport.kind === "http"
-                            ? connector.transport.url
-                            : connector.transport.command)}
-                      </Text>
-                      <View className="flex-row flex-wrap items-center gap-1.5 pt-0.5">
-                        <View className="rounded-md bg-subtle px-1.5 py-0.5">
-                          <Text className="font-t3-medium text-2xs text-foreground-muted">
-                            {statusLabel(connector.status)}
-                          </Text>
-                        </View>
-                        <View className="rounded-md bg-subtle px-1.5 py-0.5">
-                          <Text className="font-t3-medium text-2xs text-foreground-muted">
-                            {gt("{count} tools", { count: connector.toolCount })}
-                          </Text>
-                        </View>
-                        {connector.uiAppCount > 0 ? (
-                          <View className="rounded-md bg-subtle px-1.5 py-0.5">
-                            <Text className="font-t3-medium text-2xs text-primary-text">
-                              {gt("{count} UI apps", { count: connector.uiAppCount })}
-                            </Text>
-                          </View>
-                        ) : null}
-                        {connector.pluginId ? (
-                          <Pressable
-                            onPress={() => openPackagesSheet(connector.pluginId)}
-                            className="rounded-md bg-subtle px-1.5 py-0.5"
-                          >
-                            <Text className="font-t3-medium text-2xs text-primary-text">
-                              {connector.pluginId}
-                            </Text>
-                          </Pressable>
-                        ) : null}
-                      </View>
-                      {connector.errorMessage ? (
-                        <Text className="pt-0.5 text-xs text-danger" numberOfLines={2}>
-                          {connector.errorMessage}
-                        </Text>
-                      ) : null}
-                    </View>
-                    <ThemedSwitch
-                      value={connector.enabled}
-                      disabled={!canManageConnectors || isBusy}
-                      onValueChange={(next) => void handleToggleConnector(connector, next)}
+            <ListSection
+              title={gt("Connected MCP Hub ({count})", { count: filteredConnectors.length })}
+              trailing={
+                canManageConnectors ? (
+                  <View className="flex-row items-center gap-1.5">
+                    <Chip
+                      label={gt("Import CLI")}
+                      icon="tray.and.arrow.down"
+                      onPress={() => void handleOpenLocalImport()}
+                    />
+                    <Chip
+                      label={gt("Reconnect")}
+                      icon="arrow.clockwise"
+                      disabled={busyId === "refresh:hub"}
+                      onPress={() => void handleRefreshHub()}
                     />
                   </View>
-
-                  {canManageConnectors ? (
-                    <View className="flex-row items-center justify-end gap-3 border-t border-border bg-subtle px-4 py-2">
-                      {connector.transport.kind === "http" &&
-                      connector.transport.authMode === "oauth" ? (
-                        <>
-                          {!connector.oauthState?.connected ||
-                          connector.status === "auth_required" ||
-                          connector.status === "error" ? (
-                            <Pressable
-                              disabled={isBusy}
-                              onPress={() => void handleStartOAuth(connector)}
+                ) : undefined
+              }
+            >
+              {filteredConnectors.map((connector, index) => {
+                const isBusy =
+                  busyId === `conn:${connector.id}` || busyId === `oauth:${connector.id}`;
+                const isHttp = connector.transport.kind === "http";
+                return (
+                  <View
+                    key={connector.id}
+                    className={cn("bg-grouped-card", index > 0 && "border-t border-border-subtle")}
+                  >
+                    <View className="flex-row items-start gap-3 px-4 py-3.5">
+                      <View className="size-9 items-center justify-center rounded-xl bg-subtle">
+                        <SymbolView
+                          name={isHttp ? "globe" : "terminal"}
+                          size={18}
+                          tintColorClassName="accent-icon"
+                          type="monochrome"
+                        />
+                      </View>
+                      <View className="min-w-0 flex-1 gap-1">
+                        <View className="flex-row items-center gap-2">
+                          <View
+                            className={cn(
+                              "size-2 rounded-full",
+                              connectorStatusTone(connector.status),
+                            )}
+                          />
+                          <Text
+                            textRole="body"
+                            className="flex-1 font-t3-medium text-foreground"
+                            numberOfLines={1}
+                          >
+                            {connector.name}
+                          </Text>
+                        </View>
+                        <Text
+                          textRole="footnote"
+                          className="text-foreground-muted"
+                          numberOfLines={2}
+                        >
+                          {connector.description ??
+                            (connector.transport.kind === "http"
+                              ? connector.transport.url
+                              : connector.transport.command)}
+                        </Text>
+                        <View className="flex-row flex-wrap items-center gap-1.5 pt-0.5">
+                          <View className="rounded-md bg-subtle px-1.5 py-0.5">
+                            <Text
+                              textRole="caption"
+                              className="font-t3-medium text-foreground-muted"
                             >
-                              <Text className="font-t3-medium text-xs text-primary-text">
-                                {connector.oauthState?.connected || connector.oauthState?.expired
-                                  ? gt("Reconnect")
-                                  : gt("Sign in")}
+                              {statusLabel(connector.status)}
+                            </Text>
+                          </View>
+                          <View className="rounded-md bg-subtle px-1.5 py-0.5">
+                            <Text
+                              textRole="caption"
+                              className="font-t3-medium text-foreground-muted"
+                            >
+                              {gt("{count} tools", { count: connector.toolCount })}
+                            </Text>
+                          </View>
+                          {connector.uiAppCount > 0 ? (
+                            <View className="rounded-md bg-subtle px-1.5 py-0.5">
+                              <Text textRole="caption" className="font-t3-medium text-primary-text">
+                                {gt("{count} UI apps", { count: connector.uiAppCount })}
+                              </Text>
+                            </View>
+                          ) : null}
+                          {connector.pluginId ? (
+                            <Pressable
+                              accessibilityRole="button"
+                              hitSlop={6}
+                              onPress={() => openPackagesSheet(connector.pluginId)}
+                              className="rounded-md bg-subtle px-1.5 py-0.5 active:opacity-70"
+                            >
+                              <Text textRole="caption" className="font-t3-medium text-primary-text">
+                                {connector.pluginId}
                               </Text>
                             </Pressable>
                           ) : null}
-                          {connector.oauthState?.connected ? (
-                            <Pressable
-                              disabled={isBusy}
-                              onPress={() => void handleDisconnectOAuth(connector)}
-                            >
-                              <Text className="font-t3-medium text-xs text-foreground-muted">
-                                {gt("Sign out")}
-                              </Text>
-                            </Pressable>
-                          ) : null}
-                        </>
-                      ) : null}
-                      <Pressable disabled={isBusy} onPress={() => handleDeleteConnector(connector)}>
-                        <Text className="font-t3-medium text-xs text-danger">{gt("Remove")}</Text>
-                      </Pressable>
+                        </View>
+                        {connector.errorMessage ? (
+                          <Text
+                            textRole="footnote"
+                            className="pt-0.5 text-danger-foreground"
+                            numberOfLines={2}
+                          >
+                            {connector.errorMessage}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <ThemedSwitch
+                        accessibilityLabel={connector.name}
+                        value={connector.enabled}
+                        disabled={!canManageConnectors || isBusy}
+                        onValueChange={(next) => void handleToggleConnector(connector, next)}
+                      />
                     </View>
-                  ) : null}
-                </View>
-              );
-            })
+
+                    {canManageConnectors ? (
+                      <View className="flex-row flex-wrap items-center justify-end gap-2 px-4 pb-3">
+                        {connector.transport.kind === "http" &&
+                        connector.transport.authMode === "oauth" ? (
+                          <>
+                            {!connector.oauthState?.connected ||
+                            connector.status === "auth_required" ||
+                            connector.status === "error" ? (
+                              <Button
+                                size="compact"
+                                tone="secondary"
+                                disabled={isBusy}
+                                label={
+                                  connector.oauthState?.connected || connector.oauthState?.expired
+                                    ? gt("Reconnect")
+                                    : gt("Sign in")
+                                }
+                                onPress={() => void handleStartOAuth(connector)}
+                              />
+                            ) : null}
+                            {connector.oauthState?.connected ? (
+                              <Button
+                                size="compact"
+                                tone="secondary"
+                                disabled={isBusy}
+                                label={gt("Sign out")}
+                                onPress={() => void handleDisconnectOAuth(connector)}
+                              />
+                            ) : null}
+                          </>
+                        ) : null}
+                        <Button
+                          size="compact"
+                          tone="danger"
+                          disabled={isBusy}
+                          label={gt("Remove")}
+                          onPress={() => handleDeleteConnector(connector)}
+                        />
+                      </View>
+                    ) : null}
+                  </View>
+                );
+              })}
+            </ListSection>
           )}
 
           {filteredCatalog.length > 0 ? (
-            <>
-              <Text className="pt-3 font-t3-semibold text-xs uppercase tracking-wider text-foreground-muted">
-                {gt("Official Remote MCP Catalog")}
-              </Text>
-              {filteredCatalog.map((entry) => {
+            <ListSection title={gt("Official Remote MCP Catalog")}>
+              {filteredCatalog.map((entry, index) => {
                 const installed = configuredIds.has(entry.id);
                 const isBusy = busyId === `catalog:${entry.id}`;
                 return (
                   <View
                     key={entry.id}
-                    className="flex-row items-center gap-3 rounded-2xl border border-border bg-card px-4 py-3"
+                    className={cn(
+                      "flex-row items-center gap-3 bg-grouped-card px-4 py-3",
+                      index > 0 && "border-t border-border-subtle",
+                    )}
                   >
-                    <View className="h-9 w-9 items-center justify-center rounded-xl bg-subtle">
+                    <View className="size-9 items-center justify-center rounded-xl bg-subtle">
                       <SymbolView
                         name="cable.connector"
                         size={17}
@@ -1123,19 +1129,19 @@ function CustomizeEnvironmentBody(props: {
                       />
                     </View>
                     <View className="min-w-0 flex-1 gap-0.5">
-                      <Text className="font-t3-bold text-sm text-foreground" numberOfLines={1}>
+                      <Text
+                        textRole="body"
+                        className="font-t3-medium text-foreground"
+                        numberOfLines={1}
+                      >
                         {entry.name}
                       </Text>
-                      <Text className="text-xs text-foreground-muted" numberOfLines={2}>
+                      <Text textRole="footnote" className="text-foreground-muted" numberOfLines={2}>
                         {entry.description}
                       </Text>
                     </View>
                     {installed ? (
-                      <View className="rounded-full bg-subtle px-2.5 py-1">
-                        <Text className="font-t3-medium text-2xs text-foreground-muted">
-                          {gt("Added")}
-                        </Text>
-                      </View>
+                      <Chip label={gt("Added")} />
                     ) : (
                       <Button
                         size="compact"
@@ -1149,42 +1155,44 @@ function CustomizeEnvironmentBody(props: {
                   </View>
                 );
               })}
-            </>
+            </ListSection>
           ) : null}
-        </>
+        </View>
       ) : null}
 
       {section === "skills" && !loading ? (
         reconciledSkills.scopeCounts.all === 0 ? (
-          <View className="py-12">
-            <EmptyState
-              title={gt("No skills discovered yet")}
-              detail={gt(
-                "Create SKILL.md workflows or import packages on desktop or web to sync them across all assistants.",
-              )}
-            />
-          </View>
+          <EmptyState
+            variant="plain"
+            title={gt("No skills discovered yet")}
+            detail={gt(
+              "Create SKILL.md workflows or import packages on desktop or web to sync them across all assistants.",
+            )}
+          />
         ) : filteredSkills.totalCount === 0 ? (
-          <View className="py-12">
-            <EmptyState
-              title={gt("No matching skills")}
-              detail={gt("Try another search term to find skills in this environment.")}
-            />
-          </View>
+          <EmptyState
+            variant="plain"
+            title={gt("No matching skills")}
+            detail={gt("Try another search term to find skills in this environment.")}
+          />
         ) : (
-          <>
+          <View className="gap-5">
             {filteredSkills.managed.length > 0 ? (
-              <>
-                <Text className="font-t3-semibold text-xs uppercase tracking-wider text-foreground-muted">
-                  {gt("Managed by AnyWork ({count})", { count: filteredSkills.managed.length })}
-                </Text>
-                {filteredSkills.managed.map((entry) => {
+              <ListSection
+                title={gt("Managed by AnyWork ({count})", {
+                  count: filteredSkills.managed.length,
+                })}
+              >
+                {filteredSkills.managed.map((entry, index) => {
                   const skill = entry.skill;
                   const isBusy = busyId === `skill:${skill.id}`;
                   return (
                     <View
                       key={skill.id}
-                      className="overflow-hidden rounded-2xl border border-border bg-card"
+                      className={cn(
+                        "bg-grouped-card",
+                        index > 0 && "border-t border-border-subtle",
+                      )}
                     >
                       <View className="flex-row items-start gap-3 px-4 py-3.5">
                         <SkillTileIcon
@@ -1202,41 +1210,57 @@ function CustomizeEnvironmentBody(props: {
                         />
                         <View className="min-w-0 flex-1 gap-1">
                           <Text
-                            className="font-t3-bold text-base text-foreground"
+                            textRole="body"
+                            className="font-t3-medium text-foreground"
                             numberOfLines={1}
                           >
                             {skill.displayName}
                           </Text>
                           <Text
-                            className="font-t3-mono text-2xs text-foreground-muted"
+                            className="font-mono text-2xs text-foreground-muted"
                             numberOfLines={1}
                           >
                             /{skill.slug}
                           </Text>
                           {skill.description ? (
-                            <Text className="text-xs text-foreground-muted" numberOfLines={2}>
+                            <Text
+                              textRole="footnote"
+                              className="text-foreground-muted"
+                              numberOfLines={2}
+                            >
                               {skill.description}
                             </Text>
                           ) : null}
                           <View className="flex-row flex-wrap items-center gap-1.5 pt-0.5">
                             <View className="rounded-md bg-subtle px-1.5 py-0.5">
-                              <Text className="font-t3-medium text-2xs text-foreground-muted">
+                              <Text
+                                textRole="caption"
+                                className="font-t3-medium text-foreground-muted"
+                              >
                                 {skill.scope === "personal" ? gt("Personal") : gt("Project")}
                               </Text>
                             </View>
                             {skill.pluginId ? (
                               <Pressable
+                                accessibilityRole="button"
+                                hitSlop={6}
                                 onPress={() => openPackagesSheet(skill.pluginId)}
-                                className="rounded-md bg-subtle px-1.5 py-0.5"
+                                className="rounded-md bg-subtle px-1.5 py-0.5 active:opacity-70"
                               >
-                                <Text className="font-t3-medium text-2xs text-primary-text">
+                                <Text
+                                  textRole="caption"
+                                  className="font-t3-medium text-primary-text"
+                                >
                                   {skill.pluginId}
                                 </Text>
                               </Pressable>
                             ) : null}
                             {entry.syncedProviders.length > 0 ? (
                               <View className="rounded-md bg-subtle px-1.5 py-0.5">
-                                <Text className="font-t3-medium text-2xs text-foreground-muted">
+                                <Text
+                                  textRole="caption"
+                                  className="font-t3-medium text-foreground-muted"
+                                >
                                   {entry.syncedProviders
                                     .map((p) => p.providerDisplayName)
                                     .join(" · ")}
@@ -1245,7 +1269,10 @@ function CustomizeEnvironmentBody(props: {
                             ) : null}
                             {(skill.assetCount ?? 0) > 0 ? (
                               <View className="rounded-md bg-subtle px-1.5 py-0.5">
-                                <Text className="font-t3-medium text-2xs text-foreground-muted">
+                                <Text
+                                  textRole="caption"
+                                  className="font-t3-medium text-foreground-muted"
+                                >
                                   {gt("{count, plural, one {{count} file} other {{count} files}}", {
                                     count: skill.assetCount ?? 0,
                                   })}
@@ -1255,48 +1282,43 @@ function CustomizeEnvironmentBody(props: {
                           </View>
                         </View>
                         <ThemedSwitch
+                          accessibilityLabel={skill.displayName}
                           value={skill.enabled}
                           disabled={!canWriteSkills || isBusy}
                           onValueChange={(next) => void handleToggleSkill(skill, next)}
                         />
                       </View>
 
-                      <View className="flex-row items-center justify-end gap-3 border-t border-border bg-subtle px-4 py-2">
-                        <Pressable
+                      <View className="flex-row flex-wrap items-center justify-end gap-2 px-4 pb-3">
+                        <Chip
+                          label={gt("New chat")}
+                          icon="square.and.pencil"
                           onPress={() => handleLaunchSkillSlug(skill.slug, skill.spaceRoot)}
-                        >
-                          <Text className="font-t3-medium text-xs text-primary-text">
-                            {gt("New chat")}
-                          </Text>
-                        </Pressable>
+                        />
                         {canWriteSkills && !skill.pluginId ? (
-                          <Pressable disabled={isBusy} onPress={() => handleDeleteSkill(skill)}>
-                            <Text className="font-t3-medium text-xs text-danger">
-                              {gt("Delete")}
-                            </Text>
-                          </Pressable>
+                          <Button
+                            size="compact"
+                            tone="danger"
+                            disabled={isBusy}
+                            label={gt("Delete")}
+                            onPress={() => handleDeleteSkill(skill)}
+                          />
                         ) : null}
                       </View>
                     </View>
                   );
                 })}
-              </>
+              </ListSection>
             ) : null}
 
             {filteredSkills.discovered.length > 0 ? (
-              <>
-                <Text
-                  className={cn(
-                    "font-t3-semibold text-xs uppercase tracking-wider text-foreground-muted",
-                    filteredSkills.managed.length > 0 && "pt-2",
-                  )}
-                >
-                  {gt(
-                    "{count, plural, one {{count} discovered skill} other {{count} discovered skills}}",
-                    { count: filteredSkills.discovered.length },
-                  )}
-                </Text>
-                {filteredSkills.discovered.map((entry) => {
+              <ListSection
+                title={gt(
+                  "{count, plural, one {{count} discovered skill} other {{count} discovered skills}}",
+                  { count: filteredSkills.discovered.length },
+                )}
+              >
+                {filteredSkills.discovered.map((entry, index) => {
                   const providerNames = entry.providers
                     .map((provider) => provider.providerDisplayName)
                     .join(" · ");
@@ -1305,55 +1327,67 @@ function CustomizeEnvironmentBody(props: {
                   return (
                     <View
                       key={entry.id}
-                      className="overflow-hidden rounded-2xl border border-border bg-card"
+                      className={cn(
+                        "bg-grouped-card",
+                        index > 0 && "border-t border-border-subtle",
+                      )}
                     >
                       <View className="flex-row items-start gap-3 px-4 py-3.5">
                         <SkillTileIcon skill={entry.skill} environmentId={environmentId} />
                         <View className="min-w-0 flex-1 gap-1">
                           <Text
-                            className="font-t3-bold text-base text-foreground"
+                            textRole="body"
+                            className="font-t3-medium text-foreground"
                             numberOfLines={1}
                           >
                             {humanizeSkillDisplayName(entry.skill)}
                           </Text>
                           <Text
-                            className="font-t3-mono text-2xs text-foreground-muted"
+                            className="font-mono text-2xs text-foreground-muted"
                             numberOfLines={1}
                           >
                             /{entry.skill.name}
                           </Text>
                           {description ? (
-                            <Text className="text-xs text-foreground-muted" numberOfLines={2}>
+                            <Text
+                              textRole="footnote"
+                              className="text-foreground-muted"
+                              numberOfLines={2}
+                            >
                               {description}
                             </Text>
                           ) : null}
                           <View className="flex-row flex-wrap items-center gap-1.5 pt-0.5">
                             <View className="rounded-md bg-subtle px-1.5 py-0.5">
-                              <Text className="font-t3-medium text-2xs text-foreground-muted">
+                              <Text
+                                textRole="caption"
+                                className="font-t3-medium text-foreground-muted"
+                              >
                                 {sourceLabels[entry.sourceKind]}
                               </Text>
                             </View>
                             <View className="rounded-md bg-subtle px-1.5 py-0.5">
-                              <Text className="font-t3-medium text-2xs text-foreground-muted">
+                              <Text
+                                textRole="caption"
+                                className="font-t3-medium text-foreground-muted"
+                              >
                                 {providerNames}
                               </Text>
                             </View>
                           </View>
                         </View>
-                      </View>
-                      <View className="flex-row items-center justify-end gap-3 border-t border-border bg-subtle px-4 py-2">
-                        <Pressable onPress={() => handleLaunchSkillSlug(entry.skill.name)}>
-                          <Text className="font-t3-medium text-xs text-primary-text">
-                            {gt("New chat")}
-                          </Text>
-                        </Pressable>
+                        <Chip
+                          label={gt("New chat")}
+                          icon="square.and.pencil"
+                          onPress={() => handleLaunchSkillSlug(entry.skill.name)}
+                        />
                       </View>
                     </View>
                   );
                 })}
-              </>
+              </ListSection>
             ) : null}
-          </>
+          </View>
         )
       ) : null}
 
@@ -1368,26 +1402,28 @@ function CustomizeEnvironmentBody(props: {
           <FitSheet header={null}>
             {sortedPackages.length === 0 ? (
               <EmptyState
+                variant="plain"
                 title={gt("No packages imported")}
                 detail={gt(
                   "Import Git repositories or JSON bundles with skills and MCP connectors from desktop or web.",
                 )}
               />
             ) : (
-              <View className="gap-2.5">
-                {sortedPackages.map((pkg) => {
+              <ListSection>
+                {sortedPackages.map((pkg, index) => {
                   const isBusy = busyId === `pkg:${pkg.id}`;
                   const isFocused = focusedPackageId === pkg.id;
                   return (
                     <View
                       key={pkg.id}
                       className={cn(
-                        "overflow-hidden rounded-2xl border bg-card",
-                        isFocused ? "border-primary" : "border-border",
+                        "bg-grouped-card",
+                        index > 0 && "border-t border-border-subtle",
+                        isFocused && "bg-subtle",
                       )}
                     >
                       <View className="flex-row items-start gap-3 px-4 py-3.5">
-                        <View className="h-9 w-9 items-center justify-center rounded-xl bg-subtle">
+                        <View className="size-9 items-center justify-center rounded-xl bg-subtle">
                           <SymbolView
                             name="cube"
                             size={18}
@@ -1397,25 +1433,36 @@ function CustomizeEnvironmentBody(props: {
                         </View>
                         <View className="min-w-0 flex-1 gap-1">
                           <Text
-                            className="font-t3-bold text-base text-foreground"
+                            textRole="body"
+                            className="font-t3-medium text-foreground"
                             numberOfLines={1}
                           >
                             {pkg.name}
                             {pkg.version ? ` v${pkg.version}` : ""}
                           </Text>
                           {pkg.description ? (
-                            <Text className="text-xs text-foreground-muted" numberOfLines={2}>
+                            <Text
+                              textRole="footnote"
+                              className="text-foreground-muted"
+                              numberOfLines={2}
+                            >
                               {pkg.description}
                             </Text>
                           ) : null}
                           <View className="flex-row flex-wrap items-center gap-1.5 pt-0.5">
                             <View className="rounded-md bg-subtle px-1.5 py-0.5">
-                              <Text className="font-t3-medium text-2xs text-foreground-muted">
+                              <Text
+                                textRole="caption"
+                                className="font-t3-medium text-foreground-muted"
+                              >
                                 {pkg.scope === "personal" ? gt("Personal") : gt("Project")}
                               </Text>
                             </View>
                             <View className="rounded-md bg-subtle px-1.5 py-0.5">
-                              <Text className="font-t3-medium text-2xs text-foreground-muted">
+                              <Text
+                                textRole="caption"
+                                className="font-t3-medium text-foreground-muted"
+                              >
                                 {gt("{skills} skills · {connectors} connectors", {
                                   skills: pkg.skills.length,
                                   connectors: pkg.connectorIds.length,
@@ -1426,39 +1473,32 @@ function CustomizeEnvironmentBody(props: {
                           {pkg.skills.length > 0 || pkg.connectorIds.length > 0 ? (
                             <View className="flex-row flex-wrap items-center gap-1.5 pt-1">
                               {pkg.skills.map((skill) => (
-                                <Pressable
+                                <Chip
                                   key={skill.id}
+                                  label={`/${skill.slug}`}
                                   onPress={() => {
                                     setPackagesSheetOpen(false);
                                     setFocusedPackageId(null);
                                     onNavigateToItem("skills", skill.slug);
                                   }}
-                                  className="rounded-full border border-border bg-subtle px-2 py-0.5"
-                                >
-                                  <Text className="font-t3-mono text-2xs text-foreground">
-                                    /{skill.slug}
-                                  </Text>
-                                </Pressable>
+                                />
                               ))}
                               {pkg.connectorIds.map((connectorId) => (
-                                <Pressable
+                                <Chip
                                   key={connectorId}
+                                  label={connectorId}
                                   onPress={() => {
                                     setPackagesSheetOpen(false);
                                     setFocusedPackageId(null);
                                     onNavigateToItem("connectors", connectorId);
                                   }}
-                                  className="rounded-full border border-border bg-subtle px-2 py-0.5"
-                                >
-                                  <Text className="font-t3-mono text-2xs text-foreground">
-                                    {connectorId}
-                                  </Text>
-                                </Pressable>
+                                />
                               ))}
                             </View>
                           ) : null}
                         </View>
                         <ThemedSwitch
+                          accessibilityLabel={pkg.name}
                           value={pkg.enabled}
                           disabled={!canManageConnectors || isBusy}
                           onValueChange={(next) => void handleTogglePackage(pkg, next)}
@@ -1466,28 +1506,29 @@ function CustomizeEnvironmentBody(props: {
                       </View>
 
                       {canManageConnectors ? (
-                        <View className="flex-row items-center justify-end gap-3 border-t border-border bg-subtle px-4 py-2">
+                        <View className="flex-row flex-wrap items-center justify-end gap-2 px-4 pb-3">
                           {pkg.source.kind === "git" ? (
-                            <Pressable
+                            <Button
+                              size="compact"
+                              tone="secondary"
                               disabled={isBusy}
+                              label={gt("Update")}
                               onPress={() => void handleRefreshPackage(pkg)}
-                            >
-                              <Text className="font-t3-medium text-xs text-primary-text">
-                                {gt("Update")}
-                              </Text>
-                            </Pressable>
+                            />
                           ) : null}
-                          <Pressable disabled={isBusy} onPress={() => handleUninstallPackage(pkg)}>
-                            <Text className="font-t3-medium text-xs text-danger">
-                              {gt("Remove")}
-                            </Text>
-                          </Pressable>
+                          <Button
+                            size="compact"
+                            tone="danger"
+                            disabled={isBusy}
+                            label={gt("Remove")}
+                            onPress={() => handleUninstallPackage(pkg)}
+                          />
                         </View>
                       ) : null}
                     </View>
                   );
                 })}
-              </View>
+              </ListSection>
             )}
           </FitSheet>
         </Sheet>
@@ -1506,6 +1547,7 @@ function CustomizeEnvironmentBody(props: {
                 <View className="flex-1">
                   <Button
                     tone="secondary"
+                    fullWidth
                     label={gt("Done / Refresh")}
                     onPress={() => {
                       setOauthCallbackConnector(null);
@@ -1516,6 +1558,7 @@ function CustomizeEnvironmentBody(props: {
                 <View className="flex-1">
                   <Button
                     tone="primary"
+                    fullWidth
                     label={gt("Complete sign-in")}
                     loading={busyId === `oauth-complete:${oauthCallbackConnector.id}`}
                     disabled={
@@ -1528,12 +1571,12 @@ function CustomizeEnvironmentBody(props: {
               </View>
             }
           >
-            <Text className="text-sm text-foreground-muted">
+            <Text textRole="footnote" className="text-foreground-muted">
               {gt(
                 "After approving access in your browser, paste the final callback URL below if the redirect could not reach your T3 server directly.",
               )}
             </Text>
-            <TextInput
+            <AppTextInput
               accessibilityLabel={gt("OAuth callback URL")}
               placeholder="http://127.0.0.1:3774/oauth/mcp-connector/callback?code=...&state=..."
               autoCapitalize="none"
@@ -1541,7 +1584,6 @@ function CustomizeEnvironmentBody(props: {
               autoComplete="off"
               value={oauthCallbackUrl}
               onChangeText={setOauthCallbackUrl}
-              className="rounded-xl border border-border bg-card px-3.5 py-3 text-sm text-foreground"
             />
           </FitSheet>
         </Sheet>
@@ -1554,6 +1596,7 @@ function CustomizeEnvironmentBody(props: {
             footer={
               <Button
                 tone="primary"
+                fullWidth
                 label={gt("Import ({count})", { count: selectedLocalKeys.length })}
                 loading={busyId === "import:local"}
                 disabled={
@@ -1563,7 +1606,7 @@ function CustomizeEnvironmentBody(props: {
               />
             }
           >
-            <Text className="text-sm text-foreground-muted">
+            <Text textRole="footnote" className="text-foreground-muted">
               {gt(
                 "Read-only scan of Codex and Claude Code MCP configs on the server. Credentials stay on the server.",
               )}
@@ -1574,81 +1617,96 @@ function CustomizeEnvironmentBody(props: {
               </View>
             ) : localCandidates.length === 0 ? (
               <EmptyState
+                variant="plain"
                 title={gt("No local MCP servers found")}
                 detail={gt(
                   "Checked ~/.codex/config.toml, ~/.claude.json, and workspace .mcp.json files.",
                 )}
               />
             ) : (
-              <View className="gap-2.5">
-                {localCandidates.map((item) => {
-                  const key = localConnectorSelectionKey(item);
-                  const selected = selectedLocalKeys.includes(key);
-                  return (
-                    <Pressable
-                      key={key}
-                      onPress={() => toggleLocalSelection(key)}
-                      className="flex-row items-start gap-3 rounded-2xl border border-border bg-card px-3.5 py-3"
-                    >
-                      <SymbolView
-                        name={selected ? "checkmark.circle.fill" : "circle"}
-                        size={20}
-                        tintColorClassName={selected ? "accent-primary" : "accent-icon"}
-                        type="monochrome"
-                      />
-                      <View className="min-w-0 flex-1 gap-1">
-                        <View className="flex-row flex-wrap items-center gap-1.5">
-                          <Text className="font-t3-bold text-sm text-foreground">{item.name}</Text>
-                          <View className="rounded-md bg-subtle px-1.5 py-0.5">
-                            <Text className="font-t3-medium text-2xs text-foreground-muted">
-                              {localSourceLabel(item.source)}
+              <View className="gap-4">
+                <ListSection>
+                  {localCandidates.map((item, index) => {
+                    const key = localConnectorSelectionKey(item);
+                    const selected = selectedLocalKeys.includes(key);
+                    return (
+                      <RowPressable
+                        key={key}
+                        accessibilityRole="checkbox"
+                        accessibilityLabel={item.name}
+                        accessibilityState={{ checked: selected }}
+                        onPress={() => toggleLocalSelection(key)}
+                        android_ripple={{ color: rippleStyle.backgroundColor }}
+                        unstable_pressDelay={Platform.OS === "android" ? 50 : undefined}
+                        className={cn(
+                          "bg-grouped-card",
+                          index > 0 && "border-t border-border-subtle",
+                        )}
+                      >
+                        <View className="min-h-14 flex-row items-start gap-3 px-4 py-3">
+                          <SymbolView
+                            name={selected ? "checkmark.circle.fill" : "circle"}
+                            size={20}
+                            tintColorClassName={selected ? "accent-primary" : "accent-icon"}
+                            type="monochrome"
+                          />
+                          <View className="min-w-0 flex-1 gap-1">
+                            <View className="flex-row flex-wrap items-center gap-1.5">
+                              <Text textRole="body" className="font-t3-medium text-foreground">
+                                {item.name}
+                              </Text>
+                              <View className="rounded-md bg-subtle px-1.5 py-0.5">
+                                <Text
+                                  textRole="caption"
+                                  className="font-t3-medium text-foreground-muted"
+                                >
+                                  {localSourceLabel(item.source)}
+                                </Text>
+                              </View>
+                              {item.alreadyConfigured ? (
+                                <View className="rounded-md bg-subtle px-1.5 py-0.5">
+                                  <Text
+                                    textRole="caption"
+                                    className="font-t3-medium text-foreground-muted"
+                                  >
+                                    {gt("Already added")}
+                                  </Text>
+                                </View>
+                              ) : null}
+                            </View>
+                            <Text
+                              className="font-mono text-2xs text-foreground-muted"
+                              numberOfLines={2}
+                            >
+                              {item.summary}
                             </Text>
                           </View>
-                          {item.alreadyConfigured ? (
-                            <View className="rounded-md bg-subtle px-1.5 py-0.5">
-                              <Text className="font-t3-medium text-2xs text-foreground-muted">
-                                {gt("Already added")}
-                              </Text>
-                            </View>
-                          ) : null}
                         </View>
-                        <Text
-                          className="font-t3-mono text-2xs text-foreground-muted"
-                          numberOfLines={2}
-                        >
-                          {item.summary}
-                        </Text>
-                      </View>
-                    </Pressable>
-                  );
-                })}
+                      </RowPressable>
+                    );
+                  })}
+                </ListSection>
 
-                <View className="flex-row items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3">
-                  <View className="min-w-0 flex-1">
-                    <Text className="font-t3-medium text-sm text-foreground">
-                      {gt("Enable imported connectors immediately")}
-                    </Text>
-                  </View>
-                  <ThemedSwitch value={localImportEnabled} onValueChange={setLocalImportEnabled} />
-                </View>
-
-                {localCandidates.some(
-                  (item) =>
-                    item.alreadyConfigured &&
-                    selectedLocalKeys.includes(localConnectorSelectionKey(item)),
-                ) ? (
-                  <View className="flex-row items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3">
-                    <View className="min-w-0 flex-1">
-                      <Text className="font-t3-medium text-sm text-foreground">
-                        {gt("Overwrite already added connectors")}
-                      </Text>
+                <ListSection>
+                  <ListToggleRow
+                    label={gt("Enable imported connectors immediately")}
+                    value={localImportEnabled}
+                    onValueChange={setLocalImportEnabled}
+                  />
+                  {localCandidates.some(
+                    (item) =>
+                      item.alreadyConfigured &&
+                      selectedLocalKeys.includes(localConnectorSelectionKey(item)),
+                  ) ? (
+                    <View className="border-t border-border-subtle">
+                      <ListToggleRow
+                        label={gt("Overwrite already added connectors")}
+                        value={localImportOverwrite}
+                        onValueChange={setLocalImportOverwrite}
+                      />
                     </View>
-                    <ThemedSwitch
-                      value={localImportOverwrite}
-                      onValueChange={setLocalImportOverwrite}
-                    />
-                  </View>
-                ) : null}
+                  ) : null}
+                </ListSection>
               </View>
             )}
           </FitSheet>

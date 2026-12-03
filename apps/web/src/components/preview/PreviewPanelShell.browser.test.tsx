@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render, type Screen } from "../../../test/render";
@@ -164,5 +164,70 @@ describe("PreviewPanelShell focus", () => {
     await screen.rerender(<Workspace open={false} />);
 
     await expect.element(screen.getByRole("button", { name: "Toggle right panel" })).toHaveFocus();
+  });
+});
+
+describe("PreviewPanelShell inline width", () => {
+  const STORAGE_KEY = "test:preview-panel-inline-width";
+
+  it("defaults to 50% of its shared row and tracks row resizes until customized", async () => {
+    const previous = localStorage.getItem(STORAGE_KEY);
+    localStorage.removeItem(STORAGE_KEY);
+    const initialViewport = { width: window.innerWidth, height: window.innerHeight };
+    await page.viewport(1400, 900);
+    await using _restoreViewport = {
+      [Symbol.asyncDispose]: () => page.viewport(initialViewport.width, initialViewport.height),
+    };
+    const renderRow = (rowWidth: number, defaultWidth?: number) => (
+      <div style={{ display: "flex", width: rowWidth, height: 400 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>Chat</div>
+        <PreviewPanelShell
+          mode="inline"
+          open
+          widthStorageKey={STORAGE_KEY}
+          {...(defaultWidth !== undefined ? { defaultWidth } : {})}
+        >
+          <div>Preview</div>
+        </PreviewPanelShell>
+      </div>
+    );
+    try {
+      // Layout sizing does not involve navigation or router state.
+      await using screen = await render(renderRow(1200), { router: false });
+      const panel = () => screen.container.querySelector<HTMLElement>("[data-preview-panel-mode]")!;
+
+      await vi.waitFor(() => {
+        expect(panel().getBoundingClientRect().width).toBe(600);
+      });
+
+      await screen.rerender(renderRow(1000));
+      await vi.waitFor(() => {
+        expect(panel().getBoundingClientRect().width).toBe(500);
+      });
+
+      await screen.rerender(renderRow(680));
+      await vi.waitFor(() => {
+        expect(panel().getBoundingClientRect().width).toBe(360);
+      });
+
+      await screen.rerender(renderRow(1200, 480));
+      await vi.waitFor(() => {
+        expect(panel().getBoundingClientRect().width).toBe(480);
+      });
+
+      await screen.unmount();
+      localStorage.setItem(STORAGE_KEY, "440");
+      // Layout sizing does not involve navigation or router state.
+      await using restored = await render(renderRow(1200), { router: false });
+      const restoredPanel = restored.container.querySelector<HTMLElement>(
+        "[data-preview-panel-mode]",
+      )!;
+      await vi.waitFor(() => {
+        expect(restoredPanel.getBoundingClientRect().width).toBe(440);
+      });
+    } finally {
+      if (previous === null) localStorage.removeItem(STORAGE_KEY);
+      else localStorage.setItem(STORAGE_KEY, previous);
+    }
   });
 });

@@ -88,6 +88,9 @@ describe("scoreThreadSearch", () => {
     expect(starts("Fix JSONSchema parsing", "sch")).toEqual([{ start: 8, end: 11 }]);
     expect(starts("Fix HTTPServer crash", "ser")).toEqual([{ start: 8, end: 11 }]);
     expect(starts("Rename index.ts", ".ts")).toEqual([{ start: 12, end: 15 }]);
+    expect(starts("Julius's v2API_config", "julius")).toEqual([{ start: 0, end: 6 }]);
+    expect(starts("Julius's v2API_config", "api")).toEqual([{ start: 11, end: 14 }]);
+    expect(starts("Julius's v2API_config", "config")).toEqual([{ start: 15, end: 21 }]);
     // A match is whole only where a word ends: "githuba" does not fill "GitHubActions".
     expect(scoreThreadSearch("githuba", thread("GitHubActions setup"), NOW)?.quality).toBeLessThan(
       1,

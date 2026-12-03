@@ -129,11 +129,11 @@ An empty database is a bad test. Seed your worktree's `.t3` with a copy of real 
   - `router` is on by default. Pass `router: false` only with a one-line comment saying why.
   ```tsx
   it("saves on Enter", async () => {
-    const onSave = vi.fn();
-    using _now = vi.spyOn(Date, "now").mockReturnValue(0);
-    await using screen = await render(<TitleEditor onSave={onSave} />, { router: "/threads/1" });
-    await userEvent.type(screen.getByRole("textbox"), "Title{Enter}");
-    expect(onSave).toHaveBeenCalledWith("Title");
+  const onSave = vi.fn();
+  using _now = vi.spyOn(Date, "now").mockReturnValue(0);
+  await using screen = await render(<TitleEditor onSave={onSave} />, { router: "/threads/1" });
+  await userEvent.type(screen.getByRole("textbox"), "Title{Enter}");
+  expect(onSave).toHaveBeenCalledWith("Title");
   });
   ```
 - User-visible frontend changes should get one integrated pass in a real client: `test-t3-app` for web, `test-t3-mobile` for mobile. The primary agent does this once after integrating. Subagents do not launch their own dev servers.
@@ -176,7 +176,7 @@ Most code changes do not need an internal documentation change. Agents can read 
 
 ## How it works
 
-Clients send typed WebSocket requests. The server turns them into _commands_. The _orchestrator_ (`apps/server/src/orchestration-v2/Orchestrator.ts`) serializes commands and decides _events_ without doing any I/O. The _event sink_ commits those events, the _projections_ the UI reads, the _command receipt_, and _outbox_ effects in one transaction. The _effect worker_ then runs the effects, such as starting a provider turn or capturing a checkpoint, and feeds results back as commands. Provider CLIs run as subprocesses; per-provider _adapters_ translate their native protocols into orchestration events. Each turn ends with a _checkpoint_, a hidden git ref, so the app can diff and restore.
+Clients send typed WebSocket requests. The server turns them into *commands*. The *orchestrator* (`apps/server/src/orchestration-v2/Orchestrator.ts`) serializes commands and decides *events* without doing any I/O. The *event sink* commits those events, the *projections* the UI reads, the *command receipt*, and *outbox* effects in one transaction. The *effect worker* then runs the effects, such as starting a provider turn or capturing a checkpoint, and feeds results back as commands. Provider CLIs run as subprocesses; per-provider *adapters* translate their native protocols into orchestration events. Each turn ends with a *checkpoint*, a hidden git ref, so the app can diff and restore.
 
 Architecture and its constraints: `docs/internals/overview.md`. Glossary: `docs/internals/glossary.md`
 

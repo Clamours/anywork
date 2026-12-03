@@ -10,6 +10,7 @@ import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
+  AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthPreviewOperateScope,
@@ -155,6 +156,12 @@ describe("command permissions", () => {
   it.effect.each([
     { method: WS_METHODS.serverRunStorageCleanup, scope: AuthSettingsWriteScope },
     { method: WS_METHODS.serverReclaimDatabaseSpace, scope: AuthEnvironmentMaintainScope },
+    { method: WS_METHODS.botsUpsert, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.botsDelete, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.botsChannelsUpsert, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.botsChannelsDelete, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.botsMemoryWrite, scope: AuthFilesystemWriteScope },
+    { method: WS_METHODS.botsMemoryDelete, scope: AuthFilesystemWriteScope },
   ])("requires the destination $scope grant for $method", ({ method, scope }) =>
     Effect.gen(function* () {
       const registry = yield* setup;
@@ -172,6 +179,18 @@ describe("command permissions", () => {
       yield* command.authorize(registry, env);
       registry.set(sessions(other), AsyncResult.success(grant(false)));
       expect(registry.get(command.permissionAtom(other))).toBe(false);
+    }),
+  );
+
+  it.effect("requires the destination operate grant to test a bot notification channel", () =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const testChannel = createCommandPermissions(runtime, WS_METHODS.botsChannelsTest);
+      registry.set(sessions(env), AsyncResult.success(grant(false)));
+      expect(registry.get(testChannel.permissionAtom(env))).toBe(false);
+      registry.set(sessions(env), AsyncResult.success(grant(true)));
+      expect(registry.get(testChannel.permissionAtom(env))).toBe(true);
+      yield* testChannel.authorize(registry, env);
     }),
   );
 
@@ -221,21 +240,26 @@ describe("command permissions", () => {
     ),
   );
 
-  it.effect.each([WS_METHODS.scheduledTasksDelete, ORCHESTRATION_V2_WS_METHODS.stopWorkflow])(
-    "uses the target grant for both availability and execution of %s",
-    (method) =>
-      Effect.gen(function* () {
-        const registry = yield* setup;
-        const permissions = createCommandPermissions(runtime, method);
-        registry.set(sessions(env), AsyncResult.success(grant(true)));
-        expect(registry.get(permissions.permissionAtom(env))).toBe(true);
-        expect(permissions.permissionAtom(env)).toBe(permissions.permissionAtom(env));
-        yield* permissions.authorize(registry, env);
-        registry.set(sessions(other), AsyncResult.success(grant(false)));
-        expect(registry.get(permissions.permissionAtom(other))).toBe(false);
-        const denied = yield* permissions.authorize(registry, other).pipe(Effect.flip);
-        expect(denied._tag).toBe("EnvironmentAuthorizationError");
-      }),
+  it.effect.each([
+    WS_METHODS.scheduledTasksDelete,
+    ORCHESTRATION_V2_WS_METHODS.stopWorkflow,
+    WS_METHODS.botsSetStatus,
+    WS_METHODS.botsMarkRead,
+    WS_METHODS.botsOpenPrimaryThread,
+    WS_METHODS.botsWatchesCancel,
+  ])("uses the target grant for both availability and execution of %s", (method) =>
+    Effect.gen(function* () {
+      const registry = yield* setup;
+      const permissions = createCommandPermissions(runtime, method);
+      registry.set(sessions(env), AsyncResult.success(grant(true)));
+      expect(registry.get(permissions.permissionAtom(env))).toBe(true);
+      expect(permissions.permissionAtom(env)).toBe(permissions.permissionAtom(env));
+      yield* permissions.authorize(registry, env);
+      registry.set(sessions(other), AsyncResult.success(grant(false)));
+      expect(registry.get(permissions.permissionAtom(other))).toBe(false);
+      const denied = yield* permissions.authorize(registry, other).pipe(Effect.flip);
+      expect(denied._tag).toBe("EnvironmentAuthorizationError");
+    }),
   );
   it.effect("waits for an initial grant", () =>
     Effect.gen(function* () {

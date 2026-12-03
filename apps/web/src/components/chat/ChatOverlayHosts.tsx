@@ -2,7 +2,6 @@ import type {
   DeviceServiceState,
   EnvironmentId,
   MessageId,
-  OrchestrationV2ThreadProjection,
   ScopedThreadRef,
   ThreadId,
 } from "@t3tools/contracts";
@@ -22,7 +21,6 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
-import { findRevertCheckpoint } from "../../session-logic";
 import { registerThreadOverlay } from "./threadOverlayRetention";
 
 /**
@@ -176,20 +174,13 @@ export function openRevertConfirm(threadKey: string, pending: PendingRevert): vo
 
 export function RevertConfirmHost(props: {
   readonly threadKey: string;
-  readonly checkpoints: OrchestrationV2ThreadProjection["checkpoints"] | undefined;
-  readonly worktreePath: string | null;
-  readonly onConfirm: (turnCount: number, messageId: MessageId, restoreFiles: boolean) => void;
+  readonly onConfirm: (turnCount: number, messageId: MessageId) => void;
 }) {
   const pending = useThreadOverlay(revertConfirmAtom, props.threadKey);
-  // The server refuses file restore outside an isolated worktree.
-  const canRestoreFiles =
-    pending !== null &&
-    props.worktreePath !== null &&
-    findRevertCheckpoint(props.checkpoints ?? [], pending.turnCount)?.status === "ready";
-  const confirm = (restoreFiles: boolean) => {
-    if (pending === null || (restoreFiles && !canRestoreFiles)) return;
+  const confirm = () => {
+    if (pending === null) return;
     closeThreadOverlay(revertConfirmAtom);
-    props.onConfirm(pending.turnCount, pending.messageId, restoreFiles);
+    props.onConfirm(pending.turnCount, pending.messageId);
   };
   return (
     <AlertDialog
@@ -206,7 +197,7 @@ export function RevertConfirmHost(props: {
           <AlertDialogDescription>
             <T>
               Rewind chat to before this message. Your prompt and attachments return to the
-              composer. “Revert files too” also undoes your own edits.
+              composer. Files in your workspace are not modified.
             </T>
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -214,15 +205,8 @@ export function RevertConfirmHost(props: {
           <AlertDialogClose render={<Button variant="outline" />}>
             <T>Cancel</T>
           </AlertDialogClose>
-          <Button
-            variant="destructive-outline"
-            disabled={!canRestoreFiles}
-            onClick={() => confirm(true)}
-          >
-            <T>Revert files too</T>
-          </Button>
-          <Button onClick={() => confirm(false)}>
-            <T>Revert and keep changes</T>
+          <Button onClick={confirm}>
+            <T>Rewind conversation</T>
           </Button>
         </AlertDialogFooter>
       </AlertDialogPopup>

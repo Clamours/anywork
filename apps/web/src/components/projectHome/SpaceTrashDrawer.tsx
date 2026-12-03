@@ -201,12 +201,12 @@ export function SpaceTrashDialog(props: {
                             </Button>
                             <Button
                               size="icon-xs"
-                              variant="ghost"
+                              variant="ghost-destructive"
                               disabled={disabled}
                               aria-label={gt("Delete {name} permanently", { name: entry.name })}
                               onClick={() => setConfirmingDeleteId(entry.id)}
                             >
-                              <Trash2Icon className="size-3.5 text-destructive" aria-hidden />
+                              <Trash2Icon className="size-3.5" aria-hidden />
                             </Button>
                           </>
                         )}

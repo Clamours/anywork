@@ -20,6 +20,7 @@ import type {
   OrchestrationMessageContext,
   PreviewAnnotationContextRecord,
   PreviewAnnotationPayload,
+  ProjectContextRecord,
   ResponseContextRecord,
   ReviewCommentContextRecord,
   TerminalContextRecord,
@@ -31,6 +32,7 @@ import { upgradeLegacyContextMessage } from "@t3tools/shared/composerContextLega
 import { encodeComposerContextFragment } from "@t3tools/shared/composerContextClipboard";
 import {
   collectComposerContextReferences,
+  projectContextRecord as buildProjectContextRecord,
   sanitizeComposerContextLabel,
   toKindScopedComposerContextId,
 } from "@t3tools/shared/composerContextReferences";
@@ -117,6 +119,9 @@ export function reviewCommentContextLabel(
 const REVIEW_SECTION_TITLES: ReadonlyMap<string, string> = new Map([
   ["File comment", msg("File comment")],
   ["Review guide", msg("Review guide")],
+  ["Document edit request", msg("Document edit request")],
+  ["Slide edit request", msg("Slide edit request")],
+  ["Spreadsheet edit request", msg("Spreadsheet edit request")],
 ]);
 
 /** A stored review comment `sectionTitle` for display; the record itself stays English. */
@@ -381,6 +386,13 @@ export function environmentContextRecord(
   };
 }
 
+/** One record per project: mentioning the same project twice reuses the chip. */
+export function projectContextReference(record: ProjectContextRecord): ComposerContextReference {
+  return { kind: "project", contextId: record.contextId, label: record.label };
+}
+
+export const projectContextRecord = buildProjectContextRecord;
+
 export function terminalContextRecord(context: TerminalContextDraft): TerminalContextRecord {
   return {
     version: 1,
@@ -528,6 +540,7 @@ export function buildMessageContext(input: {
   reviewComments: ReadonlyArray<ReviewCommentContext>;
   previewAnnotations: ReadonlyArray<PreviewAnnotationPayload>;
   threadContexts?: ReadonlyArray<ThreadContextRecord>;
+  projectContexts?: ReadonlyArray<ProjectContextRecord>;
   environmentContexts?: ReadonlyArray<EnvironmentContextRecord>;
   replyTo?: ResponseContextRecord | null;
   attachments?: ReadonlyArray<BoundComposerAttachment>;
@@ -541,6 +554,7 @@ export function buildMessageContext(input: {
     ...input.terminalContexts.map(terminalContextRecord),
     ...input.reviewComments.map(reviewCommentContextRecord),
     ...(input.threadContexts ?? []),
+    ...(input.projectContexts ?? []),
     ...(input.environmentContexts ?? []),
     ...(input.replyTo ? [input.replyTo] : []),
     ...input.previewAnnotations.map((annotation) =>

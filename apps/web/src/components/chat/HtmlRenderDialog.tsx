@@ -18,6 +18,7 @@ export function HtmlRenderDialog(props: {
   readonly src: string;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef?: ScopedThreadRef | undefined;
+  readonly onSendMessage?: ((text: string) => Promise<void>) | undefined;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -66,6 +67,7 @@ export function HtmlRenderDialog(props: {
                   src={props.src}
                   title={title}
                   threadRef={props.threadRef}
+                  onSendMessage={props.onSendMessage}
                   className="block size-full"
                   onContentHeight={setContentHeight}
                 />

@@ -3,15 +3,24 @@ import { deriveLogicalProjectKeyFromSettings } from "@t3tools/client-runtime/sta
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { useState } from "react";
-import { Pressable, View } from "react-native";
+import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useResolveClassNames } from "uniwind";
 
 import { AppBar } from "../../components/ui/AppBar";
-import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText as Text } from "../../components/ui/AppText";
+import { Chip } from "../../components/ui/Chip";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { ListRow } from "../../components/ui/ListRow";
+import { ListSection } from "../../components/ui/ListSection";
+import { RowPressable } from "../../components/ui/RowPressable";
 import { ScreenContent } from "../../components/ui/ScreenContent";
-import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import {
+  ScreenScrollView as ScrollView,
+  ScreenScrollViewSurface,
+} from "../../components/ui/ScreenScrollView";
+import { cn } from "../../lib/cn";
 import { uuidv4 } from "../../lib/uuid";
 import { useProjects } from "../../state/entities";
 import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
@@ -25,6 +34,7 @@ export function SpacesRouteScreen() {
   const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
   const insets = useSafeAreaInsets();
+  const rippleStyle = useResolveClassNames("bg-subtle-strong");
   const projects = useProjects();
   const groupingSettings = useMobileProjectGroupingSettings();
   const threads = useAtomValue(steadyNavigationThreadShellsAtom);
@@ -86,7 +96,7 @@ export function SpacesRouteScreen() {
   };
 
   return (
-    <View className="flex-1 bg-screen">
+    <View collapsable={false} className="flex-1 bg-screen">
       <AppBar
         title={gt("Projects")}
         onBack={handleBack}
@@ -113,17 +123,18 @@ export function SpacesRouteScreen() {
             : []),
         ]}
       />
-      <ScreenContent>
-        <ScrollView
-          contentInsetAdjustmentBehavior="automatic"
-          showsVerticalScrollIndicator={false}
-          className="flex-1"
-          contentContainerClassName="gap-3 px-4 pt-3"
-          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
-        >
-          {visibleSpaces.length === 0 ? (
-            <View className="py-12">
+      <ScreenScrollViewSurface value="bg-screen">
+        <ScreenContent surface="screen">
+          <ScrollView
+            contentInsetAdjustmentBehavior="automatic"
+            showsVerticalScrollIndicator={false}
+            className="flex-1"
+            contentContainerClassName="gap-5 px-4 pt-3"
+            contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
+          >
+            {visibleSpaces.length === 0 ? (
               <EmptyState
+                variant="plain"
                 title={query.length > 0 ? gt("No matching projects") : gt("No projects yet")}
                 detail={
                   query.length > 0
@@ -133,75 +144,29 @@ export function SpacesRouteScreen() {
                       )
                 }
               />
-            </View>
-          ) : (
-            visibleSpaces.map((space) => {
-              const key = `${space.environmentId}:${space.id}`;
-              const chatCount = threadCountByProject.get(key) ?? 0;
-              const envLabel = envLabelById.get(space.environmentId);
-              return (
-                <View
-                  key={key}
-                  className="overflow-hidden rounded-2xl border border-border bg-card"
-                >
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={space.title}
-                    onPress={() =>
-                      navigation.navigate("NewTaskFiles", {
-                        environmentId: String(space.environmentId),
-                        cwd: space.workspaceRoot,
-                        projectName: space.title,
-                      })
-                    }
-                    className="flex-row items-center gap-3 px-4 py-3.5"
-                  >
-                    <View className="h-9 w-9 items-center justify-center rounded-xl bg-subtle">
-                      <SymbolView
-                        name="folder"
-                        size={18}
-                        tintColorClassName="accent-icon"
-                        type="monochrome"
-                      />
-                    </View>
-                    <View className="min-w-0 flex-1 gap-0.5">
-                      <View className="flex-row items-center gap-2">
-                        <Text
-                          className="flex-1 font-t3-bold text-base text-foreground"
-                          numberOfLines={1}
-                        >
-                          {space.title}
-                        </Text>
-                        {space.pinnedAt ? (
-                          <View className="rounded-md bg-subtle px-1.5 py-0.5">
-                            <Text className="font-t3-medium text-2xs text-foreground-muted">
-                              {gt("Pinned")}
-                            </Text>
-                          </View>
-                        ) : null}
-                      </View>
-                      <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                        {envLabel ? `${envLabel} · ${space.workspaceRoot}` : space.workspaceRoot}
-                      </Text>
-                    </View>
-                    <SymbolView
-                      name="chevron.right"
-                      size={14}
-                      tintColorClassName="accent-chevron"
-                      type="monochrome"
-                    />
-                  </Pressable>
-                  <View className="flex-row items-center justify-between border-t border-border bg-subtle px-4 py-2">
-                    <Text className="text-xs text-foreground-muted">
-                      {gt("{count, plural, one {# chat} other {# chats}}", { count: chatCount })}
-                    </Text>
-                    <View className="flex-row items-center gap-3">
-                      <Pressable onPress={() => openProjectSettings(space)}>
-                        <Text className="font-t3-medium text-xs text-primary-text">
-                          {gt("Settings")}
-                        </Text>
-                      </Pressable>
-                      <Pressable
+            ) : (
+              <ListSection>
+                {visibleSpaces.map((space, index) => {
+                  const key = `${space.environmentId}:${space.id}`;
+                  const chatCount = threadCountByProject.get(key) ?? 0;
+                  const envLabel = envLabelById.get(space.environmentId);
+                  const chatCountLabel = gt("{count, plural, one {# chat} other {# chats}}", {
+                    count: chatCount,
+                  });
+                  const pathMeta = envLabel
+                    ? `${envLabel} · ${space.workspaceRoot}`
+                    : space.workspaceRoot;
+                  return (
+                    <View
+                      key={key}
+                      className={cn(
+                        "bg-grouped-card",
+                        index > 0 && "border-t border-border-subtle",
+                      )}
+                    >
+                      <RowPressable
+                        accessibilityRole="button"
+                        accessibilityLabel={[space.title, chatCountLabel, pathMeta].join(", ")}
                         onPress={() =>
                           navigation.navigate("NewTaskFiles", {
                             environmentId: String(space.environmentId),
@@ -209,90 +174,159 @@ export function SpacesRouteScreen() {
                             projectName: space.title,
                           })
                         }
+                        android_ripple={{ color: rippleStyle.backgroundColor }}
+                        unstable_pressDelay={Platform.OS === "android" ? 50 : undefined}
+                        className="bg-grouped-card"
                       >
-                        <Text className="font-t3-medium text-xs text-primary-text">
-                          {gt("Browse files")}
-                        </Text>
-                      </Pressable>
-                      <Pressable
-                        onPress={() =>
-                          selectDetail({
-                            name: "Thread",
-                            params: {
-                              draft: {
-                                requestId: uuidv4(),
-                                environmentId: String(space.environmentId),
-                                projectId: String(space.id),
-                                title: space.title,
-                              },
-                            },
-                          })
-                        }
-                      >
-                        <Text className="font-t3-medium text-xs text-primary-text">
-                          {gt("New chat")}
-                        </Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                </View>
-              );
-            })
-          )}
-          {archivedSpaces.length > 0 ? (
-            <View className="mt-2 gap-2.5">
-              <Pressable
-                accessibilityRole="button"
-                accessibilityState={{ expanded: archivedExpanded }}
-                onPress={() => setShowArchived((open) => !open)}
-                className="flex-row items-center gap-2 px-1 py-1"
-              >
-                <SymbolView
-                  name="archivebox"
-                  size={14}
-                  tintColorClassName="accent-foreground-muted"
-                  type="monochrome"
-                />
-                <Text className="font-t3-medium text-xs text-foreground-muted">
-                  {gt("Archived", { $context: "project state" })} ({archivedSpaces.length})
-                </Text>
-              </Pressable>
-              {archivedExpanded
-                ? archivedSpaces.map((space) => {
-                    const key = `${space.environmentId}:${space.id}`;
-                    const envLabel = envLabelById.get(space.environmentId);
-                    return (
-                      <Pressable
-                        key={key}
-                        accessibilityRole="button"
-                        accessibilityLabel={space.title}
-                        onPress={() => openProjectSettings(space)}
-                        className="flex-row items-center gap-3 rounded-2xl border border-border bg-card px-4 py-3"
-                      >
-                        <View className="min-w-0 flex-1 gap-0.5">
-                          <Text
-                            className="font-t3-medium text-sm text-foreground"
-                            numberOfLines={1}
-                          >
-                            {space.title}
-                          </Text>
-                          <Text className="text-xs text-foreground-muted" numberOfLines={1}>
-                            {envLabel
-                              ? `${envLabel} · ${space.workspaceRoot}`
-                              : space.workspaceRoot}
-                          </Text>
+                        <View className="min-h-14 flex-row items-center gap-3 px-4 py-3">
+                          <View className="size-9 items-center justify-center rounded-xl bg-subtle">
+                            <SymbolView
+                              name="folder"
+                              size={18}
+                              tintColorClassName="accent-icon"
+                              type="monochrome"
+                            />
+                          </View>
+                          <View className="min-w-0 flex-1 gap-0.5">
+                            <View className="flex-row items-center gap-2">
+                              <Text
+                                textRole="body"
+                                className="min-w-0 shrink font-t3-medium text-foreground"
+                                numberOfLines={1}
+                              >
+                                {space.title}
+                              </Text>
+                              {space.pinnedAt ? (
+                                <View className="rounded-md bg-subtle px-1.5 py-0.5">
+                                  <Text
+                                    textRole="caption"
+                                    className="font-t3-medium text-foreground-muted"
+                                  >
+                                    {gt("Pinned")}
+                                  </Text>
+                                </View>
+                              ) : null}
+                            </View>
+                            <Text
+                              textRole="footnote"
+                              className="text-foreground-muted"
+                              numberOfLines={1}
+                            >
+                              {pathMeta}
+                            </Text>
+                            <Text
+                              textRole="caption"
+                              className="text-foreground-muted"
+                              numberOfLines={1}
+                            >
+                              {chatCountLabel}
+                            </Text>
+                          </View>
+                          <SymbolView
+                            name="chevron.right"
+                            size={16}
+                            tintColorClassName="accent-chevron"
+                            type="monochrome"
+                            weight="semibold"
+                          />
                         </View>
-                        <Text className="font-t3-medium text-xs text-primary-text">
-                          {gt("Settings")}
-                        </Text>
-                      </Pressable>
-                    );
-                  })
-                : null}
-            </View>
-          ) : null}
-        </ScrollView>
-      </ScreenContent>
+                      </RowPressable>
+                      <View className="flex-row flex-wrap items-center gap-2 px-4 pb-3">
+                        <Chip
+                          label={gt("New chat")}
+                          icon="square.and.pencil"
+                          onPress={() =>
+                            selectDetail({
+                              name: "Thread",
+                              params: {
+                                draft: {
+                                  requestId: uuidv4(),
+                                  environmentId: String(space.environmentId),
+                                  projectId: String(space.id),
+                                  title: space.title,
+                                },
+                              },
+                            })
+                          }
+                        />
+                        <Chip
+                          label={gt("Browse files")}
+                          icon="folder"
+                          onPress={() =>
+                            navigation.navigate("NewTaskFiles", {
+                              environmentId: String(space.environmentId),
+                              cwd: space.workspaceRoot,
+                              projectName: space.title,
+                            })
+                          }
+                        />
+                        <Chip
+                          label={gt("Settings")}
+                          icon="gearshape"
+                          onPress={() => openProjectSettings(space)}
+                        />
+                      </View>
+                    </View>
+                  );
+                })}
+              </ListSection>
+            )}
+            {archivedSpaces.length > 0 ? (
+              <View className="gap-2">
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: archivedExpanded }}
+                  onPress={() => setShowArchived((open) => !open)}
+                  hitSlop={8}
+                  className="min-h-9 flex-row items-center gap-2 px-2 py-1 active:opacity-70"
+                >
+                  <SymbolView
+                    name={archivedExpanded ? "chevron.down" : "chevron.right"}
+                    size={12}
+                    tintColorClassName="accent-foreground-muted"
+                    type="monochrome"
+                  />
+                  <SymbolView
+                    name="archivebox"
+                    size={14}
+                    tintColorClassName="accent-foreground-muted"
+                    type="monochrome"
+                  />
+                  <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+                    {gt("Archived", { $context: "project state" })} ({archivedSpaces.length})
+                  </Text>
+                </Pressable>
+                {archivedExpanded ? (
+                  <ListSection>
+                    {archivedSpaces.map((space, index) => {
+                      const key = `${space.environmentId}:${space.id}`;
+                      const envLabel = envLabelById.get(space.environmentId);
+                      return (
+                        <View
+                          key={key}
+                          className={index > 0 ? "border-t border-border-subtle" : undefined}
+                        >
+                          <ListRow
+                            icon="archivebox"
+                            label={space.title}
+                            description={
+                              envLabel
+                                ? `${envLabel} · ${space.workspaceRoot}`
+                                : space.workspaceRoot
+                            }
+                            detail={gt("Settings")}
+                            onPress={() => openProjectSettings(space)}
+                          />
+                        </View>
+                      );
+                    })}
+                  </ListSection>
+                ) : null}
+              </View>
+            ) : null}
+          </ScrollView>
+        </ScreenContent>
+      </ScreenScrollViewSurface>
     </View>
   );
 }

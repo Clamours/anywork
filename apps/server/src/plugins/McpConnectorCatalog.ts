@@ -106,7 +106,3 @@ export const MCP_CONNECTOR_CATALOG: ReadonlyArray<McpConnectorCatalogEntry> = [
     supportsMcpApps: false,
   },
 ];
-
-export function findMcpCatalogEntry(id: string): McpConnectorCatalogEntry | undefined {
-  return MCP_CONNECTOR_CATALOG.find((entry) => entry.id === id);
-}

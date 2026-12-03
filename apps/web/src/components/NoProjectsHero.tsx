@@ -7,7 +7,7 @@ import { isElectron } from "../env";
 import { useScratchProject } from "../hooks/useScratchProject";
 import { usePrimaryEnvironmentId } from "../state/environments";
 import { Button } from "./ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
+import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty";
 import { SidebarInset } from "./ui/sidebar";
 import { WorkspacePageHeader } from "./WorkspacePageHeader";
 
@@ -28,34 +28,33 @@ export function NoProjectsHero() {
         {/* The desktop window only moves where CSS opts in, so keep a titlebar strip. */}
         {isElectron ? <WorkspacePageHeader electron /> : null}
         <Empty size="hero" className="flex-1">
-          <div className="w-full max-w-lg px-8 py-12">
-            <EmptyHeader className="max-w-none">
-              <EmptyTitle>
-                <T>What would you like to work on?</T>
-              </EmptyTitle>
-              <EmptyDescription>
-                {scratchTargetEnvironmentId === null
-                  ? gt("Add a project or folder to start working with your documents and chats.")
-                  : gt("Add a project for your files, or start a quick chat right away.")}
-              </EmptyDescription>
-              <div className="mt-7 flex justify-center gap-2.5">
-                <Button size="pill" onClick={() => openCommandPalette({ open: "add-project" })}>
-                  <PlusIcon className="size-4" />
-                  <T>New project</T>
+          <EmptyHeader className="max-w-lg">
+            <EmptyTitle>
+              <T>What would you like to work on?</T>
+            </EmptyTitle>
+            <EmptyDescription>
+              {scratchTargetEnvironmentId === null
+                ? gt("Add a project or folder to start working with your documents and chats.")
+                : gt("Add a project for your files, or start a quick chat right away.")}
+            </EmptyDescription>
+          </EmptyHeader>
+          <EmptyContent className="max-w-lg">
+            <div className="flex flex-wrap justify-center gap-2.5">
+              <Button onClick={() => openCommandPalette({ open: "add-project" })}>
+                <PlusIcon className="size-4" />
+                <T>New project</T>
+              </Button>
+              {scratchTargetEnvironmentId === null ? null : (
+                <Button
+                  variant="outline"
+                  onClick={() => void startScratchThread(scratchTargetEnvironmentId)}
+                >
+                  <MessageSquareDashedIcon className="size-4" />
+                  <T>Quick chat</T>
                 </Button>
-                {scratchTargetEnvironmentId === null ? null : (
-                  <Button
-                    size="pill"
-                    variant="outline"
-                    onClick={() => void startScratchThread(scratchTargetEnvironmentId)}
-                  >
-                    <MessageSquareDashedIcon className="size-4" />
-                    <T>Quick chat</T>
-                  </Button>
-                )}
-              </div>
-            </EmptyHeader>
-          </div>
+              )}
+            </div>
+          </EmptyContent>
         </Empty>
       </div>
     </SidebarInset>

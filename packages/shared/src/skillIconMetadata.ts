@@ -1,6 +1,6 @@
 import { parse as parseYamlDocument } from "yaml";
 
-export const SKILL_ICON_IMAGE_EXTENSIONS = [
+const SKILL_ICON_IMAGE_EXTENSIONS = [
   ".svg",
   ".png",
   ".webp",

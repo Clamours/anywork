@@ -95,6 +95,17 @@ describe("Pi orchestration prompt section", () => {
     assert.include(sections.t3_code_orchestration, "orchestrator_capabilities");
     assert.include(sections.t3_code_orchestration, PULL_REQUEST_LINKING_INSTRUCTIONS);
   });
+
+  it("omits PR linking instructions when T3_PI_PULL_REQUEST_LINKING is 0", async () => {
+    const bridge = await loadMcpBridge({ pullRequestLinking: false });
+    const sections: Record<string, string> = {};
+    await bridge.handlers.get("before_agent_start")!(
+      { systemPrompt: "base", systemPromptOptions: { sections } },
+      { ui: { notify: assert.fail } },
+    );
+    assert.include(sections.t3_code_orchestration, "orchestrator_capabilities");
+    assert.notInclude(sections.t3_code_orchestration, PULL_REQUEST_LINKING_INSTRUCTIONS);
+  });
 });
 
 describe("Pi project trust", () => {

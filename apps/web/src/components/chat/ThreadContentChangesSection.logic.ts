@@ -21,7 +21,6 @@ import {
 import { fileBasename } from "@t3tools/shared/path";
 
 import { groupExternalFilePaths, type ExternalDirectoryGroup } from "~/lib/externalFileGroups";
-import type { TurnDiffSummary } from "~/types";
 import { entryName } from "../projectHome/projectHomeModel";
 
 export interface UnifiedContentChangeItem {
@@ -107,33 +106,9 @@ export function buildUnifiedContentChanges(input: {
   readonly officeToolItems: ReadonlyArray<OfficeToolChangeItemInput>;
   readonly officeDocuments: ReadonlyArray<ThreadOfficeDocument>;
   readonly connectedHosts: ReadonlyArray<OfficeAutomationConnectedHostSummary>;
-  readonly turnDiffSummaries: ReadonlyArray<TurnDiffSummary>;
   readonly threadContentChanges: ReadonlyArray<OrchestrationV2ThreadContentChangeEntry>;
   readonly hostLabels?: Partial<Record<OfficeHostApp, string>>;
 }): ReadonlyArray<UnifiedContentChangeItem> {
-  const workspaceDiffByPath = new Map<
-    string,
-    { additions: number; deletions: number; order: number }
-  >();
-  let diffOrder = 0;
-  for (const summary of input.turnDiffSummaries) {
-    for (const file of summary.files) {
-      diffOrder += 1;
-      const existing = workspaceDiffByPath.get(file.path);
-      if (existing) {
-        existing.additions += file.additions;
-        existing.deletions += file.deletions;
-        existing.order = diffOrder;
-      } else {
-        workspaceDiffByPath.set(file.path, {
-          additions: file.additions,
-          deletions: file.deletions,
-          order: diffOrder,
-        });
-      }
-    }
-  }
-
   const workspaceChangeByPath = new Map<string, OrchestrationV2ThreadContentChangeEntry>();
   for (const change of input.threadContentChanges) {
     if (change.scope === "workspace" && change.workspaceRelativePath) {
@@ -141,10 +116,7 @@ export function buildUnifiedContentChanges(input: {
     }
   }
 
-  const allWorkspacePaths = new Set<string>([
-    ...workspaceChangeByPath.keys(),
-    ...workspaceDiffByPath.keys(),
-  ]);
+  const allWorkspacePaths = new Set<string>(workspaceChangeByPath.keys());
 
   const consumedWorkspacePaths = new Set<string>();
   const consumedLocalPaths = new Set<string>();
@@ -223,13 +195,6 @@ export function buildUnifiedContentChanges(input: {
       return { additions: fallback?.additions ?? 0, deletions: fallback?.deletions ?? 0 };
     }
     consumedWorkspacePaths.add(relativePath);
-    const diff = workspaceDiffByPath.get(relativePath);
-    if (diff && (diff.additions > 0 || diff.deletions > 0 || !fallback)) {
-      return {
-        additions: diff.additions,
-        deletions: diff.deletions,
-      };
-    }
     const serverChange = workspaceChangeByPath.get(relativePath);
     return {
       additions: fallback?.additions ?? serverChange?.additions ?? 0,
@@ -455,31 +420,6 @@ export function buildUnifiedContentChanges(input: {
       layoutWarningCount: 0,
       operations: [],
       ...workspaceMeta,
-    });
-  }
-
-  // Include remaining live checkpoint-diffed workspace files not yet returned by the server query.
-  const remainingDiffEntries = [...workspaceDiffByPath.entries()]
-    .filter(([path]) => !consumedWorkspacePaths.has(path))
-    .sort((a, b) => b[1].order - a[1].order);
-
-  for (const [path, diff] of remainingDiffEntries) {
-    items.push({
-      key: `file:${path}`,
-      kind: "workspace",
-      scope: "workspace",
-      title: entryName(path) || path,
-      documentUrl: null,
-      localPath: resolveLocalPath(null, path),
-      workspaceRelativePath: path,
-      isConnected: false,
-      editCount: 0,
-      trackChangesApplied: false,
-      formulaErrorCount: 0,
-      layoutWarningCount: 0,
-      operations: [],
-      additions: diff.additions,
-      deletions: diff.deletions,
     });
   }
 

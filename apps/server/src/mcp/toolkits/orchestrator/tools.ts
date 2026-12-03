@@ -19,6 +19,8 @@ import {
   OrchestratorMcpFailure,
   OrchestratorMcpListScheduledTasksInput,
   OrchestratorMcpListScheduledTasksResult,
+  OrchestratorMcpProposeScheduledTaskInput,
+  OrchestratorMcpProposeScheduledTaskResult,
   OrchestratorMcpSaveScheduledTaskInput,
   OrchestratorMcpScheduleTaskResult,
   OrchestratorMcpTaskCancelInput,
@@ -38,6 +40,7 @@ import {
   ThreadMetadataMcpUpdateResult,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
+import { PROPOSE_SCHEDULED_TASK_TOOL_NAME } from "@t3tools/shared/scheduledTaskProposal";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
@@ -180,6 +183,22 @@ const ScheduleTaskTool = Tool.make("schedule_task", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.OpenWorld, true);
 
+const ProposeScheduledTaskTool = Tool.make(PROPOSE_SCHEDULED_TASK_TOOL_NAME, {
+  description:
+    "Propose a ready-to-enable scheduled task as an inline confirmation card in chat without saving it yet. Use this when proactively recommending ongoing tracking or recurring checks so the user can activate it in one click (or edit first). When the user explicitly asks to create or update a scheduled task, call `schedule_task` directly instead.",
+  parameters: OrchestratorMcpProposeScheduledTaskInput,
+  success: OrchestratorMcpProposeScheduledTaskResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Propose a scheduled task")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 const ListScheduledTasksTool = Tool.make("list_scheduled_tasks", {
   parameters: OrchestratorMcpListScheduledTasksInput,
   description:
@@ -237,7 +256,7 @@ const CreateThreadsTool = Tool.make("create_threads", {
 
 const ThreadListTool = Tool.make("t3_thread_list", {
   description:
-    "List threads newest first, in one project or with `allProjects`. Page with `cursor`.",
+    "List threads newest first, in one project or with `allProjects`. Pass `updatedAfter` (from a prior `checkedAt` or `updatedAt`) for incremental polling. Page with `cursor`.",
   parameters: OrchestratorMcpThreadListInput,
   success: OrchestratorMcpThreadListResult,
   failure: OrchestratorMcpFailure,
@@ -370,6 +389,7 @@ export const OrchestratorToolkit = Toolkit.make(
   WorkflowStopTool,
   BackgroundWaitTool,
   ScheduleTaskTool,
+  ProposeScheduledTaskTool,
   ListScheduledTasksTool,
   DeleteScheduledTaskTool,
   RequestSecretTool,

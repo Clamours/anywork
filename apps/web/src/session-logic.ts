@@ -10,6 +10,7 @@ import {
   type OrchestrationV2RunAttempt,
   type OrchestrationV2TurnItem,
   type RunId,
+  type ScheduledTaskProposal,
   type ToolActivitySurface,
   type ToolActivityIcon,
   type ToolActivitySource,
@@ -25,6 +26,7 @@ import type { McpAppReference } from "@t3tools/shared/mcpApp";
 import {
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
+  scheduledTaskProposalFromToolItem,
   sentMessageFromToolItem,
 } from "@t3tools/shared/toolOutput";
 import {
@@ -130,6 +132,13 @@ export type TimelineEntry = (
       readonly createdAt: string;
       readonly runId: RunId | null;
       readonly text: string;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "scheduled-task-proposal";
+      readonly createdAt: string;
+      readonly runId: RunId | null;
+      readonly proposal: ScheduledTaskProposal;
     }
   | {
       readonly id: string;
@@ -716,6 +725,22 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         createdAt,
         runId: item.runId,
         text: sentMessage,
+        ...attemptMetadata,
+      });
+      continue;
+    }
+
+    const scheduledTaskProposal =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? scheduledTaskProposalFromToolItem(item)
+        : undefined;
+    if (scheduledTaskProposal !== undefined) {
+      entries.push({
+        id: item.id,
+        kind: "scheduled-task-proposal",
+        createdAt,
+        runId: item.runId,
+        proposal: scheduledTaskProposal,
         ...attemptMetadata,
       });
       continue;

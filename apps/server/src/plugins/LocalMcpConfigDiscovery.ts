@@ -53,7 +53,7 @@ export interface ParsedLocalMcpServer {
   readonly description?: string;
 }
 
-export function sanitizeConnectorId(raw: string): McpConnectorId {
+function sanitizeConnectorId(raw: string): McpConnectorId {
   const normalized = raw
     .trim()
     .toLowerCase()
@@ -299,7 +299,7 @@ function ensureNestedRecord(
   return cursor;
 }
 
-export function parseCodexTomlMcpServers(tomlText: string): Record<string, unknown> {
+function parseCodexTomlMcpServers(tomlText: string): Record<string, unknown> {
   const root: Record<string, unknown> = {};
   let currentSection: Record<string, unknown> = root;
 

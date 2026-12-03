@@ -81,6 +81,7 @@ import { PreviewEmptyState } from "./PreviewEmptyState";
 import { PreviewMoreMenu, type PreviewMoreMenuActions } from "./PreviewMoreMenu";
 import { commitBrowserViewportChange } from "~/browser/browserViewportActions";
 import { browserResponsiveViewportForToggle, useBrowserDefaults } from "~/browser/browserDefaults";
+import { browserProfileDisplayName } from "~/browser/browserProfileLabel";
 import { BrowserDeviceToolbar } from "~/browser/BrowserDeviceToolbar";
 import { BROWSER_DEVICE_TOOLBAR_HEIGHT } from "~/browser/browserViewportLayout";
 import { useBrowserLayoutZoomFactor } from "~/browser/useBrowserLayoutZoomFactor";
@@ -130,9 +131,8 @@ function previewProfileName(
   profileId: string,
   resolve: MessageResolver,
 ): string {
-  return (
-    profiles.find((profile) => profile.id === profileId)?.name ?? resolve(msg("Removed profile"))
-  );
+  const profile = profiles.find((candidate) => candidate.id === profileId);
+  return profile ? browserProfileDisplayName(profile, resolve) : resolve(msg("Removed profile"));
 }
 
 const localApi = typeof window === "undefined" ? null : ensureLocalApi();

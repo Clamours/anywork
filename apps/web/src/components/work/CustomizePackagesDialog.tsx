@@ -157,7 +157,6 @@ export function ImportPluginPackageDialog(props: {
         <DialogPanel>
           <div className="flex flex-col gap-3.5">
             <ToggleGroup
-              variant="pill"
               value={[importKind]}
               onValueChange={(next) => {
                 const first = next[0];
@@ -414,10 +413,10 @@ export function ManagePluginPackagesDialog(props: {
         <DialogPanel>
           {sortedPackages.length === 0 ? (
             <Empty size="compact">
+              <EmptyMedia variant="icon">
+                <PackageIcon />
+              </EmptyMedia>
               <EmptyHeader className="max-w-md">
-                <EmptyMedia variant="icon">
-                  <PackageIcon />
-                </EmptyMedia>
                 <EmptyTitle>
                   <T>No packages imported</T>
                 </EmptyTitle>
@@ -506,32 +505,42 @@ export function ManagePluginPackagesDialog(props: {
                     {pkg.skills.length > 0 || pkg.connectorIds.length > 0 ? (
                       <div className="mt-2.5 flex flex-wrap gap-1.5 border-t border-border/45 pt-2.5">
                         {pkg.skills.map((skill) => (
-                          <button
+                          <Badge
                             key={skill.id}
-                            type="button"
-                            onClick={() => {
-                              onOpenChange(false);
-                              onSelectSkill(skill.slug);
-                            }}
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border/60 bg-background/80 px-2 py-0.5 font-mono text-3xs text-foreground/85 transition-colors hover:border-border hover:bg-accent/55"
+                            size="sm"
+                            variant="outline"
+                            render={
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onOpenChange(false);
+                                  onSelectSkill(skill.slug);
+                                }}
+                              />
+                            }
                           >
-                            <PuzzleIcon className="size-2.5 text-muted-foreground" aria-hidden />/
-                            {skill.slug}
-                          </button>
+                            <PuzzleIcon aria-hidden />
+                            <span className="font-mono">/{skill.slug}</span>
+                          </Badge>
                         ))}
                         {pkg.connectorIds.map((connectorId) => (
-                          <button
+                          <Badge
                             key={connectorId}
-                            type="button"
-                            onClick={() => {
-                              onOpenChange(false);
-                              onSelectConnector(connectorId);
-                            }}
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-border/60 bg-background/80 px-2 py-0.5 font-mono text-3xs text-foreground/85 transition-colors hover:border-border hover:bg-accent/55"
+                            size="sm"
+                            variant="outline"
+                            render={
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onOpenChange(false);
+                                  onSelectConnector(connectorId);
+                                }}
+                              />
+                            }
                           >
-                            <PlugIcon className="size-2.5 text-muted-foreground" aria-hidden />
-                            {connectorId}
-                          </button>
+                            <PlugIcon aria-hidden />
+                            <span className="font-mono">{connectorId}</span>
+                          </Badge>
                         ))}
                       </div>
                     ) : null}

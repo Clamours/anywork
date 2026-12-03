@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   matchComposerEnvironmentItems,
+  matchComposerProjectItems,
   matchComposerThreadItems,
   type ComposerThreadCandidate,
 } from "./composerThreadItems.ts";
@@ -144,5 +145,58 @@ describe("matchComposerEnvironmentItems", () => {
         query: "",
       }),
     ).toEqual([]);
+  });
+});
+
+describe("matchComposerProjectItems", () => {
+  const projects = [
+    {
+      environmentId: EnvironmentId.make("env-here"),
+      id: "proj-api" as never,
+      title: "Payments API",
+      workspaceRoot: "/work/payments-api",
+    },
+    {
+      environmentId: EnvironmentId.make("env-here"),
+      id: "proj-scratch" as never,
+      title: "Scratch",
+      workspaceRoot: "/tmp/scratch",
+      isScratch: true as const,
+    },
+    {
+      environmentId: EnvironmentId.make("env-vps"),
+      id: "proj-web" as never,
+      title: "Payments Web",
+      workspaceRoot: "/srv/payments-web",
+    },
+  ];
+
+  it("matches non-scratch projects on current and linked environments and labels remote machines", () => {
+    const items = matchComposerProjectItems({
+      projects,
+      environmentId: EnvironmentId.make("env-here"),
+      linkedEnvironments: new Map([[EnvironmentId.make("env-vps"), "Hetzner VPS"]]),
+      query: "payments",
+    });
+    expect(items).toEqual([
+      {
+        id: "project:env-here:proj-api",
+        type: "project",
+        environmentId: "env-here",
+        projectId: "proj-api",
+        workspaceRoot: "/work/payments-api",
+        label: "Payments API",
+        description: "Project",
+      },
+      {
+        id: "project:env-vps:proj-web",
+        type: "project",
+        environmentId: "env-vps",
+        projectId: "proj-web",
+        workspaceRoot: "/srv/payments-web",
+        label: "Payments Web",
+        description: "Project on Hetzner VPS",
+      },
+    ]);
   });
 });

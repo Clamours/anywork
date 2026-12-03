@@ -5,6 +5,7 @@ import {
   CheckpointScopeId,
   NodeId,
   PlanId,
+  ProjectId,
   ProviderInstanceId,
   ProviderThreadId,
   RunAttemptId,
@@ -1412,6 +1413,56 @@ describe("HTML renders in the timeline", () => {
     });
     expect(rowsFor(entries, false)).toEqual(["message", "turn-fold", "sent-message", "message"]);
     expect(turn(send("running")).some((entry) => entry.kind === "sent-message")).toBe(false);
+  });
+
+  it("extracts completed propose_scheduled_task calls into standalone confirmation card entries", () => {
+    const proposal = {
+      proposalId: "proposal:weekly-deps",
+      title: "Weekly dependency audit",
+      prompt: "Check outdated dependencies and summarize security advisories.",
+      rationale: "Keeps vulnerable packages off main.",
+      schedule: { type: "fixed_time" as const, timeOfDay: "09:00", weekdays: [1] },
+      projectId: ProjectId.make("project-1"),
+      projectName: "t3code",
+      threadId: null,
+      threadMode: "new_thread" as const,
+      silentUnlessSent: true,
+      workspaceStrategy: { type: "root" as const },
+      modelSelection: {
+        instanceId: ProviderInstanceId.make("claude-1"),
+        model: "claude-sonnet",
+      },
+      runtimeMode: "auto" as const,
+      interactionMode: "default" as const,
+    };
+    const propose = (
+      status: OrchestrationV2TurnItem["status"],
+      output?: unknown,
+    ): OrchestrationV2TurnItem => ({
+      ...base("propose-1", 2),
+      status,
+      type: "dynamic_tool",
+      toolName: "mcp__t3-code__propose_scheduled_task",
+      input: { title: proposal.title, prompt: proposal.prompt, schedule: proposal.schedule },
+      ...(output === undefined ? {} : { output }),
+    });
+    const entries = turn(
+      propose("completed", { structuredContent: { scheduledTaskProposal: proposal }, content: [] }),
+    );
+    expect(entries.find((entry) => entry.kind === "scheduled-task-proposal")).toMatchObject({
+      id: "propose-1",
+      runId,
+      proposal,
+    });
+    expect(rowsFor(entries, false)).toEqual([
+      "message",
+      "turn-fold",
+      "scheduled-task-proposal",
+      "message",
+    ]);
+    expect(turn(propose("running")).some((entry) => entry.kind === "scheduled-task-proposal")).toBe(
+      false,
+    );
   });
 
   it("hosts a captured MCP app after its tool row, from any provider's tool", () => {

@@ -1,11 +1,15 @@
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { useNavigation } from "@react-navigation/native";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { CommandId, MessageId, type EnvironmentId, type ThreadId } from "@t3tools/contracts";
 import {
+  formatHtmlRenderSubmissionMessage,
+  htmlRenderErrorResult,
   htmlRenderFileName,
   htmlRenderFrameHeight,
+  htmlRenderSubmitResult,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
+  readHtmlRenderSubmitRequest,
   type HtmlRenderReference,
   type HtmlRenderTheme,
 } from "@t3tools/shared/htmlRender";
@@ -18,7 +22,9 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { mobileHtmlRenderTheme } from "../../lib/htmlRenderTheme";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import { uuidv4 } from "../../lib/uuid";
 import { useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
+import { enqueueThreadOutboxMessage } from "../../state/thread-outbox";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 import { webViewDecelerationRate } from "../../lib/webViewDecelerationRate";
 
@@ -76,10 +82,25 @@ function readOverflowMessage(data: string): Overflow | null {
 
 const withoutFragment = (url: string) => url.split("#", 1)[0];
 
+const SUBMIT_TOUCH_WINDOW_MS = 10_000;
+
+function postRpcReply(view: WebView<object> | null, payload: unknown) {
+  view?.injectJavaScript(`window.postMessage(${JSON.stringify(payload)}, "*"); true;`);
+}
+
+function parseWebViewJson(data: string): unknown {
+  try {
+    return JSON.parse(data);
+  } catch {
+    return undefined;
+  }
+}
+
 export function HtmlRenderWebView(props: {
   readonly uri: string;
   readonly title: string;
   readonly nested: boolean;
+  readonly onSendMessage?: ((text: string) => Promise<void>) | undefined;
   readonly onLoadError?: () => void;
 }) {
   const theme = useHtmlRenderTheme();
@@ -90,6 +111,8 @@ export function HtmlRenderWebView(props: {
   const webView = useRef<WebView<object>>(null);
   const crashes = useRef(0);
   const shownTheme = useRef<HtmlRenderTheme | null>(null);
+  const lastTouchAtRef = useRef<number>(Number.NEGATIVE_INFINITY);
+  const submittingRef = useRef(false);
   const source = { uri: props.uri + htmlRenderThemeFragment(initialTheme) };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- posts theme changes into the already loaded WebView
   useEffect(() => {
@@ -108,9 +131,62 @@ export function HtmlRenderWebView(props: {
     setOverflow(NO_OVERFLOW);
     setGeneration((value) => value + 1);
   };
+  const handleWebViewMessage = (event: WebViewMessageEvent) => {
+    const raw = event.nativeEvent.data;
+    if (props.nested) {
+      const next = readOverflowMessage(raw);
+      if (next !== null) {
+        setOverflow(next);
+        return;
+      }
+    }
+    const submitRequest = readHtmlRenderSubmitRequest(parseWebViewJson(raw));
+    if (submitRequest === undefined) return;
+    if (!props.onSendMessage) {
+      postRpcReply(
+        webView.current,
+        htmlRenderErrorResult(submitRequest.id, "Interactive submission is unavailable here."),
+      );
+      return;
+    }
+    if (Date.now() - lastTouchAtRef.current > SUBMIT_TOUCH_WINDOW_MS) {
+      postRpcReply(
+        webView.current,
+        htmlRenderErrorResult(submitRequest.id, "Tap directly inside the card to submit."),
+      );
+      return;
+    }
+    if (submittingRef.current) {
+      postRpcReply(
+        webView.current,
+        htmlRenderErrorResult(submitRequest.id, "A submission is already in progress."),
+      );
+      return;
+    }
+    submittingRef.current = true;
+    const text = formatHtmlRenderSubmissionMessage(submitRequest, props.title);
+    void props
+      .onSendMessage(text)
+      .then(() => {
+        postRpcReply(webView.current, htmlRenderSubmitResult(submitRequest.id));
+      })
+      .catch((cause: unknown) => {
+        const message =
+          cause instanceof Error && cause.message.trim().length > 0
+            ? cause.message
+            : "Could not submit card response.";
+        postRpcReply(webView.current, htmlRenderErrorResult(submitRequest.id, message));
+      })
+      .finally(() => {
+        submittingRef.current = false;
+      });
+  };
   const scrollable = !props.nested || overflow.x || overflow.y;
   return (
     <View
+      onTouchStart={() => {
+        lastTouchAtRef.current = Date.now();
+      }}
       style={
         props.nested
           ? { flex: 1 }
@@ -155,15 +231,8 @@ export function HtmlRenderWebView(props: {
         onHttpError={props.onLoadError}
         onContentProcessDidTerminate={restart}
         onRenderProcessGone={restart}
-        {...(props.nested
-          ? {
-              injectedJavaScript: OVERFLOW_SCRIPT,
-              onMessage: (event: WebViewMessageEvent) => {
-                const next = readOverflowMessage(event.nativeEvent.data);
-                if (next !== null) setOverflow(next);
-              },
-            }
-          : {})}
+        onMessage={handleWebViewMessage}
+        {...(props.nested ? { injectedJavaScript: OVERFLOW_SCRIPT } : {})}
       />
       {loaded ? null : (
         <View pointerEvents="none" className="absolute inset-0 items-center justify-center">
@@ -214,6 +283,19 @@ export function ThreadHtmlRender(props: {
     });
   };
 
+  const handleSendMessage = async (text: string) => {
+    await enqueueThreadOutboxMessage({
+      environmentId: props.environmentId,
+      threadId: props.threadId,
+      messageId: MessageId.make(uuidv4()),
+      commandId: CommandId.make(uuidv4()),
+      text,
+      attachments: [],
+      dispatchMode: "queue",
+      createdAt: new Date().toISOString(),
+    });
+  };
+
   return (
     <View style={{ marginBottom: ROW_BOTTOM_MARGIN }}>
       <View style={{ height: ACTION_ROW_HEIGHT }} className="flex-row items-start justify-end">
@@ -251,6 +333,7 @@ export function ThreadHtmlRender(props: {
             uri={uri}
             title={title}
             nested
+            onSendMessage={handleSendMessage}
             onLoadError={handleLoadError}
           />
         ) : failed || asset._tag === "Failure" ? (

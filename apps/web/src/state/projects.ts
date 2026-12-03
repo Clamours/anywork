@@ -5,6 +5,7 @@ import { WS_METHODS } from "@t3tools/contracts";
 
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
+import { hiddenBotWorkspaceProjectKeysAtom } from "./botCatalog";
 import { environmentShell, environmentSnapshotAtom, expectsPrimaryEnvironment } from "./shell";
 import { parseScopedProjectKey } from "@t3tools/client-runtime/environment";
 import { AVAILABLE_CONNECTION_STATE } from "@t3tools/client-runtime/connection";
@@ -15,6 +16,7 @@ export const environmentProjects = createEnvironmentProjectAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   snapshotAtom: environmentSnapshotAtom,
   serverConfigValueAtom: serverEnvironment.configValueAtom,
+  hiddenBotWorkspaceKeysAtom: hiddenBotWorkspaceProjectKeysAtom,
 });
 export const projectEnvironment = createProjectEnvironmentAtoms(connectionAtomRuntime, {
   projectAtom: environmentProjects.projectAtom,
@@ -22,8 +24,8 @@ export const projectEnvironment = createProjectEnvironmentAtoms(connectionAtomRu
 export const projectContentSearch = createEnvironmentRpcQueryAtomFamily(connectionAtomRuntime, {
   label: "environment-data:projects:search-contents",
   tag: WS_METHODS.projectsSearchContents,
-  staleTimeMs: 5_000,
-  idleTtlMs: 60_000,
+  staleTimeMs: 0,
+  idleTtlMs: 0,
 });
 
 export const defaultProjectFallbackReadyAtom = Atom.family((projectKey: string | null) =>

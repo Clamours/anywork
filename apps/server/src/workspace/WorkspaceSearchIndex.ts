@@ -74,6 +74,8 @@ const CONTENT_LINE_MAX_LENGTH = 512;
 const SYMLINK_SCAN_CONCURRENCY = 16;
 // A scan no watcher can invalidate is reused this long, so typing does not rescan every folder.
 const UNWATCHED_SYMLINK_SCAN_TTL_MS = 2_000;
+// A first symlink scan that outlasts this returns empty while finishing in the background.
+const INITIAL_SYMLINK_SCAN_WAIT = "50 millis";
 // A rescan that outlasts this leaves the read on the previous scan.
 const SYMLINK_RESCAN_WAIT = "5 millis";
 // Each page is a synchronous native call; small pages let searches run between them.
@@ -1154,7 +1156,13 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
       (lastSymlinkScan === undefined || symlinkScanStale ? yield* startSymlinkScan() : undefined);
     let result = lastSymlinkScan;
     if (pending && result === undefined) {
-      result = yield* Deferred.await(pending);
+      const initial = yield* Deferred.await(pending).pipe(
+        Effect.timeoutOption(INITIAL_SYMLINK_SCAN_WAIT),
+      );
+      if (Option.isNone(initial)) {
+        return { entries: [], linkPaths: new Set<string>() };
+      }
+      result = initial.value;
     } else if (pending) {
       const fresh = yield* Deferred.await(pending).pipe(Effect.timeoutOption(SYMLINK_RESCAN_WAIT));
       if (Option.isSome(fresh)) result = fresh.value;
@@ -1376,10 +1384,11 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
           return paths.toSorted((left, right) => left.localeCompare(right));
         }
       }
-      const candidates = yield* Effect.promise(() =>
+      const candidates = yield* Effect.promise((signal) =>
         discoverSearchableDocuments({
           cwd,
           isIgnored: (relativePath) => isIgnoredPath(ignoredPaths, relativePath, hostIsWindows),
+          signal,
         }),
       );
       if (candidates.length === 0) return candidates;
@@ -1408,13 +1417,14 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
         : Math.min(25, Math.floor(input.limit / 4));
     if (maxDocMatches <= 0) return base;
 
-    const docResult = yield* Effect.promise(() =>
+    const docResult = yield* Effect.promise((signal) =>
       searchWorkspaceDocuments({
         cwd,
         candidatePaths,
         cache: documentSearchCache,
         input,
         maxMatches: maxDocMatches,
+        signal,
       }),
     );
     const regexFallbackError = base.regexFallbackError ?? docResult.regexFallbackError;
