@@ -114,6 +114,7 @@ export function AttachmentFilePreview(props: {
       };
   htmlRender?: boolean;
   threadRef?: ScopedThreadRef | undefined;
+  onSendOfficeSelection?: ((payload: OfficeSelectionPayload) => void) | undefined;
   /** Omit the file subheader when the parent surface (e.g. FilePreviewPanel) already renders one. */
   hideHeader?: boolean;
   origin?: string;
@@ -347,16 +348,27 @@ export function AttachmentFilePreview(props: {
   ) : officeKind ? (
     <Suspense fallback={<FileSurfaceLoading />}>
       <OfficeFilePreview
+        environmentId={props.asset?.environmentId ?? props.threadRef?.environmentId}
         src={url}
         name={props.name}
         kind={officeKind}
         sizeBytes={props.sizeBytes}
+        documentKey={
+          props.file
+            ? blobKey(props.file)
+            : props.asset && "attachmentId" in props.asset
+              ? `${props.asset.environmentId}:${props.asset.attachmentId}`
+              : props.asset && "resource" in props.asset
+                ? `${props.asset.environmentId}:${props.asset.resource.path}`
+                : undefined
+        }
         readOnly
         onSendSelectionToChat={
-          props.threadRef
+          props.onSendOfficeSelection ??
+          (props.threadRef
             ? (payload: OfficeSelectionPayload) =>
                 sendOfficeSelectionToComposer(props.threadRef!, payload)
-            : undefined
+            : undefined)
         }
       />
     </Suspense>
@@ -368,9 +380,12 @@ export function AttachmentFilePreview(props: {
       htmlRender={props.htmlRender === true}
       threadRef={props.threadRef}
       onSendSelectionToChat={
-        kind === "pdf" && props.threadRef
-          ? (payload: OfficeSelectionPayload) =>
-              sendOfficeSelectionToComposer(props.threadRef!, payload)
+        kind === "pdf"
+          ? (props.onSendOfficeSelection ??
+            (props.threadRef
+              ? (payload: OfficeSelectionPayload) =>
+                  sendOfficeSelectionToComposer(props.threadRef!, payload)
+              : undefined))
           : undefined
       }
       // Each mount signs or creates a new URL, so the URL cannot identify the file across visits.
@@ -431,19 +446,16 @@ export function AttachmentFilePreview(props: {
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
       {!props.hideHeader ? (
         <div className={cn(FILE_SURFACE_SUBHEADER_CLASS)} data-surface-subheader>
-          <div className="flex min-w-0 flex-1 items-center text-xs">
-            <span className="shrink-0 px-0.5 text-muted-foreground">
+          <div className="flex min-w-0 flex-1 items-center text-sm">
+            <span className="shrink-0 px-1 text-muted-foreground">
               {props.origin ?? gt("Attachment")}
             </span>
             <ChevronRightIcon className="mx-1 size-3.5 shrink-0 text-muted-foreground/60" />
-            <span
-              aria-current="page"
-              className="min-w-0 truncate px-0.5 font-medium text-foreground"
-            >
+            <span aria-current="page" className="min-w-0 truncate px-1 font-medium text-foreground">
               {props.name}
             </span>
             {props.sizeBytes > 0 ? (
-              <span className="ml-2 shrink-0 text-muted-foreground">
+              <span className="ml-2 shrink-0 text-xs text-muted-foreground tabular-nums">
                 {formatAttachmentSize(props.sizeBytes, messages)}
               </span>
             ) : null}
@@ -455,11 +467,11 @@ export function AttachmentFilePreview(props: {
               onPress={() => setRendered((value) => !value)}
             >
               {rendered ? (
-                <Code2Icon className="size-3.5" />
+                <Code2Icon className="size-4" />
               ) : renderedMode === "table" ? (
-                <Table2Icon className="size-3.5" />
+                <Table2Icon className="size-4" />
               ) : (
-                <EyeIcon className="size-3.5" />
+                <EyeIcon className="size-4" />
               )}
             </FileSurfaceAction>
           ) : null}
@@ -469,7 +481,7 @@ export function AttachmentFilePreview(props: {
               pressed={wordWrap}
               onPress={() => setWordWrapOverride(!wordWrap)}
             >
-              <WrapTextIcon className="size-3.5" />
+              <WrapTextIcon className="size-4" />
             </FileSurfaceAction>
           ) : null}
           {content || streamsText ? (
@@ -506,7 +518,7 @@ export function AttachmentFilePreview(props: {
                   );
               }}
             >
-              {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+              {isCopied ? <CheckIcon className="size-4" /> : <CopyIcon className="size-4" />}
             </FileSurfaceAction>
           ) : null}
           {url ? (
@@ -515,12 +527,12 @@ export function AttachmentFilePreview(props: {
               disabled={saving}
               onPress={save}
             >
-              <DownloadIcon className="size-3.5" />
+              <DownloadIcon className="size-4" />
             </FileSurfaceAction>
           ) : null}
           {props.onRemove ? (
             <FileSurfaceAction label={gt("Remove from draft")} onPress={props.onRemove}>
-              <Trash2Icon className="size-3.5" />
+              <Trash2Icon className="size-4" />
             </FileSurfaceAction>
           ) : null}
           {props.onClose ? (
@@ -528,7 +540,7 @@ export function AttachmentFilePreview(props: {
               label={gt("Close", { $context: "button, closes the file preview" })}
               onPress={props.onClose}
             >
-              <XIcon className="size-3.5" />
+              <XIcon className="size-4" />
             </FileSurfaceAction>
           ) : null}
         </div>

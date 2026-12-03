@@ -31,6 +31,7 @@ import { usePanelAnimationSettings } from "../../panelAnimations";
 import { useRemoteOpenState } from "../../remoteOpen";
 import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../../rightPanelLayout";
 import { useThreadShellsForProjectRefs } from "../../state/entities";
+import { useFilesystemReadAccess } from "../../state/filesystem";
 import { projectEnvironment } from "../../state/projects";
 import { useEnvironmentQuery } from "../../state/query";
 import { revisionedQuery } from "../../state/revisionedQuery";
@@ -61,7 +62,6 @@ import { ProjectHomeSettingsTab } from "./ProjectHomeSettingsTab";
 import { canOpenProjectInFileManager, type ProjectHomeEntry } from "./projectHomeModel";
 import { SpaceOverviewTab } from "./SpaceOverviewTab";
 import { SpaceTrashDialog } from "./SpaceTrashDrawer";
-import { useProjectDirectory } from "./useProjectDirectory";
 import type { ProjectHomeTarget } from "./useProjectHomeTarget";
 import { useProjectImport } from "./useProjectImport";
 
@@ -114,12 +114,9 @@ export function ProjectHomeView(props: {
   }
   const spaceMutationRevision = `${mutationNonce}:${latestSettledThreadUpdatedAt}`;
 
-  const directory = useProjectDirectory({
-    environmentId: target.environmentId,
-    cwd: target.workspaceRoot,
-  });
+  const fileAccess = useFilesystemReadAccess(target.environmentId, messages);
   const trackedOutputsQuery = useEnvironmentQuery(
-    directory.canReadFiles
+    fileAccess.canReadFiles
       ? revisionedQuery(
           projectEnvironment.listTrackedOutputs({
             environmentId: target.environmentId,
@@ -130,20 +127,8 @@ export function ProjectHomeView(props: {
       : null,
     messages,
   );
-  const workspaceDeliverableEntriesQuery = useEnvironmentQuery(
-    directory.canReadFiles
-      ? revisionedQuery(
-          projectEnvironment.searchEntries({
-            environmentId: target.environmentId,
-            input: { cwd: target.workspaceRoot, query: "", limit: 160 },
-          }),
-          spaceMutationRevision,
-        )
-      : null,
-    messages,
-  );
   const trashQuery = useEnvironmentQuery(
-    directory.canReadFiles
+    fileAccess.canReadFiles
       ? projectEnvironment.listTrash({
           environmentId: target.environmentId,
           input: { cwd: target.workspaceRoot },
@@ -209,7 +194,6 @@ export function ProjectHomeView(props: {
 
   const refreshAll = () => {
     setMutationNonce((value) => value + 1);
-    directory.refresh();
     trashQuery.refresh();
   };
 
@@ -461,7 +445,6 @@ export function ProjectHomeView(props: {
 
               <div className="shrink-0">
                 <ToggleGroup
-                  variant="pill"
                   aria-label={gt("Project view")}
                   value={[activeTab]}
                   onValueChange={(next) => {
@@ -618,9 +601,6 @@ export function ProjectHomeView(props: {
               <SpaceOverviewTab
                 target={target}
                 trackedOutputs={trackedOutputs}
-                workspaceEntries={
-                  workspaceDeliverableEntriesQuery.data?.entries ?? directory.entries
-                }
                 refreshRevision={spaceMutationRevision}
                 canWrite={canWriteFiles}
                 canManageFiles={canManageFiles}

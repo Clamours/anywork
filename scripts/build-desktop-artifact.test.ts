@@ -30,18 +30,23 @@ import {
   parseWslRuntimeArchiveMembers,
   readWorkspaceConfig,
   createBuildConfig,
+  DESKTOP_EXTRA_RESOURCES,
   DESKTOP_FILE_EXCLUSIONS,
+  InvalidAppleTeamIdError,
   InvalidMacPasskeyRpDomainError,
   InvalidMacPasskeyPublishableKeyError,
   UnsupportedDesktopBuildArchitectureError,
   MacPasskeySigningConfigurationResolutionError,
+  MissingDesktopBuildInputError,
   MissingMacPasskeyProvisioningProfileError,
   packWindowsServerAsar,
   preflightWindowsDesktopBuild,
+  renderMacHardenedRuntimeEntitlements,
   renderMacPasskeyEntitlements,
   resolveMacFileExclusions,
   resolveMacWebAuthnEntitlements,
   resolveMacPasskeySigningConfiguration,
+  resolveOptionalMacPasskeySigningConfiguration,
   resolveMergedStageDependencies,
   resolveBuildOptions,
   stageWslRuntimeArchive,
@@ -51,6 +56,12 @@ import {
   LinuxPackagedAppMissingError,
   MacPackagedAppMissingError,
   stageBrowserSecret,
+  stageOfficeAddinDist,
+  stageOfficeRuntimeArchive,
+  OFFICE_RUNTIME_ARCHIVE_EXTRA_RESOURCE,
+  OFFICE_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE,
+  OfficeRuntimeArchiveValidationError,
+  validateBundledOfficeRuntimeArchive,
   validateLinuxPackagedPayload,
   validateMacPackagedPayload,
   validateWindowsPackagedPayload,
@@ -579,7 +590,19 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
       const stable = yield* appImageName("0.0.37");
       const nightly = yield* appImageName("0.0.38-nightly.20261026.3740");
+      const macConfig = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.0.37",
+        false,
+        false,
+        undefined,
+        undefined,
+      );
 
+      assert.equal(macConfig.artifactName, "AnyWork-${version}-${arch}.${ext}");
+      assert.equal(stable, "AnyWork-${arch}.${ext}");
+      assert.equal(nightly, "AnyWork-Nightly-${arch}.${ext}");
       assert.notInclude(stable, "${version}");
       assert.notInclude(nightly, "${version}");
       assert.notEqual(stable, nightly);
@@ -590,6 +613,42 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         ),
       ),
     ),
+  );
+
+  it.effect(
+    "stages apps/office-addin/dist into the staged app dir and rejects missing output",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "anywork-office-addin-stage-" });
+        const repoRoot = path.join(root, "repo");
+        const stageAppDir = path.join(root, "stage");
+        yield* fs.makeDirectory(repoRoot, { recursive: true });
+        yield* fs.makeDirectory(stageAppDir, { recursive: true });
+
+        const missing = yield* Effect.flip(stageOfficeAddinDist({ repoRoot, stageAppDir }));
+        assert.instanceOf(missing, MissingDesktopBuildInputError);
+        assert.equal(missing.artifact, "office-addin-dist");
+
+        const officeAddinResource = DESKTOP_EXTRA_RESOURCES.find(
+          (entry) => entry.to === "office-addin",
+        );
+        assert.isDefined(officeAddinResource);
+        const sourceDir = path.join(repoRoot, officeAddinResource.from);
+        yield* fs.makeDirectory(path.join(sourceDir, "assets"), { recursive: true });
+        yield* fs.writeFileString(path.join(sourceDir, "index.html"), "<html></html>\n");
+        yield* fs.writeFileString(path.join(sourceDir, "assets/index.js"), "console.log('ok');\n");
+
+        yield* stageOfficeAddinDist({ repoRoot, stageAppDir });
+
+        assert.isTrue(
+          yield* fs.exists(path.join(stageAppDir, officeAddinResource.from, "index.html")),
+        );
+        assert.isTrue(
+          yield* fs.exists(path.join(stageAppDir, officeAddinResource.from, "assets/index.js")),
+        );
+      }),
   );
 
   it.effect("declares Calendar access for hosted commands in macOS builds", () =>
@@ -1571,6 +1630,87 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     });
   });
 
+  it("skips passkey signing when no macOS provisioning profile is set and renders standard Hardened Runtime entitlements", () => {
+    assert.isUndefined(resolveOptionalMacPasskeySigningConfiguration({}));
+    assert.isUndefined(
+      resolveOptionalMacPasskeySigningConfiguration({
+        ANYWORK_APPLE_TEAM_ID: "ABC1234567",
+        ANYWORK_MACOS_PROVISIONING_PROFILE: "   ",
+      }),
+    );
+
+    const resolved = resolveOptionalMacPasskeySigningConfiguration({
+      ANYWORK_APPLE_TEAM_ID: "ABC1234567",
+      ANYWORK_MACOS_PROVISIONING_PROFILE: "/tmp/anywork.provisionprofile",
+      ANYWORK_CLERK_PASSKEY_RP_DOMAINS: "clerk.anywork.im",
+    });
+    assert.deepStrictEqual(resolved, {
+      appId: "im.anywork.desktop",
+      teamId: "ABC1234567",
+      rpDomains: ["clerk.anywork.im"],
+      provisioningProfilePath: "/tmp/anywork.provisionprofile",
+    });
+
+    assert.throws(
+      () =>
+        resolveOptionalMacPasskeySigningConfiguration({
+          ANYWORK_MACOS_PROVISIONING_PROFILE: "/tmp/anywork.provisionprofile",
+        }),
+      InvalidAppleTeamIdError,
+    );
+
+    const entitlements = renderMacHardenedRuntimeEntitlements();
+    for (const key of [
+      "com.apple.security.cs.allow-jit",
+      "com.apple.security.cs.allow-unsigned-executable-memory",
+      "com.apple.security.cs.disable-library-validation",
+      "com.apple.security.device.camera",
+      "com.apple.security.device.audio-input",
+    ]) {
+      assert.match(
+        entitlements,
+        new RegExp(`<key>${key.replaceAll(".", "\\.")}</key>\\s*<true/>`, "u"),
+      );
+    }
+    for (const restricted of [
+      "com.apple.application-identifier",
+      "com.apple.developer.team-identifier",
+      "com.apple.developer.associated-domains",
+      "keychain-access-groups",
+      "com.apple.developer.web-browser.public-key-credential",
+    ]) {
+      assert.notInclude(entitlements, restricted);
+    }
+  });
+
+  it.effect("wires signed macOS build config with or without a provisioning profile", () =>
+    Effect.gen(function* () {
+      const basicSigned = yield* createBuildConfig("mac", "dmg", "0.1.11", true, false, undefined, {
+        entitlementsPath: "/tmp/entitlements.mac.plist",
+      });
+      const basicMac = basicSigned.mac as Record<string, unknown>;
+      assert.match(basicMac.sign as string, /scripts[\\/]sign-macos\.ts$/);
+      assert.equal(basicMac.entitlements, "/tmp/entitlements.mac.plist");
+      assert.notProperty(basicMac, "provisioningProfile");
+
+      const passkeySigned = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.1.11",
+        true,
+        false,
+        undefined,
+        {
+          entitlementsPath: "/tmp/entitlements.mac.plist",
+          provisioningProfilePath: "/tmp/anywork.provisionprofile",
+        },
+      );
+      const passkeyMac = passkeySigned.mac as Record<string, unknown>;
+      assert.equal(passkeyMac.entitlements, "/tmp/entitlements.mac.plist");
+      assert.equal(passkeyMac.provisioningProfile, "/tmp/anywork.provisionprofile");
+    }),
+  );
+
   it("normalizes explicit macOS passkey RP domains and renders required entitlements", () => {
     const configuration = resolveMacPasskeySigningConfiguration({
       ANYWORK_APPLE_TEAM_ID: "ABC1234567",
@@ -1802,6 +1942,93 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     ),
   );
 
+  it.effect(
+    "stages and validates the bundled Office runtime archive and wires extraResources across platforms",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-office-runtime-stage-" });
+          const bundleStage = path.join(root, "src-bundle");
+          const pyPath = path.join(bundleStage, "office-runtime", "bin", "python3");
+          yield* fs.makeDirectory(path.dirname(pyPath), { recursive: true });
+          yield* fs.writeFileString(pyPath, "#!/bin/sh\necho Python 3.12.15\n");
+
+          const sourceArchivePath = path.join(root, "office-runtime-src.tar.gz");
+          const tarCmd = (yield* fs.exists("/usr/bin/tar").pipe(Effect.orElseSucceed(() => false)))
+            ? "/usr/bin/tar"
+            : "tar";
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const handle = yield* spawner.spawn(
+                ChildProcess.make(
+                  tarCmd,
+                  ["-czf", sourceArchivePath, "-C", bundleStage, "office-runtime"],
+                  { stdout: "pipe", stderr: "pipe" },
+                ),
+              );
+              assert.equal(Number(yield* handle.exitCode), 0);
+            }),
+          );
+
+          const resourcesDir = path.join(root, "resources");
+          const archivePath = path.join(resourcesDir, OFFICE_RUNTIME_ARCHIVE_EXTRA_RESOURCE.to);
+          const hashPath = path.join(resourcesDir, OFFICE_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE.to);
+          yield* stageOfficeRuntimeArchive({ sourceArchivePath, archivePath, hashPath });
+
+          yield* validateBundledOfficeRuntimeArchive({
+            resourcesDir,
+            targetPlatform: "mac",
+            expectOfficeRuntime: true,
+          });
+
+          // Windows target expects office-runtime/python.exe, so a POSIX archive must fail validation.
+          const winErr = yield* Effect.flip(
+            validateBundledOfficeRuntimeArchive({
+              resourcesDir,
+              targetPlatform: "win",
+              expectOfficeRuntime: true,
+            }),
+          );
+          assert.instanceOf(winErr, OfficeRuntimeArchiveValidationError);
+
+          // createBuildConfig includes OFFICE_RUNTIME_EXTRA_RESOURCES when enabled.
+          const buildConfig = yield* createBuildConfig(
+            "mac",
+            "dmg",
+            "0.1.12",
+            false,
+            false,
+            undefined,
+            undefined,
+            false,
+            "arm64",
+            true,
+          );
+          const extraResources = buildConfig.extraResources as ReadonlyArray<{
+            readonly from?: string;
+            readonly to?: string;
+          }>;
+          assert.isTrue(
+            extraResources.some(
+              (entry) =>
+                entry.from === OFFICE_RUNTIME_ARCHIVE_EXTRA_RESOURCE.from &&
+                entry.to === OFFICE_RUNTIME_ARCHIVE_EXTRA_RESOURCE.to,
+            ),
+          );
+          assert.isTrue(
+            extraResources.some(
+              (entry) =>
+                entry.from === OFFICE_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE.from &&
+                entry.to === OFFICE_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE.to,
+            ),
+          );
+        }),
+      ),
+  );
+
   it.effect("rejects universal builds on Linux and Windows before staging binaries", () =>
     Effect.gen(function* () {
       for (const platform of ["linux", "win"] as const) {
@@ -1819,6 +2046,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
             mockUpdates: Option.none(),
             mockUpdateServerPort: Option.none(),
             wslRuntime: Option.none(),
+            officeRuntime: Option.none(),
           }),
         );
 
@@ -1843,6 +2071,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         mockUpdates: Option.some(false),
         mockUpdateServerPort: Option.none(),
         wslRuntime: Option.none(),
+        officeRuntime: Option.none(),
       }).pipe(
         Effect.provide(
           ConfigProvider.layer(

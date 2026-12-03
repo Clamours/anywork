@@ -22,6 +22,7 @@ import { isUsageLimitsCommand } from "@t3tools/shared/usageLimits";
 import {
   AuthOrchestrationOperateScope,
   DEFAULT_MODEL,
+  PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   type EnvironmentId,
   type ModelSelection,
   type PreviewAnnotationPayload,
@@ -62,10 +63,11 @@ import {
   collapseExpandedComposerCursor,
 } from "../../composer-logic";
 import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
-import { recordPromptSent } from "../GitHubStarPrompt";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
 import { newMessageId, newThreadId } from "~/lib/utils";
+import { requestWorkspaceFocus } from "~/lib/workspaceFocus";
+import type { ReviewCommentContext } from "~/reviewCommentContext";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { buildThreadRouteParams } from "../../threadRoutes";
 import {
@@ -272,7 +274,6 @@ interface ComposerSendInput {
   readonly setThreadError: ReturnType<typeof makeThreadErrorSetter>;
   readonly setKeepFullHistory: (threadKey: string, keep: boolean) => void;
   readonly anchorNewTurn: TimelineFollow["anchorNewTurn"];
-  readonly acknowledgeActiveThreadWoke: () => void;
   /** Resolves true once the side chat started and got the message. */
   readonly onSideChat?: ((message: SideChatMessage | undefined) => Promise<boolean>) | undefined;
   /** Refuses `/side` with this reason and keeps the draft. */
@@ -365,7 +366,6 @@ export function useComposerSend(input: ComposerSendInput) {
     setThreadError,
     setKeepFullHistory,
     anchorNewTurn,
-    acknowledgeActiveThreadWoke,
     onSideChat,
     sideChatDisabledReason,
     handleNewThreadInActiveProject,
@@ -418,15 +418,21 @@ export function useComposerSend(input: ComposerSendInput) {
       annotation: PreviewAnnotationPayload;
       image: ComposerImageAttachment | null;
     },
+    directOfficeEdit?: {
+      readonly prompt: string;
+      readonly images: ReadonlyArray<ComposerImageAttachment>;
+      readonly reviewComments: ReadonlyArray<ReviewCommentContext>;
+    },
   ) => {
     e?.preventDefault();
+    const hasDirectPayload = directAnnotation !== undefined || directOfficeEdit !== undefined;
     // What the user pressed send on; uploads below can take a while, and a redirect must not
     // decline approvals for a draft that changed meanwhile.
-    const promptAtSend = promptRef.current;
+    const promptAtSend = directOfficeEdit ? directOfficeEdit.prompt : promptRef.current;
     if (
       usageLimitsOffered &&
       usageLimitsKey !== null &&
-      !directAnnotation &&
+      !hasDirectPayload &&
       !draftHasNonPromptContent(composerDraftTarget) &&
       isUsageLimitsCommand(promptRef.current)
     ) {
@@ -441,7 +447,7 @@ export function useComposerSend(input: ComposerSendInput) {
     const sendCtx = composerRef.current?.getSendContext();
     // `/side` beats an open question and a plan follow-up, which would send the text to main.
     const sideChatCommand =
-      sendCtx && !directAnnotation && !queuedRunEdit.isEditing
+      sendCtx && !hasDirectPayload && !queuedRunEdit.isEditing
         ? parseSideChatCommand(promptAtSend)
         : null;
     const answeringQuestion =
@@ -450,24 +456,38 @@ export function useComposerSend(input: ComposerSendInput) {
       onSideChat !== undefined && sideChatCommand !== null && sideChatDisabledReason === null;
     // An answer responds to the open request rather than starting a turn, so the new-message
     // guards below (loading, busy, provider) must not swallow it.
-    if (answeringQuestion && !startsSideChat && !directAnnotation) {
+    if (answeringQuestion && !startsSideChat && !hasDirectPayload) {
       if (readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) && activeThread) {
         onAdvanceActivePendingUserInput();
       }
       return;
     }
 
-    const notifyDirectAnnotationAttached = () => {
-      if (!directAnnotation) return;
-      toastManager.add(
-        stackedThreadToast({
-          type: "info",
-          title: m(msg("Annotation attached to draft")),
-          description: m(
-            msg("Sending is unavailable right now. Finish the current action, then send."),
-          ),
-        }),
-      );
+    const notifyDirectPayloadAttached = () => {
+      if (directAnnotation) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "info",
+            title: m(msg("Annotation attached to draft")),
+            description: m(
+              msg("Sending is unavailable right now. Finish the current action, then send."),
+            ),
+          }),
+        );
+        return;
+      }
+      if (directOfficeEdit) {
+        requestWorkspaceFocus({ area: "composer" });
+        toastManager.add(
+          stackedThreadToast({
+            type: "info",
+            title: m(msg("Edit request added to draft")),
+            description: m(
+              msg("Sending is unavailable right now. Review and send from the chat input."),
+            ),
+          }),
+        );
+      }
     };
     if (
       !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
@@ -478,12 +498,12 @@ export function useComposerSend(input: ComposerSendInput) {
       readPendingEnvironmentChange() !== null ||
       feedbackUploadsInFlightRef.current.has(routeThreadKey)
     ) {
-      notifyDirectAnnotationAttached();
+      notifyDirectPayloadAttached();
       return;
     }
     if ((isSendBusy && !sendQueuesBehindSetup) || sendInFlightRef.current) {
-      if (directAnnotation) {
-        notifyDirectAnnotationAttached();
+      if (hasDirectPayload) {
+        notifyDirectPayloadAttached();
       } else {
         toastManager.add(
           stackedThreadToast({
@@ -593,6 +613,7 @@ export function useComposerSend(input: ComposerSendInput) {
           sendCtx.previewAnnotations.length +
           sendCtx.reviewComments.length +
           sendCtx.threadContexts.length +
+          sendCtx.projectContexts.length +
           sendCtx.environmentContexts.length,
       });
       // An answer's text and attachments live in the question's draft, apart from this one.
@@ -605,6 +626,7 @@ export function useComposerSend(input: ComposerSendInput) {
           sendCtx.previewAnnotations.length > 0 ||
           sendCtx.reviewComments.length > 0 ||
           sendCtx.threadContexts.length > 0 ||
+          sendCtx.projectContexts.length > 0 ||
           sendCtx.environmentContexts.length > 0)
       ) {
         toastManager.add(
@@ -710,15 +732,15 @@ export function useComposerSend(input: ComposerSendInput) {
       return;
     }
     if (answeringQuestion) {
-      if (directAnnotation) {
-        notifyDirectAnnotationAttached();
+      if (hasDirectPayload) {
+        notifyDirectPayloadAttached();
         return;
       }
       onAdvanceActivePendingUserInput();
       return;
     }
     if (!sendCtx?.providerAvailable) {
-      notifyDirectAnnotationAttached();
+      notifyDirectPayloadAttached();
       return;
     }
     const multipleModelSelections = sendCtx.multipleModelSelections;
@@ -762,8 +784,9 @@ export function useComposerSend(input: ComposerSendInput) {
       files: composerFiles,
       terminalContexts: composerTerminalContexts,
       previewAnnotations: sendContextPreviewAnnotations,
-      reviewComments: composerReviewComments,
+      reviewComments: sendContextReviewComments,
       threadContexts: composerThreadContexts,
+      projectContexts: composerProjectContexts,
       environmentContexts: composerEnvironmentContexts,
       selectedProvider: ctxSelectedProvider,
       selectedModel: ctxSelectedModel,
@@ -771,27 +794,51 @@ export function useComposerSend(input: ComposerSendInput) {
       selectedPromptEffort: ctxSelectedPromptEffort,
       selectedModelSelection: ctxSelectedModelSelection,
     } = sendCtx;
-    const { images: composerImages, previewAnnotations: composerPreviewAnnotations } =
+    const { images: annotationImages, previewAnnotations: composerPreviewAnnotations } =
       mergeDirectPreviewAnnotation({
         images: sendContextImages,
         fileCount: composerFiles.length,
         previewAnnotations: sendContextPreviewAnnotations,
         direct: directAnnotation,
       });
-    // A direct "send annotation" writes the draft and sends in the same tick; the reference
-    // must be in the text now, not after the next render.
+    const composerImages = (() => {
+      const incoming = directOfficeEdit?.images ?? [];
+      if (incoming.length === 0) return annotationImages;
+      const merged = [...annotationImages];
+      const existingIds = new Set(merged.map((image) => image.id));
+      for (const image of incoming) {
+        if (existingIds.has(image.id)) continue;
+        if (merged.length + composerFiles.length >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) break;
+        merged.push(image);
+        existingIds.add(image.id);
+      }
+      return merged;
+    })();
+    const composerReviewComments = (() => {
+      const incoming = directOfficeEdit?.reviewComments ?? [];
+      if (incoming.length === 0) return sendContextReviewComments;
+      const existingIds = new Set(sendContextReviewComments.map((comment) => comment.id));
+      const extras = incoming.filter((comment) => !existingIds.has(comment.id));
+      return extras.length === 0
+        ? sendContextReviewComments
+        : [...sendContextReviewComments, ...extras];
+    })();
+    // A direct annotation or Office edit writes the draft and sends in the same tick; include
+    // its prompt and image immediately rather than waiting for the next render.
     const draftPrompt = directAnnotation
       ? ensureInlineContextReferences(promptRef.current, [
           previewAnnotationContextReference(directAnnotation.annotation),
         ])
-      : promptRef.current;
+      : directOfficeEdit
+        ? directOfficeEdit.prompt
+        : promptRef.current;
     const replyTo =
       useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
     const promptForSend = withReplyReference(draftPrompt, replyTo);
     if (warnStrandedThreadContext(promptForSend, composerThreadContexts)) return;
     if (queuedRunEdit.isEditing) {
       // A queued message stays in its thread, so saving `/side` would send it to main.
-      if (!directAnnotation && parseSideChatCommand(promptAtSend)) {
+      if (!hasDirectPayload && parseSideChatCommand(promptAtSend)) {
         toastManager.add(
           stackedThreadToast({
             type: "warning",
@@ -814,6 +861,7 @@ export function useComposerSend(input: ComposerSendInput) {
           reviewComments: composerReviewComments,
           previewAnnotations: composerPreviewAnnotations,
           threadContexts: composerThreadContexts,
+          projectContexts: composerProjectContexts,
           environmentContexts: composerEnvironmentContexts,
           replyTo,
         },
@@ -835,6 +883,7 @@ export function useComposerSend(input: ComposerSendInput) {
         composerPreviewAnnotations.length +
         composerReviewComments.length +
         composerThreadContexts.length +
+        composerProjectContexts.length +
         composerEnvironmentContexts.length,
     });
     const feedbackCommand =
@@ -845,6 +894,7 @@ export function useComposerSend(input: ComposerSendInput) {
       composerPreviewAnnotations.length === 0 &&
       composerReviewComments.length === 0 &&
       composerThreadContexts.length === 0 &&
+      composerProjectContexts.length === 0 &&
       composerEnvironmentContexts.length === 0
         ? parseCodexFeedbackCommand(trimmed)
         : null;
@@ -904,6 +954,7 @@ export function useComposerSend(input: ComposerSendInput) {
       composerPreviewAnnotations.length === 0 &&
       composerReviewComments.length === 0 &&
       composerThreadContexts.length === 0 &&
+      composerProjectContexts.length === 0 &&
       composerEnvironmentContexts.length === 0 &&
       replyTo === null;
     if (freshSessionAvailable && composerHoldsOnlyText && isClearComposerCommand(trimmed)) {
@@ -951,6 +1002,7 @@ export function useComposerSend(input: ComposerSendInput) {
       previewAnnotations: composerPreviewAnnotations,
       reviewComments: composerReviewComments,
       threadContexts: composerThreadContexts,
+      projectContexts: composerProjectContexts,
       environmentContexts: composerEnvironmentContexts,
       replyTo,
     });
@@ -961,6 +1013,7 @@ export function useComposerSend(input: ComposerSendInput) {
       previewAnnotations: composerPreviewAnnotationsSnapshot,
       reviewComments: composerReviewCommentsSnapshot,
       threadContexts: composerThreadContextsSnapshot,
+      projectContexts: composerProjectContextsSnapshot,
       environmentContexts: composerEnvironmentContextsSnapshot,
       messageText: messageTextForSend,
     } = sendSnapshot;
@@ -1001,6 +1054,7 @@ export function useComposerSend(input: ComposerSendInput) {
         reviewComments: composerReviewCommentsSnapshot,
         previewAnnotations: composerPreviewAnnotationsSnapshot,
         threadContexts: composerThreadContextsSnapshot,
+        projectContexts: composerProjectContextsSnapshot,
         environmentContexts: composerEnvironmentContextsSnapshot,
         replyTo,
         attachments: composerAttachmentsSnapshot.map((attachment, index) => ({
@@ -1160,11 +1214,13 @@ export function useComposerSend(input: ComposerSendInput) {
       // A draft edited since send, or a paste still landing in it, is no longer the message
       // the user sent.
       const attachmentIdsAtSend = composerAttachmentsSnapshot.map((attachment) => attachment.id);
-      // A direct annotation send writes its image and reference into the draft as it sends,
+      // A direct annotation or Office edit send writes its image(s) into the draft as it sends,
       // so the live draft may still lack them; anything else differing is a real edit.
-      const annotationImageId = directAnnotation?.image?.id;
+      const directImageIds = new Set<string>();
+      if (directAnnotation?.image?.id) directImageIds.add(directAnnotation.image.id);
+      for (const image of directOfficeEdit?.images ?? []) directImageIds.add(image.id);
       const attachmentIdsBeforeAnnotation = attachmentIdsAtSend.filter(
-        (id) => id !== annotationImageId,
+        (id) => !directImageIds.has(id),
       );
       const sameIds = (left: ReadonlyArray<string>, right: ReadonlyArray<string>) =>
         left.length === right.length && left.every((id, index) => id === right[index]);
@@ -1178,8 +1234,7 @@ export function useComposerSend(input: ComposerSendInput) {
           promptRef.current === promptAtSend || promptRef.current === promptForSend;
         const attachmentsUnchanged =
           sameIds(attachmentIds, attachmentIdsAtSend) ||
-          (annotationImageId !== undefined &&
-            sameIds(attachmentIds, attachmentIdsBeforeAnnotation));
+          (directImageIds.size > 0 && sameIds(attachmentIds, attachmentIdsBeforeAnnotation));
         // The reply is not in the prompt, so cancelling or changing it is checked on its own.
         const liveReply =
           useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
@@ -1545,7 +1600,6 @@ export function useComposerSend(input: ComposerSendInput) {
         if (turnUsesAttachmentUploads) {
           releaseDraftAttachments(composerAttachmentsSnapshot);
         }
-        acknowledgeActiveThreadWoke();
         // A draft still on screen finalizes once its thread route takes over.
         if (sentDraftThreadRef) {
           if (
@@ -1583,7 +1637,6 @@ export function useComposerSend(input: ComposerSendInput) {
         ) {
           handleNewThreadInActiveProject();
         }
-        void recordPromptSent(environmentId);
       }
     }
 

@@ -3,7 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   classifyDeliverableCategory,
   deriveRunDeliverables,
-  isLikelyDeliverablePath,
+  extractPresentedDeliverablesFromToolOutput,
+  isPresentFilesToolName,
   isRichDocumentDeliverablePath,
 } from "./deliverables.ts";
 import type { RunOfficeDocumentChange } from "./officeToolSummary.ts";
@@ -16,14 +17,6 @@ describe("deliverables classification", () => {
     expect(classifyDeliverableCategory("specs/Brief.pdf")).toBe("pdfs");
     expect(classifyDeliverableCategory("charts/Trend.png")).toBe("images");
     expect(classifyDeliverableCategory("src/server.ts")).toBeNull();
-  });
-
-  it("filters noise paths while preserving Office/PDF files inside asset directories", () => {
-    expect(isLikelyDeliverablePath("node_modules/pkg/README.md")).toBe(false);
-    expect(isLikelyDeliverablePath("AGENTS.md")).toBe(false);
-    expect(isLikelyDeliverablePath("assets/favicon.png")).toBe(false);
-    expect(isLikelyDeliverablePath("assets/Quarterly-Review.pptx")).toBe(true);
-    expect(isLikelyDeliverablePath("resources/Contract.pdf")).toBe(true);
     expect(isRichDocumentDeliverablePath("decks/Update.pptx")).toBe(true);
     expect(isRichDocumentDeliverablePath("src/index.ts")).toBe(false);
     expect(isRichDocumentDeliverablePath("notes.md")).toBe(false);
@@ -98,6 +91,67 @@ describe("deriveRunDeliverables", () => {
     ]);
   });
 
+  it("extracts present_files deliverables and deduplicates them against checkpoint files and Office edits", () => {
+    expect(isPresentFilesToolName("present_files")).toBe(true);
+    expect(isPresentFilesToolName("t3-code__present_files")).toBe(true);
+    expect(isPresentFilesToolName("mcp__t3-code__present_files")).toBe(true);
+    expect(isPresentFilesToolName("read_file")).toBe(false);
+
+    const extracted = extractPresentedDeliverablesFromToolOutput({
+      structuredContent: {
+        files: [
+          {
+            path: "/workspace/NELC26_GS1_Employment-Update-Slide-Deck.pptx",
+            relativePath: "NELC26_GS1_Employment-Update-Slide-Deck.pptx",
+            title: "NELC26_GS1_Employment-Update-Slide-Deck.pptx",
+            description: "Translated English deck (10 slides)",
+            extension: "PPTX",
+            category: "slides",
+            hostKind: "powerpoint",
+            sizeBytes: 377_402,
+          },
+          {
+            path: "/workspace/summary.csv",
+            relativePath: "summary.csv",
+            title: "Metrics Summary",
+            extension: "CSV",
+            category: "spreadsheets",
+            hostKind: "excel",
+            sizeBytes: 1_024,
+          },
+        ],
+      },
+    });
+
+    const result = deriveRunDeliverables({
+      presentedFiles: extracted,
+      files: [
+        { path: "NELC26_GS1_Employment-Update-Slide-Deck.pptx" },
+        { path: "summary.csv" },
+        { path: "scripts/translate.py" },
+      ],
+    });
+
+    expect(result.deliverables).toHaveLength(2);
+    expect(result.deliverables[0]).toMatchObject({
+      source: "workspace",
+      title: "NELC26_GS1_Employment-Update-Slide-Deck.pptx",
+      description: "Translated English deck (10 slides)",
+      hostKind: "powerpoint",
+      workspaceRelativePath: "NELC26_GS1_Employment-Update-Slide-Deck.pptx",
+      sizeBytes: 377_402,
+      presented: true,
+    });
+    expect(result.deliverables[1]).toMatchObject({
+      source: "workspace",
+      title: "Metrics Summary",
+      hostKind: "excel",
+      workspaceRelativePath: "summary.csv",
+      presented: true,
+    });
+    expect(result.remainingFiles).toEqual([{ path: "scripts/translate.py" }]);
+  });
+
   it("matches Office edits without documentUrl against checkpoint files by title stem", () => {
     const officeChanges: ReadonlyArray<RunOfficeDocumentChange> = [
       {
@@ -139,5 +193,74 @@ describe("deriveRunDeliverables", () => {
     expect(result.remainingFiles).toEqual([
       { path: "/Users/alice/Coding/repo/README.zh-CN.md", additions: 42, deletions: 0 },
     ]);
+  });
+
+  it("handles external non-workspace present_files deliverables and deduplicates them with Office edits", () => {
+    const extracted = extractPresentedDeliverablesFromToolOutput({
+      structuredContent: {
+        files: [
+          {
+            path: "/Users/alice/Desktop/Report.pdf",
+            relativePath: "/Users/alice/Desktop/Report.pdf",
+            isWorkspaceFile: false,
+            title: "Executive Report",
+            description: "Saved to Desktop",
+            extension: "PDF",
+            category: "pdfs",
+            hostKind: "pdf",
+            sizeBytes: 2048,
+          },
+          {
+            path: "/Users/alice/Desktop/Brief.docx",
+            relativePath: "/Users/alice/Desktop/Brief.docx",
+            isWorkspaceFile: false,
+            title: "Brief.docx",
+            description: "Polished brief",
+            extension: "DOCX",
+            category: "documents",
+            hostKind: "word",
+            sizeBytes: 4096,
+          },
+        ],
+      },
+    });
+    expect(extracted[0]?.isWorkspaceFile).toBe(false);
+
+    const officeChanges: ReadonlyArray<RunOfficeDocumentChange> = [
+      {
+        key: "url:word:/users/alice/desktop/brief.docx",
+        hostApp: "word",
+        documentTitle: "Brief.docx",
+        documentUrl: "file:///Users/alice/Desktop/Brief.docx",
+        editCount: 3,
+        trackChangesApplied: false,
+        formulaErrorCount: 0,
+        layoutWarningCount: 0,
+        operations: [],
+      },
+    ];
+
+    const result = deriveRunDeliverables({
+      officeChanges,
+      presentedFiles: extracted,
+      workspaceRoot: "/workspace",
+    });
+
+    expect(result.deliverables).toHaveLength(2);
+    expect(result.deliverables[0]).toMatchObject({
+      source: "office",
+      title: "Brief.docx",
+      description: "Polished brief",
+      sizeBytes: 4096,
+      presented: true,
+    });
+    expect(result.deliverables[1]).toMatchObject({
+      source: "workspace",
+      title: "Executive Report",
+      description: "Saved to Desktop",
+      documentUrl: "/Users/alice/Desktop/Report.pdf",
+      presented: true,
+    });
+    expect(result.deliverables[1]?.workspaceRelativePath).toBeUndefined();
   });
 });

@@ -1,4 +1,5 @@
 import { useStableCallback } from "~/hooks/useStableCallback";
+import type { EnvironmentId } from "@t3tools/contracts";
 import type { OfficePreviewKind } from "@t3tools/shared/filePreview";
 import { msg, T, useGT } from "gt-react";
 import { lazy, Suspense, useEffect, useState } from "react";
@@ -7,6 +8,10 @@ import { FileSurfaceLoading, FileSurfaceNotice } from "./fileSurfaceChrome";
 import { OFFICE_PREVIEW_MAX_BYTES, type OfficeWorkerResult } from "./officePreviewProtocol";
 import { previewErrorText, previewFailureText } from "./previewFailureMessages";
 import type { OfficeEditorCallbacks } from "./office/officeEditBridge";
+import {
+  loadOfficeSystemFontSource,
+  type OfficeSystemFontSource,
+} from "./office/officeSystemFonts";
 
 const WordDocument = lazy(() => import("./office/WordDocument"));
 const Spreadsheet = lazy(() => import("./office/Spreadsheet"));
@@ -39,8 +44,10 @@ async function readOfficeFile(src: string, signal: AbortSignal) {
 
 export default function OfficeViewer(
   props: {
+    readonly environmentId?: EnvironmentId | null | undefined;
     readonly src: string;
     readonly name: string;
+    readonly filePath?: string | undefined;
     readonly kind: Extract<OfficePreviewKind, "docx" | "xlsx" | "pptx">;
     readonly sizeBytes?: number;
   } & OfficeEditorCallbacks,
@@ -52,6 +59,7 @@ export default function OfficeViewer(
     readonly rawBytes: ArrayBuffer;
     readonly preparedBytesView: Uint8Array;
     readonly rawBytesView: Uint8Array;
+    readonly systemFonts: OfficeSystemFontSource | null;
   }>();
   const fail = useStableCallback((cause: unknown) => {
     setError(previewErrorText(cause, m(msg("Could not render this Office document."))));
@@ -76,6 +84,10 @@ export default function OfficeViewer(
     const worker = new Worker(new URL("./officePreview.worker.ts", import.meta.url), {
       type: "module",
     });
+    const systemFontsPromise = loadOfficeSystemFontSource(
+      props.environmentId,
+      controller.signal,
+    ).catch(() => null);
     let rawBytes: ArrayBuffer | null = null;
     const failure = (cause: unknown) => {
       if (!controller.signal.aborted) fail(cause);
@@ -100,16 +112,21 @@ export default function OfficeViewer(
       clearTimeout(timer);
       if (event.data.type === "error") failure(new Error(previewFailureText(event.data)));
       else if ("bytes" in event.data) {
-        const resolvedRawBytes = rawBytes ?? event.data.bytes;
-        setLoaded({
-          prepared: event.data,
-          rawBytes: resolvedRawBytes,
-          preparedBytesView: new Uint8Array(event.data.bytes),
-          rawBytesView: new Uint8Array(resolvedRawBytes),
-        });
-        notifyLoadedMeta(resolvedRawBytes.byteLength, event.data.truncated);
-        notifyClean();
+        const prepared = event.data;
+        const resolvedRawBytes = rawBytes ?? prepared.bytes;
         worker.terminate();
+        void systemFontsPromise.then((systemFonts) => {
+          if (controller.signal.aborted) return;
+          setLoaded({
+            prepared,
+            rawBytes: resolvedRawBytes,
+            preparedBytesView: new Uint8Array(prepared.bytes),
+            rawBytesView: new Uint8Array(resolvedRawBytes),
+            systemFonts,
+          });
+          notifyLoadedMeta(resolvedRawBytes.byteLength, prepared.truncated);
+          notifyClean();
+        });
       }
     });
     void readOfficeFile(props.src, controller.signal)
@@ -127,7 +144,15 @@ export default function OfficeViewer(
       worker.terminate();
       clearTimeout(timer);
     };
-  }, [props.src, props.kind, props.sizeBytes, fail, notifyClean, notifyLoadedMeta]);
+  }, [
+    props.environmentId,
+    props.src,
+    props.kind,
+    props.sizeBytes,
+    fail,
+    notifyClean,
+    notifyLoadedMeta,
+  ]);
 
   if (error)
     return (
@@ -145,7 +170,7 @@ export default function OfficeViewer(
     );
   if (!loaded) return <FileSurfaceLoading />;
 
-  const { prepared, rawBytes, preparedBytesView, rawBytesView } = loaded;
+  const { prepared, rawBytes, preparedBytesView, rawBytesView, systemFonts } = loaded;
   const isTruncated = prepared.truncated;
   const activeBytes = isTruncated ? prepared.bytes : rawBytes;
   const activeBytesView = isTruncated ? preparedBytesView : rawBytesView;
@@ -169,7 +194,9 @@ export default function OfficeViewer(
             bytes={activeBytes}
             bytesView={activeBytesView}
             name={props.name}
+            filePath={props.filePath}
             readOnly={isReadOnly}
+            systemFonts={systemFonts}
             onError={fail}
             onSaveBytes={activeOnSaveBytes}
             onDocumentChange={activeOnDocumentChange}
@@ -182,7 +209,9 @@ export default function OfficeViewer(
             bytes={activeBytes}
             bytesView={activeBytesView}
             name={props.name}
+            filePath={props.filePath}
             readOnly={isReadOnly}
+            systemFonts={systemFonts}
             onError={fail}
             onSaveBytes={activeOnSaveBytes}
             onDocumentChange={activeOnDocumentChange}
@@ -194,7 +223,9 @@ export default function OfficeViewer(
           <WordDocument
             bytes={activeBytes}
             name={props.name}
+            filePath={props.filePath}
             readOnly={isReadOnly}
+            systemFonts={systemFonts}
             onError={fail}
             onSaveBytes={activeOnSaveBytes}
             onDocumentChange={activeOnDocumentChange}

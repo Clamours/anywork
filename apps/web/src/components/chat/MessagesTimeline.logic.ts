@@ -32,6 +32,7 @@ import {
   liveThoughtLine,
   workEntryHiddenByToolCallVisibility,
 } from "@t3tools/client-runtime/work-log/presentation";
+import { scheduledTaskProposalsEqual } from "./scheduledTaskProposalCard.logic";
 import {
   deriveRevertTurnCountByUserMessageId,
   isStreamingMessageTextUpdate,
@@ -58,6 +59,7 @@ import {
   isOrchestrationV2WorkActive,
   type MessageId,
   type OrchestrationV2IdleCompaction,
+  type ScheduledTaskProposal,
   type OrchestrationV2ThreadContentChangeEntry,
   type WorktreeSetupSnapshot,
   type OrchestrationV2ProjectedTurnItem,
@@ -71,6 +73,12 @@ import {
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/shell";
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
+import {
+  extractPresentedDeliverablesFromToolOutput,
+  isPresentFilesToolName,
+  presentedDeliverablesEqual,
+  type PresentedDeliverableFile,
+} from "@t3tools/shared/deliverables";
 import {
   deriveRunOfficeChangesByRunId,
   officeOperationFromToolName,
@@ -105,6 +113,7 @@ function buildFallbackTurnDiffSummariesByRunId(
 
   const entriesByRunId = new Map<RunId, Array<OrchestrationV2ThreadContentChangeEntry>>();
   for (const entry of entries) {
+    if (entry.source === "checkpoint") continue;
     const runIds =
       entry.runIds.length > 0
         ? entry.runIds
@@ -172,45 +181,6 @@ function buildFallbackTurnDiffSummariesByRunId(
   return summaries;
 }
 
-function resolveAssistantTurnDiffSummary(input: {
-  readonly checkpointSummary: TurnDiffSummary | undefined;
-  readonly fallbackSummary: TurnDiffSummary | undefined;
-}): TurnDiffSummary | undefined {
-  const { checkpointSummary, fallbackSummary } = input;
-  if (!checkpointSummary || checkpointSummary.files.length === 0) {
-    return fallbackSummary ?? checkpointSummary;
-  }
-  if (!fallbackSummary) return checkpointSummary;
-
-  const externalFiles = fallbackSummary.files.filter((file) => isHostPath(file.path));
-  if (externalFiles.length === 0) return checkpointSummary;
-
-  const existingPaths = new Set(checkpointSummary.files.map((file) => file.path));
-  const extraExternalFiles = externalFiles.filter((file) => !existingPaths.has(file.path));
-  if (extraExternalFiles.length === 0) return checkpointSummary;
-
-  let extraAdditions = 0;
-  let extraDeletions = 0;
-  for (const file of extraExternalFiles) {
-    extraAdditions += file.additions;
-    extraDeletions += file.deletions;
-  }
-  const baseTotals = checkpointSummary.filesTotal;
-  return {
-    ...checkpointSummary,
-    files: [...checkpointSummary.files, ...extraExternalFiles],
-    ...(baseTotals !== undefined
-      ? {
-          filesTotal: {
-            count: baseTotals.count + extraExternalFiles.length,
-            additions: baseTotals.additions + extraAdditions,
-            deletions: baseTotals.deletions + extraDeletions,
-          },
-        }
-      : {}),
-  };
-}
-
 function sameTurnDiffSummary(
   left: TurnDiffSummary | undefined,
   right: TurnDiffSummary | undefined,
@@ -251,7 +221,12 @@ export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
   if (entry.kind === "proposed-plan") {
     return entry.proposedPlan.runId;
   }
-  if (entry.kind === "html-render" || entry.kind === "mcp-app" || entry.kind === "sent-message") {
+  if (
+    entry.kind === "html-render" ||
+    entry.kind === "mcp-app" ||
+    entry.kind === "sent-message" ||
+    entry.kind === "scheduled-task-proposal"
+  ) {
     return entry.runId;
   }
   return entry.kind === "work" ? (entry.entry.runId ?? null) : null;
@@ -803,6 +778,7 @@ type MessagesTimelineRowContent =
       assistantCopyStreaming: boolean;
       assistantTurnDiffSummary?: TurnDiffSummary | undefined;
       assistantOfficeChanges?: ReadonlyArray<RunOfficeDocumentChange> | undefined;
+      assistantPresentedFiles?: ReadonlyArray<PresentedDeliverableFile> | undefined;
       revertTurnCount?: number | undefined;
       /** Another of your messages follows directly, so the two sit closer together. */
       groupedWithNext?: boolean;
@@ -845,6 +821,12 @@ type MessagesTimelineRowContent =
       id: string;
       createdAt: string;
       text: string;
+    }
+  | {
+      kind: "scheduled-task-proposal";
+      id: string;
+      createdAt: string;
+      proposal: ScheduledTaskProposal;
     }
   | {
       kind: "mcp-app";
@@ -1030,6 +1012,7 @@ function deriveSupersededAttemptFolds(
       entry.kind === "html-render" ||
       entry.kind === "mcp-app" ||
       entry.kind === "sent-message" ||
+      entry.kind === "scheduled-task-proposal" ||
       timelineEntryIsPersistentResourceCard(entry) ||
       liveSubagentEntryIds.has(entry.id) ||
       (entry.kind === "work" && entry.entry.itemType === "system_notice")
@@ -1823,7 +1806,12 @@ export function deriveMessagesTimelineRows(
   const timelineEntries = timelineRowEntries(input);
   const embeddedResultRunIds = new Set<RunId>();
   for (const entry of timelineEntries) {
-    if ((entry.kind === "html-render" || entry.kind === "mcp-app") && entry.runId !== null) {
+    if (
+      (entry.kind === "html-render" ||
+        entry.kind === "mcp-app" ||
+        entry.kind === "scheduled-task-proposal") &&
+      entry.runId !== null
+    ) {
       embeddedResultRunIds.add(entry.runId);
     }
   }
@@ -1834,43 +1822,56 @@ export function deriveMessagesTimelineRows(
       input.pendingApprovalRequestIds?.has(item.requestId) === true
     );
   };
-  const turnDiffSummaryByAssistantMessageId = new Map<MessageId, TurnDiffSummary>();
-  for (const summary of input.turnDiffSummaries) {
-    if (summary.assistantMessageId) {
-      turnDiffSummaryByAssistantMessageId.set(summary.assistantMessageId, summary);
-    }
-  }
   const fallbackTurnDiffSummaryByRunId = buildFallbackTurnDiffSummariesByRunId(
     input.threadContentChanges,
   );
   const officeToolChangeItems: Array<OfficeToolChangeItemInput> = [];
+  const presentedFilesByRunId = new Map<RunId, Array<PresentedDeliverableFile>>();
+  const seenPresentedKeysByRunId = new Map<RunId, Set<string>>();
   // Scan pre-visibility entries so hiding completed tool calls ("hideSuccessful" / "hideAll" / "zen")
-  // never hides deliverable OfficeCards or drops sibling `office_status` / `word_read` metadata.
+  // never hides deliverable OfficeCards, presented files, or sibling `office_status` / `word_read` metadata.
   for (const entry of input.timelineEntries) {
     if (entry.kind !== "work") continue;
     const projected = entry.entry.projectedItem;
     if (!projected) continue;
     const item = projected.item;
-    if (
-      item.type !== "dynamic_tool" ||
-      !item.toolName ||
-      officeOperationFromToolName(item.toolName) === null
-    ) {
+    if (item.type !== "dynamic_tool" || !item.toolName) continue;
+    if (officeOperationFromToolName(item.toolName) !== null) {
+      officeToolChangeItems.push({
+        id: item.id,
+        runId: item.runId ?? entry.entry.runId,
+        toolName: item.toolName,
+        origin: item.origin,
+        officeRequestId: item.officeRequestId,
+        sourceThreadId: projected.sourceThreadId,
+        sourceItemId: projected.sourceItemId,
+        ...(item.updatedAt ? { revision: turnItemDetailRevision(item) } : {}),
+        input: item.input,
+        output: item.output,
+        status: item.status,
+      });
       continue;
     }
-    officeToolChangeItems.push({
-      id: item.id,
-      runId: item.runId ?? entry.entry.runId,
-      toolName: item.toolName,
-      origin: item.origin,
-      officeRequestId: item.officeRequestId,
-      sourceThreadId: projected.sourceThreadId,
-      sourceItemId: projected.sourceItemId,
-      ...(item.updatedAt ? { revision: turnItemDetailRevision(item) } : {}),
-      input: item.input,
-      output: item.output,
-      status: item.status,
-    });
+    if (item.status === "completed" && isPresentFilesToolName(item.toolName)) {
+      const runId = item.runId ?? entry.entry.runId;
+      if (runId == null) continue;
+      const extracted = extractPresentedDeliverablesFromToolOutput(item.output);
+      if (extracted.length === 0) continue;
+      let bucket = presentedFilesByRunId.get(runId);
+      let seen = seenPresentedKeysByRunId.get(runId);
+      if (!bucket || !seen) {
+        bucket = [];
+        seen = new Set<string>();
+        presentedFilesByRunId.set(runId, bucket);
+        seenPresentedKeysByRunId.set(runId, seen);
+      }
+      for (const file of extracted) {
+        const key = file.relativePath.normalize("NFC").toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        bucket.push(file);
+      }
+    }
   }
   const officeChangesByRunId = deriveRunOfficeChangesByRunId(
     officeToolChangeItems,
@@ -2460,6 +2461,16 @@ export function deriveMessagesTimelineRows(
       continue;
     }
 
+    if (timelineEntry.kind === "scheduled-task-proposal") {
+      nextRows.push({
+        kind: "scheduled-task-proposal",
+        id: timelineEntry.id,
+        createdAt: timelineEntry.createdAt,
+        proposal: timelineEntry.proposal,
+      });
+      continue;
+    }
+
     if (timelineEntry.kind === "mcp-app") {
       nextRows.push({
         kind: "mcp-app",
@@ -2549,20 +2560,22 @@ export function deriveMessagesTimelineRows(
       showAssistantCopyButton: showAssistantMeta,
       assistantCopyStreaming: timelineEntry.message.streaming || assistantResponseStillInProgress,
       assistantTurnDiffSummary:
-        timelineEntry.message.role === "assistant"
-          ? resolveAssistantTurnDiffSummary({
-              checkpointSummary: turnDiffSummaryByAssistantMessageId.get(timelineEntry.message.id),
-              fallbackSummary:
-                showAssistantMeta && timelineEntry.message.runId != null
-                  ? fallbackTurnDiffSummaryByRunId.get(timelineEntry.message.runId)
-                  : undefined,
-            })
+        timelineEntry.message.role === "assistant" &&
+        showAssistantMeta &&
+        timelineEntry.message.runId != null
+          ? fallbackTurnDiffSummaryByRunId.get(timelineEntry.message.runId)
           : undefined,
       assistantOfficeChanges:
         timelineEntry.message.role === "assistant" &&
         showAssistantMeta &&
         timelineEntry.message.runId != null
           ? officeChangesByRunId.get(timelineEntry.message.runId)
+          : undefined,
+      assistantPresentedFiles:
+        timelineEntry.message.role === "assistant" &&
+        showAssistantMeta &&
+        timelineEntry.message.runId != null
+          ? presentedFilesByRunId.get(timelineEntry.message.runId)
           : undefined,
       revertTurnCount:
         timelineEntry.message.role === "user"
@@ -3082,6 +3095,11 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       return a.createdAt === bs.createdAt && a.text === bs.text;
     }
 
+    case "scheduled-task-proposal": {
+      const bp = b as typeof a;
+      return a.createdAt === bp.createdAt && scheduledTaskProposalsEqual(a.proposal, bp.proposal);
+    }
+
     case "mcp-app": {
       const bm = b as typeof a;
       return (
@@ -3146,6 +3164,7 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
         a.assistantCopyStreaming === bm.assistantCopyStreaming &&
         sameTurnDiffSummary(a.assistantTurnDiffSummary, bm.assistantTurnDiffSummary) &&
         runOfficeDocumentChangesEqual(a.assistantOfficeChanges, bm.assistantOfficeChanges) &&
+        presentedDeliverablesEqual(a.assistantPresentedFiles, bm.assistantPresentedFiles) &&
         a.revertTurnCount === bm.revertTurnCount &&
         a.groupedWithNext === bm.groupedWithNext &&
         a.groupedWithPrevious === bm.groupedWithPrevious &&

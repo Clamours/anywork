@@ -21,6 +21,7 @@ import {
 import { loadRepoEnv } from "../../scripts/lib/public-config";
 import { resolveTaggedSourceVersion } from "../../scripts/lib/tagged-source-version";
 import { thirdPartyLicensesPlugin } from "../../scripts/lib/third-party-licenses";
+import { betterOfficeCssScopePlugin } from "./vite/betterOfficeCssScope";
 import { tailwindPlugins } from "./vite/tailwind";
 import { warmBundledDevPlugin } from "./vite/warmBundledDev";
 import { formatAppDisplayName, resolveWebAppStageLabel } from "./src/branding.logic";
@@ -113,10 +114,7 @@ const browserTestProject = {
       "vite-plus/test/browser",
       "@base-ui/react/autocomplete",
       "saxes",
-      "@betteroffice/docx/editor",
       "@betteroffice/docx/layout",
-      "@betteroffice/docx/layout/render",
-      "@betteroffice/docx/yrs",
       "@betteroffice/fonts",
       "@betteroffice/pptx",
       "@betteroffice/xlsx",
@@ -333,6 +331,7 @@ export default defineConfig(({ command }) => {
           }),
       tanstackRouter({ autoCodeSplitting: true }),
       react({ compiler: true }),
+      betterOfficeCssScopePlugin(),
       tailwindPlugins(bundledDev),
       warmBundledDevPlugin(),
       bundledDev ? bundledDevStableNamesPlugin() : undefined,

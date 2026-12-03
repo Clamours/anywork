@@ -32,8 +32,10 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
@@ -42,10 +44,12 @@ import * as Stream from "effect/Stream";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as OfficeAutomationBroker from "../mcp/OfficeAutomationBroker.ts";
+import * as BotContextService from "../bots/BotContextService.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
+import { ServerConfig } from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as CheckpointService from "./CheckpointService.ts";
+import { stageWorkspaceInputAttachments } from "./stageWorkspaceAttachments.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -644,8 +648,6 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly attempt: OrchestrationV2RunAttempt;
   readonly attemptId: RunAttemptId;
-  /** Waits for a baseline started with `forkBaseline`; without it the run captures one itself. */
-  readonly baseline?: Effect.Effect<void>;
   readonly providerTurnOrdinal: number;
   readonly nativeThreadHasTurns?: boolean;
   readonly resume?: boolean;
@@ -673,20 +675,10 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
 }
 
-type RunBaselineInput = Pick<
-  RunExecutionServiceV2StartRootRunInput,
-  "appThread" | "run" | "checkpointScope"
->;
-
 export interface RunExecutionServiceV2Shape {
   readonly startRootRun: (
     input: RunExecutionServiceV2StartRootRunInput,
   ) => Effect.Effect<void, RunExecutionServiceV2Error>;
-  /**
-   * Starts the run's baseline capture on a child fiber so it overlaps provider session startup.
-   * Pass the returned effect to `startRootRun`, which awaits it before prompting the provider.
-   */
-  readonly forkBaseline: (input: RunBaselineInput) => Effect.Effect<Effect.Effect<void>>;
 }
 
 export class RunExecutionServiceV2 extends Context.Service<
@@ -697,7 +689,6 @@ export class RunExecutionServiceV2 extends Context.Service<
 export const layer: Layer.Layer<
   RunExecutionServiceV2,
   never,
-  | CheckpointService.CheckpointServiceV2
   | EventSink.EventSinkV2
   | IdAllocator.IdAllocatorV2
   | ProviderEventIngestor.ProviderEventIngestorV2
@@ -710,7 +701,6 @@ export const layer: Layer.Layer<
   RunExecutionServiceV2,
   Effect.gen(function* () {
     const scope = yield* Effect.scope;
-    const checkpointService = yield* CheckpointService.CheckpointServiceV2;
     const eventSink = yield* EventSink.EventSinkV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
@@ -724,6 +714,10 @@ export const layer: Layer.Layer<
     const officeBrokerOption = yield* Effect.serviceOption(
       OfficeAutomationBroker.OfficeAutomationBroker,
     );
+    const botContextOption = yield* Effect.serviceOption(BotContextService.BotContextService);
+    const serverConfigOption = yield* Effect.serviceOption(ServerConfig);
+    const fileSystemOption = yield* Effect.serviceOption(FileSystem.FileSystem);
+    const pathOption = yield* Effect.serviceOption(Path.Path);
 
     const writeFinalRunEvents = Effect.fn("RunExecutionService.writeFinalRunEvents")(
       function* (input: {
@@ -1052,34 +1046,7 @@ export const layer: Layer.Layer<
       },
     );
 
-    const captureRunBaseline = Effect.fn("RunExecutionService.captureBaseline")(function* (
-      input: RunBaselineInput,
-    ) {
-      // Side chats share the parent's worktree; a snapshot would capture the parent's edits.
-      if (input.appThread.lineage.sideChat === true) return;
-      yield* checkpointService
-        .captureBaseline({
-          scope: input.checkpointScope,
-          ordinalWithinScope: Math.max(0, input.run.ordinal - 1),
-        })
-        .pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.interrupt
-              : Effect.logWarning(
-                  "orchestration V2 checkpoint baseline capture failed; starting provider without a baseline",
-                  { runId: input.run.id },
-                ),
-          ),
-        );
-    });
-
     return RunExecutionServiceV2.of({
-      forkBaseline: (input) =>
-        captureRunBaseline(input).pipe(
-          Effect.forkChild({ startImmediately: true }),
-          Effect.map(Fiber.join),
-        ),
       startRootRun: Effect.fn("RunExecutionService.startRootRun")(function* (input) {
         const rootTurnOrigin: ProviderUsageAnalytics.ProviderTurnOrigin = {
           createdBy: input.message.createdBy,
@@ -1127,7 +1094,6 @@ export const layer: Layer.Layer<
                   .responseStreamingMode,
             ),
           );
-          yield* input.baseline ?? captureRunBaseline(input);
           if (
             input.shouldStartProviderTurn !== undefined &&
             !(yield* input.shouldStartProviderTurn())
@@ -2215,19 +2181,53 @@ export const layer: Layer.Layer<
           mcpAppModelContext,
           input.run.threadId,
         );
-        // Inject live Office add-in context via the turn message payload when an Office host is
-        // connected for this thread so every provider receives it without polluting persisted user messages.
+        // Inject live Office add-in context and Epoch-frozen Bot context via the turn message
+        // payload so every BYOS CLI provider receives them without polluting persisted user messages.
         const officeContextBlock = Option.isNone(officeBrokerOption)
           ? null
           : yield* officeBrokerOption.value
               .promptContextForThread(input.run.threadId)
               .pipe(Effect.orElseSucceed(() => null));
+        const botTurnContext = Option.isNone(botContextOption)
+          ? null
+          : yield* botContextOption.value
+              .buildTurnContext({
+                threadId: input.run.threadId,
+                providerThreadId: input.providerThread.id,
+              })
+              .pipe(
+                Effect.map((ctxOpt) => (Option.isSome(ctxOpt) ? ctxOpt.value : null)),
+                Effect.orElseSucceed(() => null),
+              );
+        const botContextBlock = botTurnContext?.inlinePrefix ?? null;
+        const turnPrefixes = [botContextBlock, officeContextBlock].filter(
+          (block): block is string => block !== null && block.length > 0,
+        );
+        const stagedAttachmentPaths =
+          input.message.attachments.length > 0 &&
+          Option.isSome(serverConfigOption) &&
+          Option.isSome(fileSystemOption) &&
+          Option.isSome(pathOption)
+            ? yield* stageWorkspaceInputAttachments({
+                workspaceRoot: input.runtimePolicy.cwd,
+                isGitRepository: input.runtimePolicy.isGitRepository,
+                attachmentsDir: serverConfigOption.value.attachmentsDir,
+                attachments: input.message.attachments,
+              }).pipe(
+                Effect.provideService(FileSystem.FileSystem, fileSystemOption.value),
+                Effect.provideService(Path.Path, pathOption.value),
+              )
+            : {};
+        const hasStagedAttachments = Object.keys(stagedAttachmentPaths).length > 0;
         const turnMessage =
-          officeContextBlock === null
+          turnPrefixes.length === 0 && !hasStagedAttachments
             ? input.message
             : {
                 ...input.message,
-                text: `${officeContextBlock}\n\n${input.message.text}`,
+                ...(turnPrefixes.length === 0
+                  ? {}
+                  : { text: `${turnPrefixes.join("\n\n")}\n\n${input.message.text}` }),
+                ...(hasStagedAttachments ? { stagedAttachmentPaths } : {}),
               };
         const turnInput = {
           appThread: input.appThread,
@@ -2297,6 +2297,8 @@ export const layer: Layer.Layer<
                 ))
               : input.session.startTurn(turnInput);
         yield* Effect.andThen(shouldStart, startTurn).pipe(
+          // Commit the Bot context epoch only after the provider accepted the turn so retries never drop SOUL/memory.
+          Effect.tap(() => (botTurnContext !== null ? botTurnContext.commit : Effect.void)),
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
           Effect.tap(() =>

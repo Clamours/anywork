@@ -13,17 +13,24 @@ import {
 import type * as DateTime from "effect/DateTime";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
+import * as BotContextService from "../bots/BotContextService.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import { ServerConfig } from "../config.ts";
 import * as OfficeAutomationBroker from "../mcp/OfficeAutomationBroker.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as EventSink from "./EventSink.ts";
+import * as ProjectStore from "./ProjectStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import { stageWorkspaceInputAttachments } from "./stageWorkspaceAttachments.ts";
 
 const yieldToRuntime = Effect.yieldNow.pipe(
   Effect.andThen(
@@ -129,6 +136,12 @@ export const layer: Layer.Layer<
     const officeBrokerOption = yield* Effect.serviceOption(
       OfficeAutomationBroker.OfficeAutomationBroker,
     );
+    const botContextOption = yield* Effect.serviceOption(BotContextService.BotContextService);
+    const serverConfigOption = yield* Effect.serviceOption(ServerConfig);
+    const fileSystemOption = yield* Effect.serviceOption(FileSystem.FileSystem);
+    const pathOption = yield* Effect.serviceOption(Path.Path);
+    const vcsRegistryOption = yield* Effect.serviceOption(VcsDriverRegistry.VcsDriverRegistry);
+    const projectStoreOption = yield* Effect.serviceOption(ProjectStore.ProjectStoreV2);
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
       readonly threadId: ThreadId;
@@ -461,6 +474,18 @@ export const layer: Layer.Layer<
             : yield* officeBrokerOption.value
                 .promptContextForThread(input.threadId)
                 .pipe(Effect.orElseSucceed(() => null));
+          const botTurnContext = Option.isNone(botContextOption)
+            ? null
+            : yield* botContextOption.value
+                .buildTurnContext({
+                  threadId: input.threadId,
+                  providerThreadId: loaded.providerThread.id,
+                })
+                .pipe(
+                  Effect.map((ctxOpt) => (Option.isSome(ctxOpt) ? ctxOpt.value : null)),
+                  Effect.orElseSucceed(() => null),
+                );
+          const botContextBlock = botTurnContext?.inlinePrefix ?? null;
           const projectedText = withMessageSenderNote(
             message,
             projectComposerContextForProvider({
@@ -468,10 +493,52 @@ export const layer: Layer.Layer<
               records: message.context?.records ?? [],
             }),
           );
+          const steerPrefixes = [botContextBlock, officeContextBlock].filter(
+            (block): block is string => block !== null && block.length > 0,
+          );
           const steerText =
-            officeContextBlock === null
+            steerPrefixes.length === 0
               ? projectedText
-              : `${officeContextBlock}\n\n${projectedText}`;
+              : `${steerPrefixes.join("\n\n")}\n\n${projectedText}`;
+          let stagedAttachmentPaths: Record<string, string> = {};
+          if (
+            message.attachments.length > 0 &&
+            Option.isSome(serverConfigOption) &&
+            Option.isSome(fileSystemOption) &&
+            Option.isSome(pathOption) &&
+            Option.isSome(vcsRegistryOption) &&
+            Option.isSome(projectStoreOption)
+          ) {
+            const threadContext = yield* projections
+              .getThreadProviderContext(input.threadId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            const thread = threadContext?.thread;
+            const cwd =
+              thread?.worktreePath ??
+              (thread === undefined
+                ? null
+                : yield* projectStoreOption.value.get(thread.projectId).pipe(
+                    Effect.map((projectOpt) =>
+                      Option.isSome(projectOpt) ? projectOpt.value.workspaceRoot : null,
+                    ),
+                    Effect.orElseSucceed(() => null),
+                  ));
+            const isGitRepository =
+              cwd === null || typeof vcsRegistryOption.value.isGitRepository !== "function"
+                ? undefined
+                : yield* vcsRegistryOption.value
+                    .isGitRepository(cwd)
+                    .pipe(Effect.orElseSucceed(() => undefined));
+            stagedAttachmentPaths = yield* stageWorkspaceInputAttachments({
+              workspaceRoot: cwd,
+              isGitRepository,
+              attachmentsDir: serverConfigOption.value.attachmentsDir,
+              attachments: message.attachments,
+            }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystemOption.value),
+              Effect.provideService(Path.Path, pathOption.value),
+            );
+          }
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
@@ -486,6 +553,9 @@ export const layer: Layer.Layer<
                 messageId: message.id,
                 text: steerText,
                 attachments: message.attachments,
+                ...(Object.keys(stagedAttachmentPaths).length === 0
+                  ? {}
+                  : { stagedAttachmentPaths }),
                 createdBy: message.createdBy,
                 creationSource: message.creationSource,
                 ...(message.scheduledTaskId === undefined
@@ -497,6 +567,7 @@ export const layer: Layer.Layer<
               },
             })
             .pipe(
+              Effect.tap(() => (botTurnContext !== null ? botTurnContext.commit : Effect.void)),
               Effect.catchTags({
                 ProviderAdapterSteerDeclinedError: (cause) =>
                   Effect.fail(

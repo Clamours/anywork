@@ -103,8 +103,59 @@ function isWordStart(
   );
 }
 
+function isAsciiLowerCode(code: number): boolean {
+  return code >= 97 && code <= 122;
+}
+
+function isAsciiUpperCode(code: number): boolean {
+  return code >= 65 && code <= 90;
+}
+
+function isAsciiDigitCode(code: number): boolean {
+  return code >= 48 && code <= 57;
+}
+
+function isAsciiAlnumCode(code: number): boolean {
+  return isAsciiLowerCode(code) || isAsciiUpperCode(code) || isAsciiDigitCode(code);
+}
+
 function foldSearchField(source: string): SearchField {
-  const wordStarts = new Uint8Array(source.length);
+  const len = source.length;
+  const wordStarts = new Uint8Array(len);
+  let isAscii = true;
+  for (let i = 0; i < len; i += 1) {
+    if (source.charCodeAt(i) >= 0x80) {
+      isAscii = false;
+      break;
+    }
+  }
+  if (isAscii) {
+    for (let i = 0; i < len; i += 1) {
+      const code = source.charCodeAt(i);
+      if (!isAsciiAlnumCode(code)) continue;
+      if (i === 0) {
+        wordStarts[i] = 1;
+        continue;
+      }
+      const prev = source.charCodeAt(i - 1);
+      // "Julius's": a possessive or contraction does not start a word.
+      if (prev === 39 && i >= 2 && isAsciiAlnumCode(source.charCodeAt(i - 2))) {
+        continue;
+      }
+      if (
+        !isAsciiAlnumCode(prev) ||
+        (isAsciiLowerCode(prev) && isAsciiUpperCode(code)) ||
+        (isAsciiUpperCode(prev) &&
+          isAsciiUpperCode(code) &&
+          i + 1 < len &&
+          isAsciiLowerCode(source.charCodeAt(i + 1))) ||
+        isAsciiDigitCode(prev) !== isAsciiDigitCode(code)
+      ) {
+        wordStarts[i] = 1;
+      }
+    }
+    return { text: source.toLowerCase(), wordStarts };
+  }
   const characters = Array.from(source);
   let index = 0;
   for (const [position, character] of characters.entries()) {

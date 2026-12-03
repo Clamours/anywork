@@ -50,6 +50,62 @@ export function deliverableCategoryIcon(category: DeliverableCategory): Delivera
   }
 }
 
+export function deliverableIconPath(input: {
+  readonly path?: string | null | undefined;
+  readonly title?: string | null | undefined;
+  readonly hostKind?: DeliverableHostKind | OfficeHostApp | "office" | undefined;
+}): string {
+  const candidates = [input.path, input.title];
+  for (const candidate of candidates) {
+    const trimmed = candidate?.trim();
+    if (!trimmed) continue;
+    const base = trimmed.replace(/\\/g, "/").split("/").at(-1) ?? trimmed;
+    if (/\.[^./\\]+$/.test(base)) {
+      return trimmed;
+    }
+  }
+  switch (input.hostKind) {
+    case "word":
+    case "office":
+      return "document.docx";
+    case "excel":
+      return "workbook.xlsx";
+    case "powerpoint":
+      return "presentation.pptx";
+    case "pdf":
+      return "document.pdf";
+    case "document":
+    default:
+      return "document.txt";
+  }
+}
+
+export function deliverableParentDirectory(relativePath: string | null | undefined): string | null {
+  if (!relativePath) return null;
+  const normalized = relativePath.replace(/\\/g, "/");
+  const slash = normalized.lastIndexOf("/");
+  if (slash <= 0) return null;
+  return normalized.slice(0, slash);
+}
+
+export function formatDeliverableSubtitle(input: {
+  readonly source: "office" | "workspace";
+  readonly hostLabel: string;
+  readonly description?: string | null | undefined;
+  readonly parentDirectory?: string | null | undefined;
+  readonly sizeLabel?: string | null | undefined;
+  readonly trackChangesLabel?: string | null | undefined;
+  readonly editCountLabel?: string | null | undefined;
+}): string {
+  if (input.source === "office") {
+    return [input.hostLabel, input.trackChangesLabel, input.editCountLabel]
+      .filter(Boolean)
+      .join(" · ");
+  }
+  const locationOrDescription = input.description?.trim() || input.parentDirectory?.trim() || null;
+  return [input.hostLabel, locationOrDescription, input.sizeLabel].filter(Boolean).join(" · ");
+}
+
 export function deliverableHostLabel(
   hostKind: DeliverableHostKind | OfficeHostApp | "office" | undefined,
   gt: ReturnType<typeof useGT>,

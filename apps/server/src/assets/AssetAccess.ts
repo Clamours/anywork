@@ -16,6 +16,7 @@ import {
   SOURCE_CONTROL_MEDIA_ASSET,
   ThreadId,
   NativeAppIconReference,
+  OfficeSystemFontId,
   TurnItemId,
   EnvironmentThemeId,
 } from "@t3tools/contracts";
@@ -62,6 +63,7 @@ import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { toHostDrivePath } from "../workspace/hostDrivePath.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
+import * as OfficeFontService from "../office/OfficeFontService.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 import { extractIcnsPng } from "./icns.ts";
 import {
@@ -192,6 +194,12 @@ const AssetClaimsSchema = Schema.Union([
   }),
   Schema.Struct({
     version: Schema.Literal(1),
+    kind: Schema.Literal("office-system-font"),
+    fontId: OfficeSystemFontId,
+    expiresAt: Schema.Number,
+  }),
+  Schema.Struct({
+    version: Schema.Literal(1),
     kind: Schema.Literal("environment-theme-background"),
     themeId: EnvironmentThemeId,
     expiresAt: Schema.Number,
@@ -227,6 +235,7 @@ export type ResolvedAsset =
       readonly download?: boolean;
       readonly fileName?: string;
       readonly mimeType?: string;
+      readonly immutable?: boolean;
       readonly file?: OpenMediaFile;
       readonly renderIntent?: "mcp-app" | "file-preview";
     }
@@ -234,6 +243,7 @@ export type ResolvedAsset =
       readonly kind: "bytes";
       readonly bytes: Uint8Array;
       readonly mimeType: string;
+      readonly immutable?: boolean;
     }
   | {
       readonly kind: "source-control-media";
@@ -974,6 +984,21 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
       fileName = "native-app-icon.png";
       break;
     }
+    case "office-system-font": {
+      const officeFonts = yield* OfficeFontService.OfficeFontService;
+      const format = yield* officeFonts.getFaceFormat(input.resource.fontId);
+      if (format === null) {
+        return yield* new AssetWorkspaceAssetNotFoundError({ resource: input.resource });
+      }
+      claims = {
+        version: 1,
+        kind: "office-system-font",
+        fontId: input.resource.fontId,
+        expiresAt,
+      };
+      fileName = `${input.resource.fontId}.${format}`;
+      break;
+    }
     case SOURCE_CONTROL_MEDIA_ASSET: {
       const media = sourceControlDefinitions.mediaUrl(input.resource.url);
       if (media === null) {
@@ -995,7 +1020,8 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
   if (
     claims.kind === "project-favicon" ||
     claims.kind === "project-favicon-external" ||
-    claims.kind === "skill-icon"
+    claims.kind === "skill-icon" ||
+    claims.kind === "office-system-font"
   ) {
     const issuedAt = yield* Clock.currentTimeMillis;
     expiresAt =
@@ -1166,6 +1192,25 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
     const nativeAppIconResolver = yield* NativeAppIconResolver.NativeAppIconResolver;
     const iconPath = yield* nativeAppIconResolver.resolve(claims.app);
     return iconPath ? ({ kind: "file", path: iconPath } satisfies ResolvedAsset) : null;
+  }
+
+  if (claims.kind === "office-system-font") {
+    const officeFonts = yield* OfficeFontService.OfficeFontService;
+    const resolved = yield* officeFonts.resolveFontAsset(claims.fontId);
+    if (!resolved) return null;
+    return resolved.kind === "file"
+      ? ({
+          kind: "file",
+          path: resolved.path,
+          mimeType: resolved.mimeType,
+          immutable: true,
+        } satisfies ResolvedAsset)
+      : ({
+          kind: "bytes",
+          bytes: resolved.bytes,
+          mimeType: resolved.mimeType,
+          immutable: true,
+        } satisfies ResolvedAsset);
   }
 
   const decodedPath = decodeRelativePath(relativePath);

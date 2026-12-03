@@ -10,6 +10,11 @@ import {
   type OrchestrationV2ThreadContentChangeScope,
   type OrchestrationV2ThreadContentChangeSource,
 } from "@t3tools/contracts";
+import {
+  extractPresentedDeliverablesFromToolOutput,
+  isPresentFilesToolName,
+  PRESENT_FILES_TOOL_NAME,
+} from "@t3tools/shared/deliverables";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -25,6 +30,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
@@ -74,6 +80,14 @@ interface ThreadFileChangeProjectionRow {
   readonly updated_at: string;
 }
 
+interface PresentedToolTurnItemRow {
+  readonly thread_id: string;
+  readonly turn_item_id: string;
+  readonly run_id: string | null;
+  readonly updated_at: string;
+  readonly payload_json: string;
+}
+
 interface ResolvedDiskFile {
   readonly scope: OrchestrationV2ThreadContentChangeScope;
   readonly key: string;
@@ -84,11 +98,8 @@ interface ResolvedDiskFile {
 }
 
 interface RunStatAccumulator {
-  checkpointAdditions: number;
-  checkpointDeletions: number;
-  hasCheckpoint: boolean;
-  fileChangeAdditions: number;
-  fileChangeDeletions: number;
+  additions: number;
+  deletions: number;
 }
 
 interface MutableFileAggregate {
@@ -105,6 +116,22 @@ interface MutableFileAggregate {
   sourceThreadId: string;
   readonly runIds: Array<string>;
   readonly statsByRunKey: Map<string, RunStatAccumulator>;
+}
+
+const decodeJsonUnknown = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+function parseJsonRecord(raw: string): Record<string, unknown> | undefined {
+  const decoded = Option.getOrUndefined(decodeJsonUnknown(raw));
+  return decoded !== null && typeof decoded === "object" && !Array.isArray(decoded)
+    ? (decoded as Record<string, unknown>)
+    : undefined;
+}
+
+function isWorkspaceInternalPath(posixRelativePath: string): boolean {
+  return posixRelativePath.split("/").some((segment) => {
+    const normalized = segment.toLowerCase();
+    return normalized === ".anywork" || normalized === ".git" || normalized === ".t3";
+  });
 }
 
 function normalizePosixRelative(rawPath: string): string | null {
@@ -130,11 +157,11 @@ function compareIsoDesc(left: string, right: string): number {
 }
 
 /**
- * Resolves thread-scoped file changes across Git checkpoints, `file_change` turn items
- * (including descendant subagent threads and external host paths), and single-owner scratch
- * workspace disk files.
+ * Resolves thread-scoped file changes strictly from `file_change` turn items
+ * (including descendant subagent threads and external host paths), `present_files`
+ * deliverables, and single-owner scratch workspace disk files.
  */
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const projectService = yield* ProjectService.ProjectService;
   const sql = yield* SqlClient.SqlClient;
@@ -162,6 +189,7 @@ export const make = Effect.gen(function* () {
       const stat = yield* fileSystem.stat(realTarget).pipe(Effect.orElseSucceed(() => null));
       if (stat === null || stat.type !== "File") return null;
       const posixRel = rel.replace(/\\/g, "/");
+      if (isWorkspaceInternalPath(posixRel)) return null;
       return {
         scope: "workspace",
         key: `ws:${normalizeCanonicalPathKey(realTarget)}`,
@@ -302,9 +330,49 @@ export const make = Effect.gen(function* () {
         FROM orchestration_v2_projection_thread_file_changes fc
         LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = fc.run_id
         WHERE fc.thread_id IN ${sql.in(familyThreadIds)}
+          AND fc.source_kind = 'file_change'
           AND (fc.run_id IS NULL OR r.status IS NOT 'rolled_back')
         ORDER BY fc.updated_at DESC
       `;
+
+      const presentFilesPattern = `%${PRESENT_FILES_TOOL_NAME}%`;
+      const presentedToolRows = yield* sql<PresentedToolTurnItemRow>`
+        SELECT
+          ti.thread_id,
+          ti.turn_item_id,
+          ti.run_id,
+          ti.updated_at,
+          ti.payload_json
+        FROM orchestration_v2_projection_turn_items ti
+        LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = ti.run_id
+        WHERE ti.thread_id IN ${sql.in(familyThreadIds)}
+          AND ti.type = 'dynamic_tool'
+          AND ti.status = 'completed'
+          AND ti.payload_json LIKE ${presentFilesPattern}
+          AND (ti.run_id IS NULL OR r.status IS NOT 'rolled_back')
+        ORDER BY ti.updated_at DESC
+      `;
+
+      const presentedRows: Array<ThreadFileChangeProjectionRow> = [];
+      for (const item of presentedToolRows) {
+        const parsed = parseJsonRecord(item.payload_json);
+        const toolName = typeof parsed?.toolName === "string" ? parsed.toolName : null;
+        if (!isPresentFilesToolName(toolName)) continue;
+        for (const presented of extractPresentedDeliverablesFromToolOutput(parsed?.output)) {
+          presentedRows.push({
+            thread_id: item.thread_id,
+            source_kind: "file_change",
+            source_id: item.turn_item_id,
+            run_id: item.run_id,
+            raw_path: presented.isWorkspaceFile === false ? presented.path : presented.relativePath,
+            additions: 0,
+            deletions: 0,
+            updated_at: item.updated_at,
+          });
+        }
+      }
+
+      const combinedRows = presentedRows.length === 0 ? rows : [...rows, ...presentedRows];
 
       let worktreeShareCount = 0;
       if (thread.worktree_path) {
@@ -317,7 +385,13 @@ export const make = Effect.gen(function* () {
         worktreeShareCount = Number(countRows[0]?.count ?? 0);
       }
 
-      return { thread, familyThreadIds, rootParentRunIdByThreadId, rows, worktreeShareCount };
+      return {
+        thread,
+        familyThreadIds,
+        rootParentRunIdByThreadId,
+        rows: combinedRows,
+        worktreeShareCount,
+      };
     },
   );
 
@@ -366,8 +440,7 @@ export const make = Effect.gen(function* () {
       const resolved = resolvedByRawPath.get(row.raw_path) ?? null;
       if (resolved === null) continue;
 
-      const sourceKind: OrchestrationV2ThreadContentChangeSource =
-        row.source_kind === "checkpoint" ? "checkpoint" : "file_change";
+      const sourceKind: OrchestrationV2ThreadContentChangeSource = "file_change";
       const attributedRunId =
         row.thread_id === dbState.thread.thread_id
           ? row.run_id
@@ -388,27 +461,20 @@ export const make = Effect.gen(function* () {
           sizeBytes: resolved.sizeBytes,
           updatedAt: row.updated_at,
           latestRunId: attributedRunId,
-          latestEntryId: sourceKind === "file_change" ? row.source_id : null,
+          latestEntryId: row.source_id,
           sourceThreadId: row.thread_id,
           runIds: attributedRunId ? [attributedRunId] : [],
           statsByRunKey: new Map(),
         };
         byFileKey.set(resolved.key, aggregate);
       } else {
-        if (sourceKind === "checkpoint") {
-          aggregate.source = "checkpoint";
-        }
         const isNewer = compareIsoDesc(row.updated_at, aggregate.updatedAt) < 0;
         if (isNewer) {
           aggregate.updatedAt = row.updated_at;
           aggregate.latestRunId = attributedRunId;
-          aggregate.latestEntryId = sourceKind === "file_change" ? row.source_id : null;
+          aggregate.latestEntryId = row.source_id;
           aggregate.sourceThreadId = row.thread_id;
-        } else if (
-          aggregate.latestEntryId === null &&
-          sourceKind === "file_change" &&
-          aggregate.latestRunId === attributedRunId
-        ) {
+        } else if (aggregate.latestEntryId === null && aggregate.latestRunId === attributedRunId) {
           aggregate.latestEntryId = row.source_id;
         }
         if (attributedRunId && !aggregate.runIds.includes(attributedRunId)) {
@@ -423,22 +489,13 @@ export const make = Effect.gen(function* () {
       let runStats = aggregate.statsByRunKey.get(runKey);
       if (!runStats) {
         runStats = {
-          checkpointAdditions: 0,
-          checkpointDeletions: 0,
-          hasCheckpoint: false,
-          fileChangeAdditions: 0,
-          fileChangeDeletions: 0,
+          additions: 0,
+          deletions: 0,
         };
         aggregate.statsByRunKey.set(runKey, runStats);
       }
-      if (sourceKind === "checkpoint") {
-        runStats.hasCheckpoint = true;
-        runStats.checkpointAdditions += additions;
-        runStats.checkpointDeletions += deletions;
-      } else {
-        runStats.fileChangeAdditions += additions;
-        runStats.fileChangeDeletions += deletions;
-      }
+      runStats.additions += additions;
+      runStats.deletions += deletions;
     }
 
     // For a private single-thread scratch folder, also pick up shell-created files on disk.
@@ -497,13 +554,8 @@ export const make = Effect.gen(function* () {
         let additions = 0;
         let deletions = 0;
         for (const runStats of record.statsByRunKey.values()) {
-          if (runStats.hasCheckpoint) {
-            additions += runStats.checkpointAdditions;
-            deletions += runStats.checkpointDeletions;
-          } else {
-            additions += runStats.fileChangeAdditions;
-            deletions += runStats.fileChangeDeletions;
-          }
+          additions += runStats.additions;
+          deletions += runStats.deletions;
         }
         return {
           id: record.id,

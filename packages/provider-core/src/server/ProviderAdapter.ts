@@ -56,6 +56,10 @@ export const ProviderAdapterV2RuntimePolicy = Schema.Struct({
    * it; adapters use it to refuse native mode choices a user makes beside AnyWork's own.
    */
   maxRuntimeMode: Schema.optional(RuntimeMode),
+  /** False when `cwd` is confirmed not to be inside a Git repository (e.g., scratch workspaces). */
+  isGitRepository: Schema.optional(Schema.Boolean),
+  /** Optional managed Office runtime environment (`ANYWORK_OFFICE_*`) for agent shell commands. */
+  officeRuntimeEnv: Schema.optional(Schema.Record(Schema.String, Schema.String)),
 });
 export type ProviderAdapterV2RuntimePolicy = typeof ProviderAdapterV2RuntimePolicy.Type;
 
@@ -63,6 +67,12 @@ export const ProviderAdapterV2TurnMessage = Schema.Struct({
   messageId: MessageId,
   text: Schema.String,
   attachments: Schema.Array(ChatAttachment),
+  /**
+   * Workspace-local staged paths keyed by `attachment.id` for non-Git document workspaces
+   * (e.g. `<workspace>/.anywork/inputs/<original-name>`), so MCP tools, scripts, and OS
+   * sandboxes share one workspace-contained view of uploaded inputs.
+   */
+  stagedAttachmentPaths: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   createdBy: OrchestrationV2ConversationMessage.fields.createdBy,
   creationSource: OrchestrationV2ConversationMessage.fields.creationSource,
   scheduledTaskId: OrchestrationV2ConversationMessage.fields.scheduledTaskId,

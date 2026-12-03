@@ -5,6 +5,8 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
+  OFFICE_AUTOMATION_EXCEL_V1_OPERATIONS,
+  OfficeAutomationClientId,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   PreviewTabId,
@@ -1763,7 +1765,13 @@ it.effect(
 it.effect("lists optional tools to a deferring client only after tool_search loads them", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const scopeFor = (token: string): McpInvocationContext.McpThreadInvocationScope => ({
+      const scopeFor = (
+        token: string,
+        capabilities: ReadonlyArray<McpInvocationContext.McpCapability> = [
+          "orchestration",
+          "preview",
+        ],
+      ): McpInvocationContext.McpThreadInvocationScope => ({
         environmentId,
         requestNamespace: token,
         thread: {
@@ -1772,12 +1780,14 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
           providerInstanceId: ProviderInstanceId.make("copilot"),
         },
         client: undefined,
-        capabilities: new Set(["orchestration"]),
+        capabilities: new Set(capabilities),
         issuedAt: 1,
       });
       const scopes = new Map([
         ["deferringToken", scopeFor("deferringToken")],
+        ["proxyToken", scopeFor("proxyToken")],
         ["otherToken", scopeFor("otherToken")],
+        ["noPreviewToken", scopeFor("noPreviewToken", ["orchestration"])],
       ]);
       const tool = (name: string, description: string) =>
         Tool.make(name, {
@@ -1789,7 +1799,15 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       const OptionalToolkit = Toolkit.make(
         tool("delegate_task", "Delegates a task."),
         tool("preview_open", "Opens a browser preview."),
-        tool("schedule_task", "Schedules a task."),
+        Tool.make("schedule_task", {
+          description: "Schedules a task.",
+          parameters: Schema.Struct({
+            prompt: Schema.optional(Schema.String),
+          }),
+          success: Schema.Struct({}),
+          failure: OrchestratorMcpFailure,
+          failureMode: "return",
+        }),
       );
       const reads = McpToolAccess.reads(() => Effect.succeed({}));
       const serverLayer = McpHttpServer.layerMcpTransport(
@@ -1817,12 +1835,12 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
         Layer.build,
       );
       const httpClient = yield* HttpClient.HttpClient;
-      const session = (token: string, deferred: boolean) =>
+      const session = (token: string, exposure?: "deferred" | "deferred-proxy") =>
         Effect.gen(function* () {
           const headers = {
             accept: "application/json, text/event-stream",
             authorization: `Bearer ${token}`,
-            ...(deferred ? { "t3-tool-exposure": "deferred" } : {}),
+            ...(exposure !== undefined ? { "t3-tool-exposure": exposure } : {}),
           };
           const initialize = yield* httpClient.post("/mcp", {
             headers,
@@ -1865,25 +1883,285 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
             ),
             call: (name: string, args: object) =>
               rpc("tools/call", { name, arguments: args }).pipe(
-                Effect.map((body) => (body as { result: { structuredContent?: unknown } }).result),
+                Effect.map(
+                  (body) =>
+                    body as {
+                      result?: {
+                        isError?: boolean;
+                        content?: ReadonlyArray<{ type: string; text?: string }>;
+                        structuredContent?: unknown;
+                      };
+                      error?: { message?: string };
+                    },
+                ),
               ),
           };
         });
 
-      const deferring = yield* session("deferringToken", true);
-      const other = yield* session("otherToken", false);
+      const deferring = yield* session("deferringToken", "deferred");
+      const proxying = yield* session("proxyToken", "deferred-proxy");
+      const other = yield* session("otherToken");
+      const noPreviewFlat = yield* session("noPreviewToken");
+      const noPreviewDeferred = yield* session("noPreviewToken", "deferred");
       expect(yield* deferring.listed).toEqual(["delegate_task", "tool_search"]);
+      expect(yield* proxying.listed).toEqual(["delegate_task", "tool_call", "tool_search"]);
       expect(yield* other.listed).toEqual(["delegate_task", "preview_open", "schedule_task"]);
+      expect(yield* noPreviewFlat.listed).toEqual(["delegate_task", "schedule_task"]);
+      expect(yield* noPreviewDeferred.listed).toEqual(["delegate_task", "tool_search"]);
+      expect(
+        (yield* noPreviewDeferred.call("tool_search", { query: "browser" })).result
+          ?.structuredContent,
+      ).toEqual({ tools: [] });
+      expect(yield* noPreviewDeferred.listed).toEqual(["delegate_task", "tool_search"]);
       // Unlisted tools stay callable.
-      expect((yield* deferring.call("schedule_task", {})).structuredContent).toEqual({});
+      expect((yield* deferring.call("schedule_task", {})).result?.structuredContent).toEqual({});
 
       expect(
-        (yield* deferring.call("tool_search", { query: "browser" })).structuredContent,
+        (yield* deferring.call("tool_search", { query: "browser" })).result?.structuredContent,
       ).toEqual({ tools: [{ name: "preview_open", description: "Opens a browser preview." }] });
       expect(yield* deferring.listed).toEqual(["delegate_task", "preview_open", "tool_search"]);
       expect(yield* other.listed).toEqual(["delegate_task", "preview_open", "schedule_task"]);
+
+      // Proxy mode returns inputSchema from tool_search without changing tools/list, and executes via tool_call.
+      const proxySearch = (yield* proxying.call("tool_search", { query: "schedule" })).result
+        ?.structuredContent as { tools: ReadonlyArray<{ name: string; inputSchema?: unknown }> };
+      expect(proxySearch.tools).toHaveLength(1);
+      expect(proxySearch.tools[0]?.name).toBe("schedule_task");
+      expect(proxySearch.tools[0]?.inputSchema).toMatchObject({ type: "object" });
+      expect(yield* proxying.listed).toEqual(["delegate_task", "tool_call", "tool_search"]);
+
+      expect(
+        (yield* proxying.call("tool_call", { name: "schedule_task", arguments: {} })).result
+          ?.structuredContent,
+      ).toEqual({});
+
+      const invalidProxy = yield* proxying.call("tool_call", {
+        name: "schedule_task",
+        arguments: { prompt: 123 },
+      });
+      expect(invalidProxy.result?.isError).toBe(true);
+      expect(invalidProxy.result?.content?.[0]?.text).toContain("Expected inputSchema:");
+
+      const recursiveProxy = yield* proxying.call("tool_call", {
+        name: "tool_search",
+        arguments: { query: "browser" },
+      });
+      expect(recursiveProxy.error?.message).toContain("Cannot invoke 'tool_search' via tool_call.");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "lists Office tools only while a live Office host is connected and emits list_changed on transitions",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const scopeFor = (
+          token: string,
+          capabilities: ReadonlyArray<McpInvocationContext.McpCapability>,
+        ): McpInvocationContext.McpThreadInvocationScope => ({
+          environmentId,
+          requestNamespace: token,
+          thread: {
+            threadId: ThreadId.make(`thread-${token}`),
+            providerSessionId: token,
+            providerInstanceId: ProviderInstanceId.make("codex"),
+          },
+          client: undefined,
+          capabilities: new Set(capabilities),
+          issuedAt: 1,
+        });
+        const scopes = new Map([
+          ["officeFlat", scopeFor("officeFlat", ["orchestration", "office"])],
+          ["officeDeferred", scopeFor("officeDeferred", ["orchestration", "office"])],
+          ["noOfficeCap", scopeFor("noOfficeCap", ["orchestration"])],
+        ]);
+        const tool = (name: string, description: string) =>
+          Tool.make(name, {
+            description,
+            success: Schema.Struct({}),
+            failure: OrchestratorMcpFailure,
+            failureMode: "return",
+          });
+        const TestToolkit = Toolkit.make(
+          tool("delegate_task", "Delegates a task."),
+          tool("office_status", "Checks live Microsoft Office hosts."),
+          tool("ppt_edit", "Edits live PowerPoint slides."),
+          tool("ppt_execute_script", "Runs a live PowerPoint Office.js script."),
+        );
+        const reads = McpToolAccess.reads(() => Effect.succeed({}));
+        const officeBrokerLayer = OfficeAutomationBroker.layer.pipe(
+          Layer.provide(NodeCrypto.layer),
+          Layer.provide(NodeServices.layer),
+          Layer.provide(
+            Layer.mock(ProjectService.ProjectService)({
+              snapshot: Effect.succeed({
+                updatedAt: "2026-01-01T00:00:00.000Z",
+                projects: [],
+              }),
+            }),
+          ),
+        );
+        const officeBrokerContext = yield* Layer.build(officeBrokerLayer);
+        const broker = Context.get(
+          officeBrokerContext,
+          OfficeAutomationBroker.OfficeAutomationBroker,
+        );
+        const listChangedCount = yield* Effect.sync(() => ({ value: 0 }));
+        const serverLayer = McpHttpServer.layerMcpTransport(
+          Layer.mergeAll(
+            McpHttpServer.toolkitRegistration(
+              TestToolkit,
+              McpToolAccess.toLayer(TestToolkit, {
+                delegate_task: reads,
+                office_status: reads,
+                ppt_edit: reads,
+                ppt_execute_script: reads,
+              }),
+            ),
+            McpHttpServer.layerToolSearch,
+            Layer.effectDiscard(
+              Effect.gen(function* () {
+                const server = yield* McpServer.McpServer;
+                const original = server.notifications["notifications/tools/list_changed"];
+                Reflect.set(
+                  server.notifications,
+                  "notifications/tools/list_changed",
+                  (payload: Record<string, never>) =>
+                    Effect.sync(() => {
+                      listChangedCount.value += 1;
+                    }).pipe(Effect.andThen(original(payload))),
+                );
+              }),
+            ),
+          ),
+        ).pipe(
+          Layer.provide(Layer.succeed(OfficeAutomationBroker.OfficeAutomationBroker, broker)),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(
+            Layer.mock(McpSessionRegistry.McpSessionRegistry)({
+              resolve: (token) => Effect.succeed(scopes.get(token)),
+            }),
+          ),
+        );
+        yield* HttpRouter.serve(serverLayer, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.build,
+        );
+        const httpClient = yield* HttpClient.HttpClient;
+        const session = (token: string, deferred: boolean) =>
+          Effect.gen(function* () {
+            const headers = {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+              ...(deferred ? { "t3-tool-exposure": "deferred" } : {}),
+            };
+            const initialize = yield* httpClient.post("/mcp", {
+              headers,
+              body: HttpBody.text(
+                `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+                "application/json",
+              ),
+            });
+            const rpc = (method: string, params: object) =>
+              httpClient
+                .post("/mcp", {
+                  headers: {
+                    ...headers,
+                    "mcp-session-id": initialize.headers["mcp-session-id"]!,
+                    "mcp-protocol-version": "2025-06-18",
+                  },
+                  body: HttpBody.text(
+                    JSON.stringify({ jsonrpc: "2.0", id: 2, method, params }),
+                    "application/json",
+                  ),
+                })
+                .pipe(
+                  Effect.flatMap((response) => response.text),
+                  Effect.map((text): unknown =>
+                    text
+                      .split("\n")
+                      .filter((line) => line.startsWith("data: ") || line.startsWith("{"))
+                      .map((line) => JSON.parse(line.replace(/^data: /u, "")) as { id?: number })
+                      .find((message) => message.id === 2),
+                  ),
+                );
+            return {
+              listed: rpc("tools/list", {}).pipe(
+                Effect.map((body) =>
+                  (body as { result: { tools: ReadonlyArray<{ name: string }> } }).result.tools
+                    .map((listed) => listed.name)
+                    .sort(),
+                ),
+              ),
+              call: (name: string, args: object) =>
+                rpc("tools/call", { name, arguments: args }).pipe(
+                  Effect.map(
+                    (body) => (body as { result: { structuredContent?: unknown } }).result,
+                  ),
+                ),
+            };
+          });
+
+        const flat = yield* session("officeFlat", false);
+        const deferred = yield* session("officeDeferred", true);
+        const noCap = yield* session("noOfficeCap", false);
+
+        // With no connected Office host, Office tools stay hidden from tools/list and tool_search,
+        // while direct tools/call stays ungated.
+        expect(yield* flat.listed).toEqual(["delegate_task"]);
+        expect(yield* deferred.listed).toEqual(["delegate_task", "tool_search"]);
+        expect(yield* noCap.listed).toEqual(["delegate_task"]);
+        expect(
+          (yield* deferred.call("tool_search", { query: "PowerPoint" })).structuredContent,
+        ).toEqual({ tools: [] });
+        expect((yield* flat.call("office_status", {})).structuredContent).toEqual({});
+        expect(listChangedCount.value).toBe(0);
+
+        // Connecting a live Office host exposes Office tools and notifies clients.
+        const clientId = OfficeAutomationClientId.make("office-host-1");
+        const hostConnected =
+          yield* Deferred.make<import("@t3tools/contracts").OfficeAutomationConnectionId>();
+        const hostStream = yield* broker.connect({
+          clientId,
+          environmentId,
+          hostApp: "excel",
+          hostPlatform: "macos",
+          documentTitle: "Budget.xlsx",
+          supportedOperations: [...OFFICE_AUTOMATION_EXCEL_V1_OPERATIONS],
+        });
+        yield* Stream.runForEach(hostStream, (event) =>
+          event.type === "connected"
+            ? Deferred.succeed(hostConnected, event.connectionId)
+            : Effect.void,
+        ).pipe(Effect.forkScoped);
+        const connectionId = yield* Deferred.await(hostConnected);
+        yield* Effect.yieldNow;
+
+        expect(listChangedCount.value).toBe(1);
+        expect(yield* flat.listed).toEqual([
+          "delegate_task",
+          "office_status",
+          "ppt_edit",
+          "ppt_execute_script",
+        ]);
+        expect(yield* deferred.listed).toEqual([
+          "delegate_task",
+          "office_status",
+          "ppt_edit",
+          "tool_search",
+        ]);
+        expect(yield* noCap.listed).toEqual(["delegate_task"]);
+
+        // Disconnecting the last Office host hides Office tools again and notifies clients.
+        yield* broker.disconnectHost({ clientId, connectionId });
+        yield* Effect.yieldNow;
+
+        expect(listChangedCount.value).toBe(2);
+        expect(yield* flat.listed).toEqual(["delegate_task"]);
+        expect(yield* deferred.listed).toEqual(["delegate_task", "tool_search"]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("McpToolExposure matches Unicode queries and returns up to 25 tools", () =>

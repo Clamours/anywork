@@ -2839,6 +2839,9 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 turnInput.runtimePolicy.cwd ?? undefined,
               ),
               attachments: turnInput.message.attachments,
+              ...(turnInput.message.stagedAttachmentPaths === undefined
+                ? {}
+                : { stagedAttachmentPaths: turnInput.message.stagedAttachmentPaths }),
               resolveAttachmentPath: host.resolveAttachmentPath,
               resolveExtractedTextPath: host.resolveExtractedTextPath,
             }),
@@ -2893,6 +2896,8 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           const runtimeInstructions = buildRuntimeInstructions({
             harness: "Cursor",
             model: turnInput.modelSelection.model,
+            pullRequestLinking: turnInput.runtimePolicy.isGitRepository !== false,
+            nonGitWorkspace: turnInput.runtimePolicy.isGitRepository === false,
           });
           // Resend only on a new/compacted/rewound conversation or when the model changes.
           const sendRuntimeInstructions = delivered.runtime !== runtimeInstructions;
@@ -2932,7 +2937,8 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             const hasDeviceTools =
               mcpServers !== undefined && mcpSession?.capabilities?.has("device") === true;
             const hasOfficeTools =
-              mcpServers !== undefined && mcpSession?.capabilities?.has("office") === true;
+              mcpServers !== undefined &&
+              (yield* McpProviderSession.hasActiveOfficeTools(mcpSession));
             const known = yield* Ref.get(told);
             // A conversation this process has not sent to was told on its first run.
             const delivered =
@@ -3344,6 +3350,9 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                   context.input.runtimePolicy.cwd ?? undefined,
                 ),
                 attachments: turnInput.message.attachments,
+                ...(turnInput.message.stagedAttachmentPaths === undefined
+                  ? {}
+                  : { stagedAttachmentPaths: turnInput.message.stagedAttachmentPaths }),
                 resolveAttachmentPath: host.resolveAttachmentPath,
                 resolveExtractedTextPath: host.resolveExtractedTextPath,
               });

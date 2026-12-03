@@ -55,10 +55,8 @@ import {
   type AcpRegistryListProvidersInput,
   type AcpRegistryListSessionsInput,
   type AcpRegistrySetProviderInput,
-  OrchestrationGetFullThreadDiffError,
   OrchestrationSearchThreadsError,
   OrchestrationV2SearchThreadError,
-  OrchestrationGetTurnDiffError,
   ORCHESTRATION_V2_WS_METHODS,
   ORCHESTRATION_PROTOCOL_QUERY_PARAM,
   CLIENT_CAPABILITIES_QUERY_PARAM,
@@ -119,7 +117,6 @@ import {
 } from "effect/http";
 import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
 
-import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as ServerConfig from "./config.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
@@ -141,7 +138,6 @@ import {
   coalesceShellApplicationEvents,
   composeShellStreamWithEnrichment,
   dedupeShellEnrichment,
-  loadOlderSettledThreadsPage,
   loadShellSnapshotParts,
   shellStreamItemFromEnrichmentRefresh,
   shellStreamItemFromThreadShell,
@@ -241,6 +237,10 @@ import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as McpHubService from "./plugins/McpHubService.ts";
 import * as PluginManagerService from "./plugins/PluginManagerService.ts";
+import * as OfficeFontService from "./office/OfficeFontService.ts";
+import * as OfficeRuntimeService from "./office/OfficeRuntimeService.ts";
+import * as BotNotificationService from "./bots/BotNotificationService.ts";
+import * as BotService from "./bots/BotService.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as DefectReporter from "./observability/DefectReporter.ts";
@@ -1166,7 +1166,6 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
     readonly knownProjectIdentities?: string;
     readonly requestCompletionMarker?: boolean;
     readonly omitIdleSubagents?: boolean;
-    readonly omitOlderSettled?: boolean;
   }) {
     const sql = yield* SqlClient.SqlClient;
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -1207,7 +1206,6 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         latestSequence: applicationEvents.latestApplicationSequence,
         options: {
           omitIdleSubagents: input.omitIdleSubagents === true,
-          omitOlderSettled: input.omitOlderSettled === true,
         },
       });
       subagentThreadIds = forSubscriber.subagentThreadIds;
@@ -1541,7 +1539,6 @@ export const layerWsRpc = (
       const projectEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
       const agentSessionScanner = yield* AgentSessionScanner.AgentSessionScanner;
       const agentSessionImporter = yield* AgentSessionImporter.AgentSessionImporter;
-      const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
       const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
       const keybindings = yield* Keybindings.Keybindings;
       const environmentTheme = yield* EnvironmentTheme.EnvironmentThemeService;
@@ -1557,8 +1554,12 @@ export const layerWsRpc = (
       );
       const previewManager = yield* PreviewManager.PreviewManager;
       const officeAutomationBroker = yield* OfficeAutomationBroker.OfficeAutomationBroker;
+      const officeFonts = yield* OfficeFontService.OfficeFontService;
+      const officeRuntime = yield* OfficeRuntimeService.OfficeRuntimeService;
       const mcpHub = yield* McpHubService.McpHubService;
       const pluginManager = yield* PluginManagerService.PluginManagerService;
+      const bots = yield* BotService.BotService;
+      const botNotifications = yield* BotNotificationService.BotNotificationService;
       const officeFileSystem = yield* FileSystem.FileSystem;
       const officePath = yield* Path.Path;
       const persistOfficeBinding = (input: {
@@ -1930,7 +1931,6 @@ export const layerWsRpc = (
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
           threadLinkMetadata: true,
-          shellOlderSettled: true,
           threadResumeCompletionMarker: true,
           threadSnapshotPagination: true,
           threadFind: true,
@@ -1943,6 +1943,9 @@ export const layerWsRpc = (
             onSome: (root) => ({ scratchWorkspaceRoot: root }),
           }),
           newProjectsRoot: managedFolders.namedProjectsRoot,
+          ...(managedFolders.botWorkspacesRoot === undefined
+            ? {}
+            : { botWorkspacesRoot: managedFolders.botWorkspacesRoot }),
           ...(lastEventLoopStall === undefined ? {} : { lastEventLoopStall }),
           serverTime: DateTime.formatIso(yield* DateTime.now),
         };
@@ -2093,26 +2096,6 @@ export const layerWsRpc = (
                 }),
             ),
           ),
-        [ORCHESTRATION_V2_WS_METHODS.getTurnDiff]: (input) =>
-          checkpointDiffQuery.getTurnDiff(input).pipe(
-            Effect.mapError(
-              (cause) =>
-                new OrchestrationGetTurnDiffError({
-                  message: "Failed to load turn diff",
-                  cause,
-                }),
-            ),
-          ),
-        [ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff]: (input) =>
-          checkpointDiffQuery.getFullThreadDiff(input).pipe(
-            Effect.mapError(
-              (cause) =>
-                new OrchestrationGetFullThreadDiffError({
-                  message: "Failed to load full thread diff",
-                  cause,
-                }),
-            ),
-          ),
         [ORCHESTRATION_V2_WS_METHODS.getThreadContentChanges]: (input) =>
           threadContentChanges.listForThread(input),
         [ORCHESTRATION_V2_WS_METHODS.searchThread]: (input) =>
@@ -2124,15 +2107,7 @@ export const layerWsRpc = (
             .searchThreadStream(input)
             .pipe(Stream.mapError((cause) => new OrchestrationV2SearchThreadError({ cause }))),
         [ORCHESTRATION_V2_WS_METHODS.searchThreads]: (input) =>
-          ThreadSearch.searchThreadsWithOlderSettledRows({
-            request: input,
-            search: threadSearch.search,
-            searchOlderSettled: threadSearch.searchOlderSettled,
-            sql,
-            readThreads: (threadIds) =>
-              threadManagement.readShellSnapshot({ location: "active", threadIds }),
-            latestSequence: applicationEvents.latestApplicationSequence,
-          }).pipe(
+          threadSearch.search(input).pipe(
             Effect.mapError(
               (cause) =>
                 new OrchestrationSearchThreadsError({
@@ -2161,22 +2136,6 @@ export const layerWsRpc = (
               (cause) =>
                 new OrchestrationV2GetShellSnapshotError({
                   message: "Failed to load thread titles",
-                  cause,
-                }),
-            ),
-          ),
-        [ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads]: (input) =>
-          loadOlderSettledThreadsPage({
-            sql,
-            listThreads: threadManagement.listOlderSettledThreads(input),
-            readThreads: (threadIds) =>
-              threadManagement.readShellSnapshot({ location: "active", threadIds }),
-            latestSequence: applicationEvents.latestApplicationSequence,
-          }).pipe(
-            Effect.mapError(
-              (cause) =>
-                new OrchestrationV2GetShellSnapshotError({
-                  message: "Failed to load older settled threads",
                   cause,
                 }),
             ),
@@ -2404,6 +2363,24 @@ export const layerWsRpc = (
           Effect.annotateCurrentSpan({ "scheduled_task.id": input.id }).pipe(
             Effect.andThen(scheduledTasks.getWebhookDelivery(input)),
           ),
+        [WS_METHODS.scheduledTasksListRuns]: (input) => scheduledTasks.listRuns(input),
+        [WS_METHODS.botsList]: (input) => bots.list(input),
+        [WS_METHODS.botsSubscribe]: (input) => bots.subscribeList(input),
+        [WS_METHODS.botsGet]: (input) => bots.get(input),
+        [WS_METHODS.botsUpsert]: (input) => bots.upsert(input),
+        [WS_METHODS.botsSetStatus]: (input) => bots.setStatus(input),
+        [WS_METHODS.botsMarkRead]: (input) => bots.markRead(input),
+        [WS_METHODS.botsDelete]: (input) => bots.delete(input),
+        [WS_METHODS.botsOpenPrimaryThread]: (input) => bots.openPrimaryThread(input),
+        [WS_METHODS.botsMemoryList]: (input) => bots.listMemory(input),
+        [WS_METHODS.botsMemoryWrite]: (input) => bots.writeMemory(input),
+        [WS_METHODS.botsMemoryDelete]: (input) => bots.deleteMemory(input),
+        [WS_METHODS.botsWatchesList]: (input) => bots.listWatches(input),
+        [WS_METHODS.botsWatchesCancel]: (input) => bots.cancelWatch(input),
+        [WS_METHODS.botsChannelsList]: (input) => botNotifications.listChannels(input),
+        [WS_METHODS.botsChannelsUpsert]: (input) => botNotifications.upsertChannel(input),
+        [WS_METHODS.botsChannelsDelete]: (input) => botNotifications.deleteChannel(input),
+        [WS_METHODS.botsChannelsTest]: (input) => botNotifications.testChannel(input),
         [WS_METHODS.serverProbe]: (_input) => Effect.succeed({}),
         [WS_METHODS.serverGetConfig]: (_input) =>
           loadServerConfig({
@@ -2916,8 +2893,6 @@ export const layerWsRpc = (
         [WS_METHODS.sourceControlSignInWait]: (input) => sourceControlSignIn.wait(input),
         [WS_METHODS.sourceControlSignInCancel]: (input) => sourceControlSignIn.cancel(input),
         [WS_METHODS.sourceControlAppAccess]: (input) => sourceControlSignIn.access(input),
-        [WS_METHODS.sourceControlStarred]: (input) => sourceControlSignIn.starred(input),
-        [WS_METHODS.sourceControlStar]: (input) => sourceControlSignIn.star(input),
         [WS_METHODS.projectCloneStart]: (input) =>
           projectCloneTracker.start(input, {
             createProject: (project) =>
@@ -3175,6 +3150,7 @@ export const layerWsRpc = (
             if (
               input.resource._tag === "attachment" ||
               input.resource._tag === "native-app-icon" ||
+              input.resource._tag === "office-system-font" ||
               input.resource._tag === "environment-theme-background" ||
               input.resource._tag === "tool-output-image" ||
               input.resource._tag === SOURCE_CONTROL_MEDIA_ASSET ||
@@ -3370,14 +3346,10 @@ export const layerWsRpc = (
             .pipe(Effect.tap(() => vcsStatusBroadcaster.refreshAfterCheckout(input.cwd))),
         [WS_METHODS.vcsInit]: (input) =>
           vcsProvisioning.initRepository(input).pipe(Effect.tap(() => refreshGitStatus(input.cwd))),
-        [WS_METHODS.reviewGetBranchCommits]: () =>
-          Effect.succeed({ commits: [], truncated: false }),
-        [WS_METHODS.reviewGetDiffPreview]: (input) =>
-          DateTime.now.pipe(
-            Effect.map((generatedAt) => ({ cwd: input.cwd, generatedAt, sources: [] })),
-          ),
-        [WS_METHODS.reviewGetDiffFileContents]: () =>
-          Effect.succeed({ oldContents: "", newContents: "" }),
+        [WS_METHODS.reviewGetBranchCommits]: (input) => gitWorkflow.getReviewBranchCommits(input),
+        [WS_METHODS.reviewGetDiffPreview]: (input) => gitWorkflow.getReviewDiffPreview(input),
+        [WS_METHODS.reviewGetDiffFileContents]: (input) =>
+          gitWorkflow.getReviewDiffFileContents(input),
         [WS_METHODS.terminalOpen]: (input) =>
           prepareTerminalLaunch(input).pipe(
             Effect.flatMap((launch) =>
@@ -3484,6 +3456,12 @@ export const layerWsRpc = (
               officeAutomationBroker.saveHost({ environmentId, clientId: input.clientId }),
             ),
           ),
+        [WS_METHODS.officeRuntimeStatus]: () => officeRuntime.getStatus(),
+        [WS_METHODS.officeRuntimePrepare]: (input) => officeRuntime.prepare(input),
+        [WS_METHODS.officeRuntimeInstallSkills]: () => officeRuntime.installSkills(),
+        [WS_METHODS.officeRuntimeRemoveSkills]: () => officeRuntime.removeSkills(),
+        [WS_METHODS.officeRuntimeSetupSandbox]: (input) => officeRuntime.setupSandbox(input),
+        [WS_METHODS.officeListSystemFonts]: () => officeFonts.listFaces,
         [WS_METHODS.pluginsConnectorsList]: () => mcpHub.list(),
         [WS_METHODS.pluginsConnectorsUpsert]: (input) => mcpHub.upsert(input),
         [WS_METHODS.pluginsConnectorsDelete]: (input) => mcpHub.remove(input),

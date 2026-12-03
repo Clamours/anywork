@@ -4,113 +4,415 @@
  */
 
 [data-bo-editor] {
-  --bo-toolbar-rail: var(--background);
-  --bo-toolbar-surface: var(--popover);
-  --bo-toolbar-ink: var(--foreground);
-  --bo-toolbar-ink-muted: var(--muted-foreground);
-  --bo-toolbar-hover: color-mix(in srgb, var(--foreground) 7%, transparent);
-  --bo-toolbar-selected: color-mix(in srgb, var(--foreground) 12%, transparent);
-  --bo-toolbar-line: var(--border);
-  --bo-toolbar-accent: var(--primary);
-  --bo-toolbar-accent-ink: var(--primary-foreground);
+  /* Contain BetterOffice's internal z-index layers (e.g. docx EditorToolbar z-index: 100)
+     so they never escape above host z-50 dialogs, popovers, or menus. */
+  isolation: isolate;
+  /* Capture T3 host theme colors outside .oox-root because @betteroffice/docx-react's
+     stylesheet shadows --background/--foreground/--muted/--border/--card/--primary on
+     .oox-root with raw Tailwind-v3 HSL triplets (e.g. "210 40% 96.1%"). */
+  --bo-host-background: var(--background);
+  --bo-host-muted: var(--muted);
+  --bo-host-card: var(--card);
+  --bo-host-popover: var(--popover);
+  --bo-host-border: var(--border);
+  --bo-host-input: var(--input);
+  --bo-host-accent: var(--accent);
+  --bo-host-foreground: var(--foreground);
+  --bo-host-muted-foreground: var(--muted-foreground);
+  --bo-host-primary: var(--primary);
+  --bo-host-primary-foreground: var(--primary-foreground);
+  --bo-host-ring: var(--ring);
+  --bo-host-destructive: var(--destructive);
+  --bo-host-success: var(--success);
+  --bo-host-radius: var(--radius);
+  --bo-radius-lg: var(--bo-host-radius);
+  --bo-radius-md: calc(var(--bo-host-radius) - 2px);
+  --bo-radius-sm: calc(var(--bo-host-radius) - 4px);
+  --bo-review-shadow: 0 2px 10px -4px rgb(0 0 0 / 8%), 0 1px 2px rgb(0 0 0 / 5%);
+  --bo-review-shadow-elevated: 0 12px 32px -12px rgb(20 18 14 / 16%), 0 1px 3px rgb(0 0 0 / 6%);
+  --bo-review-input-bg: var(--bo-host-background);
+  --bo-toolbar-rail: var(--bo-host-background);
+  --bo-toolbar-surface: var(--bo-host-popover);
+  --bo-toolbar-ink: var(--bo-host-foreground);
+  --bo-toolbar-ink-muted: var(--bo-host-muted-foreground);
+  --bo-toolbar-hover: color-mix(in srgb, var(--bo-host-foreground) 7%, transparent);
+  --bo-toolbar-selected: color-mix(in srgb, var(--bo-host-foreground) 12%, transparent);
+  --bo-toolbar-line: var(--bo-host-border);
+  --bo-toolbar-accent: var(--bo-host-primary);
+  --bo-toolbar-accent-ink: var(--bo-host-primary-foreground);
+}
+
+.dark [data-bo-editor] {
+  --bo-review-shadow: 0 4px 14px -4px rgb(0 0 0 / 42%), 0 1px 2px rgb(0 0 0 / 28%);
+  --bo-review-shadow-elevated: 0 14px 36px -12px rgb(0 0 0 / 58%), 0 1px 3px rgb(0 0 0 / 32%);
+  --bo-review-input-bg: color-mix(in srgb, var(--bo-host-input) 32%, var(--bo-host-popover));
 }
 
 /* ---------------- DOCX ---------------- */
-[data-bo-editor="docx"] .oox-root {
-  --doc-bg: var(--muted);
-  --doc-surface: var(--background);
-  --doc-card: var(--card);
-  --doc-bg-subtle: color-mix(in srgb, var(--muted) 70%, var(--background));
-  --doc-bg-hover: color-mix(in srgb, var(--foreground) 7%, transparent);
-  --doc-bg-input: var(--card);
-  --doc-border: var(--border);
-  --doc-border-light: var(--border);
-  --doc-border-dark: var(--border);
-  --doc-border-input: var(--border);
-  --doc-text: var(--foreground);
-  --doc-text-muted: var(--muted-foreground);
-  --doc-text-placeholder: var(--muted-foreground);
-  --doc-primary: var(--primary);
-  --doc-on-primary: var(--primary-foreground);
-  --doc-toolbar-rail: var(--background);
-  --doc-toolbar-surface: var(--popover);
-  --doc-toolbar-ink: var(--foreground);
-  --doc-toolbar-ink-muted: var(--muted-foreground);
-  --doc-toolbar-accent: var(--primary);
-  --doc-toggle-active-bg: color-mix(in srgb, var(--foreground) 12%, transparent);
-  --doc-toggle-active-fg: var(--foreground);
+[data-bo-editor="docx"] .oox-root,
+[data-bo-editor="docx"] .oox-root.dark {
+  --doc-bg: var(--bo-host-muted);
+  --doc-surface: var(--bo-host-background);
+  --doc-card: var(--bo-host-card);
+  --doc-bg-subtle: color-mix(in srgb, var(--bo-host-muted) 70%, var(--bo-host-background));
+  --doc-bg-hover: color-mix(in srgb, var(--bo-host-foreground) 7%, transparent);
+  --doc-bg-input: var(--bo-host-card);
+  --doc-border: var(--bo-host-border);
+  --doc-border-light: var(--bo-host-border);
+  --doc-border-dark: var(--bo-host-border);
+  --doc-border-input: var(--bo-host-input);
+  --doc-text: var(--bo-host-foreground);
+  --doc-text-muted: var(--bo-host-muted-foreground);
+  --doc-text-placeholder: var(--bo-host-muted-foreground);
+  --doc-primary: var(--bo-host-primary);
+  --doc-primary-hover: color-mix(in srgb, var(--bo-host-primary) 88%, var(--bo-host-background));
+  --doc-primary-light: color-mix(in srgb, var(--bo-host-primary) 12%, transparent);
+  --doc-on-primary: var(--bo-host-primary-foreground);
+  --doc-focus-ring: color-mix(in srgb, var(--bo-host-ring) 30%, transparent);
+  --doc-toolbar-rail: var(--bo-host-background);
+  --doc-toolbar-surface: var(--bo-host-popover);
+  --doc-toolbar-ink: var(--bo-host-foreground);
+  --doc-toolbar-ink-muted: var(--bo-host-muted-foreground);
+  --doc-toolbar-accent: var(--bo-host-primary);
+  --doc-toggle-active-bg: color-mix(in srgb, var(--bo-host-foreground) 12%, transparent);
+  --doc-toggle-active-fg: var(--bo-host-foreground);
+  --doc-review-card-bg: var(--bo-host-popover);
+  --doc-review-card-edge: color-mix(in srgb, var(--bo-host-foreground) 10%, transparent);
+  --doc-review-text: var(--bo-host-foreground);
+  --doc-review-muted: var(--bo-host-muted-foreground);
+  --doc-review-hover: var(--bo-host-accent);
+  --doc-review-del: var(--bo-host-destructive);
+  --doc-review-ins: var(--bo-host-success);
+  --doc-review-shadow: var(--bo-review-shadow);
+  --doc-review-shadow-active: var(--bo-review-shadow-elevated);
+  --doc-review-radius: var(--bo-radius-lg);
+  --doc-review-width: 268px;
+  --doc-review-card-width: 268px;
+  --doc-review-font: var(--font-sans);
+  --doc-review-font-size: 0.8125rem;
+  --doc-review-meta-size: 0.6875rem;
+  --doc-review-button-size: 0.75rem;
+  --doc-review-padding: 0.625rem;
+  --doc-review-gap: 0.5rem;
+  --doc-review-button-radius: var(--bo-radius-md);
+  --doc-review-author: var(--bo-host-foreground);
+  --doc-review-active-ink: var(--bo-host-primary-foreground);
+  --doc-review-focus: var(--bo-host-primary);
 }
 
 [data-bo-editor="docx"] .oox-root [data-testid="editor-toolbar"] {
   box-shadow: none;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid color-mix(in srgb, var(--bo-host-border) 60%, transparent);
 }
 
-/* ---------------- PPTX ---------------- */
-[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] {
-  color: var(--foreground) !important;
-  background: var(--background) !important;
+[data-bo-editor="docx"] .oox-root .oox-toolbar-rail {
+  min-height: 2.25rem;
+  margin-inline: 0.5rem;
+  margin-bottom: 0.25rem;
+  padding: 0.125rem 0.25rem;
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-bo-editor="docx"] .oox-root .oox-toolbar-rail :is(button, input, [role="combobox"]) {
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  line-height: 1rem;
+}
+
+[data-bo-editor="docx"] .oox-root .oox-toolbar-rail [role="combobox"] {
+  height: 1.75rem;
+  border-radius: var(--radius-sm);
+}
+
+[data-bo-editor="docx"] .oox-root .oox-toolbar-rail .oox-toolbar-toggle {
+  border-radius: var(--radius-sm);
+}
+
+[data-bo-editor="docx"] .oox-root .oox-toolbar-rail svg[width="18"],
+[data-bo-editor="docx"] .oox-root .oox-toolbar-rail svg[width="20"] {
+  width: 1rem;
+  height: 1rem;
+}
+
+[data-bo-editor="docx"] .oox-root .oox-toolbar-rail [role="combobox"] svg {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+[data-bo-editor="docx"] .oox-root .oox-toolbar-rail [data-testid="font-size-display"],
+[data-bo-editor="docx"] .oox-root .oox-toolbar-rail [data-testid="font-size-input"] {
+  height: 1.625rem;
+  width: 2.125rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.75rem;
+  line-height: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+[data-bo-editor="docx"] .oox-root .oox-toolbar-rail [data-testid="font-size-decrease"],
+[data-bo-editor="docx"] .oox-root .oox-toolbar-rail [data-testid="font-size-increase"] {
+  border-radius: var(--radius-sm);
+}
+
+[data-bo-editor="docx"] .oox-root .oox-toolbar-group:not(:last-child)::after,
+[data-bo-editor="docx"] .oox-root .oox-toolbar-separator {
+  height: 1rem;
+  background-color: color-mix(in srgb, var(--bo-host-border) 70%, transparent);
+}
+
+/* DOCX comment / review sidebar containment & native T3 styling.
+ * Upstream sets inline minWidth, paddingRight, left, width, and Google Sans font
+ * on the scroll wrapper, pagedArea, and .docx-unified-sidebar, assuming a wide canvas.
+ * `!important` is kept only on those upstream inline-styled layout/trigger properties. */
+[data-bo-editor="docx"][data-bo-sidebar-layout="ready"]
+  .oox-root
+  .docx-editor__scroll-container
+  > div:has(.docx-unified-sidebar) {
+  min-width: var(--bo-doc-min-width) !important;
+}
+
+[data-bo-editor="docx"][data-bo-sidebar-layout="ready"]
+  .oox-root
+  .docx-editor__scroll-container
+  div:has(> .docx-unified-sidebar) {
+  padding-right: var(--bo-doc-padding-right, 0px) !important;
+  padding-bottom: 160px !important;
+}
+
+[data-bo-editor="docx"] .oox-root .docx-unified-sidebar {
+  width: var(--bo-sidebar-width, 268px) !important;
   font-family: var(--font-sans) !important;
 }
 
-/* Slide thumbnail rail & stage: align inline light-mode palette to T3 Work surfaces */
-[data-bo-editor="pptx"]
-  [data-testid="pptx-worker-editor"]
-  [style*="background: rgb(238, 241, 245)"],
-[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] [style*="background:#eef1f5"] {
-  background: color-mix(in srgb, var(--muted) 55%, var(--background)) !important;
-  border-right-color: var(--border) !important;
-  color: var(--foreground) !important;
+[data-bo-editor="docx"][data-bo-sidebar-layout="ready"] .oox-root .docx-unified-sidebar {
+  left: var(--bo-sidebar-left) !important;
 }
 
-[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] aside {
-  background: transparent !important;
-  color: var(--foreground) !important;
+[data-bo-editor="docx"] .oox-root .docx-review-card {
+  border: 1px solid var(--doc-review-card-edge);
+  border-radius: var(--bo-radius-lg);
+  background: var(--doc-review-card-bg);
+  color: var(--doc-review-text);
+  box-shadow: var(--doc-review-shadow);
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+}
+
+[data-bo-editor="docx"] .oox-root .docx-review-card[data-active="true"] {
+  border-color: color-mix(in srgb, var(--bo-host-foreground) 15%, transparent);
+  box-shadow: var(--doc-review-shadow-active);
+}
+
+[data-bo-editor="docx"][data-bo-sidebar-floating="true"] .oox-root .docx-review-card {
+  background: color-mix(in srgb, var(--bo-host-popover) 96%, var(--bo-host-background));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  box-shadow: var(--bo-review-shadow-elevated);
+}
+
+[data-bo-editor="docx"] .oox-root .docx-comment-composer .docx-review-composer {
+  padding: 0.625rem;
+}
+
+[data-bo-editor="docx"] .oox-root .docx-review-input {
+  padding: 0.4375rem 0.625rem;
+  border: 1px solid var(--bo-host-input);
+  border-radius: var(--bo-radius-md);
+  background: var(--bo-review-input-bg);
+  color: var(--bo-host-foreground);
+  caret-color: var(--bo-host-foreground);
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+  transition: box-shadow 150ms ease;
+}
+
+[data-bo-editor="docx"] .oox-root textarea.docx-review-input {
+  min-height: 4rem;
+}
+
+[data-bo-editor="docx"] .oox-root .docx-review-input::placeholder {
+  color: var(--bo-host-muted-foreground);
+}
+
+[data-bo-editor="docx"] .oox-root .docx-review-input:hover {
+  border-color: color-mix(in srgb, var(--bo-host-foreground) 24%, transparent);
+}
+
+[data-bo-editor="docx"] .oox-root .docx-review-input:focus,
+[data-bo-editor="docx"] .oox-root .docx-review-input:focus-visible {
+  border-color: color-mix(in srgb, var(--bo-host-ring) 42%, var(--bo-host-input));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--bo-host-ring) 10%, transparent);
+  outline: none;
+}
+
+[data-bo-editor="docx"] .oox-root .docx-review-composer__actions {
+  gap: 0.375rem;
+  margin-top: 0.5rem;
+}
+
+[data-bo-editor="docx"] .oox-root .docx-review-button {
+  height: 1.625rem;
+  padding: 0 0.625rem;
+  border: 1px solid var(--bo-host-input);
+  border-radius: var(--bo-radius-md);
+  background: var(--bo-host-popover);
+  color: var(--bo-host-foreground);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 500;
+  line-height: 1;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    opacity 150ms ease;
+}
+
+[data-bo-editor="docx"] .oox-root .docx-review-button:hover:enabled {
+  background: var(--bo-host-accent);
+}
+
+[data-bo-editor="docx"] .oox-root .docx-review-button:disabled {
+  opacity: 0.45;
+}
+
+[data-bo-editor="docx"] .oox-root .docx-review-button--primary {
+  border-color: var(--bo-host-primary);
+  background: var(--bo-host-primary);
+  color: var(--bo-host-primary-foreground);
+}
+
+[data-bo-editor="docx"] .oox-root .docx-review-button--primary:hover:enabled {
+  border-color: color-mix(in srgb, var(--bo-host-primary) 88%, var(--bo-host-background));
+  background: color-mix(in srgb, var(--bo-host-primary) 88%, var(--bo-host-background));
+}
+
+[data-bo-editor="docx"] .oox-root .docx-review-menu {
+  border: 1px solid color-mix(in srgb, var(--bo-host-foreground) 10%, transparent);
+  border-radius: var(--bo-radius-lg);
+  background: color-mix(in srgb, var(--bo-host-popover) 96%, var(--bo-host-background));
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturation));
+  box-shadow: var(--bo-review-shadow-elevated);
+}
+
+[data-bo-editor="docx"] .oox-root .docx-review-menu__item {
+  padding: 0.375rem 0.5rem;
+  border-radius: var(--bo-radius-sm);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+}
+
+/* Floating selection "Add comment" trigger button (direct button child of pagedArea). */
+[data-bo-editor="docx"]
+  .oox-root
+  .docx-editor__scroll-container
+  div:has(> .docx-review-layer)
+  > button[type="button"] {
+  border: 1px solid color-mix(in srgb, var(--bo-host-foreground) 12%, transparent) !important;
+  border-radius: var(--bo-radius-md) !important;
+  background-color: var(--bo-host-popover) !important;
+  color: var(--bo-host-muted-foreground) !important;
+  box-shadow: var(--bo-review-shadow) !important;
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    color 150ms ease;
+}
+
+[data-bo-editor="docx"]
+  .oox-root
+  .docx-editor__scroll-container
+  div:has(> .docx-review-layer)
+  > button[type="button"]:hover {
+  border-color: color-mix(in srgb, var(--bo-host-foreground) 18%, transparent) !important;
+  background-color: var(--bo-host-accent) !important;
+  color: var(--bo-host-foreground) !important;
+}
+
+[data-bo-editor="docx"][data-bo-trigger-clamped="true"]
+  .oox-root
+  .docx-editor__scroll-container
+  div:has(> .docx-review-layer)
+  > button[type="button"] {
+  left: var(--bo-add-comment-left) !important;
+}
+
+/* When the T3 AI edit bar is enabled on a chat-connected Word document, hide BetterOffice's
+ * competing right-margin native-comment trigger so text selection shows only the AI edit bar
+ * (existing native comments and right-click comment remain intact). */
+[data-bo-editor="docx"][data-bo-ai-edit="true"]
+  .oox-root
+  .docx-editor__scroll-container
+  div:has(> .docx-review-layer)
+  > button[type="button"] {
+  display: none !important;
+}
+
+/* Promote the scaled DOCX pages host to a dedicated transform compositor layer.
+ * Without `will-change: transform`, Chromium toggles an intermediate integer-scale RenderSurface
+ * (`k2DScaleTransformWithCompositedDescendants`) on every 530ms caret opacity blink whenever
+ * zoom != 1 (e.g. initialZoom={0.75}), making the physical-pixel page <canvas> flicker between
+ * crisp 1:1 composition (caret visible) and double-resampled blur (caret hidden). */
+[data-bo-editor="docx"] .oox-root [data-docx-pages-host] {
+  will-change: transform;
+}
+
+/* ---------------- PPTX & XLSX shared toolbar typography ---------------- */
+[data-bo-editor="pptx"] [role="toolbar"] :is(button, input, select, [role="combobox"]),
+[data-bo-editor="xlsx"] [data-testid="xlsx-toolbar"] :is(button, input, select, [role="combobox"]) {
+  font-family: var(--font-sans) !important;
+  font-size: 0.75rem !important;
+}
+
+/* ---------------- PPTX ----------------
+ * @betteroffice/pptx-react paints light-mode inline styles on its thumbnail strip,
+ * stage surround, and speaker notes chrome without CSS variable hooks. Target them
+ * via structural landmarks (`aside`, `data-testid`) rather than hardcoded RGB values;
+ * `!important` is kept only on properties set inline by the upstream package.
+ */
+[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] div:has(> aside) {
+  background: color-mix(in srgb, var(--muted) 55%, var(--background)) !important;
+  border-right-color: var(--border) !important;
 }
 
 [data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] aside button > span {
   color: var(--muted-foreground) !important;
 }
 
-/* Slide strip action buttons (Add slide, Delete slide, Present) */
-[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] aside + div button,
-[data-bo-editor="pptx"]
-  [data-testid="pptx-worker-editor"]
-  button[style*="border: 1px solid rgb(203, 213, 225)"] {
+/* Slide strip action buttons (Add slide, Delete slide) rendered immediately below <aside> */
+[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] aside + div button {
   background: var(--card) !important;
   border-color: var(--border) !important;
   color: var(--foreground) !important;
 }
 
-[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] aside + div button:hover:not(:disabled),
-[data-bo-editor="pptx"]
-  [data-testid="pptx-worker-editor"]
-  button[style*="border: 1px solid rgb(203, 213, 225)"]:hover:not(:disabled) {
+[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] aside + div button:hover:not(:disabled) {
   background: var(--accent) !important;
   color: var(--accent-foreground) !important;
 }
 
-/* Slide stage surround */
+/* Slide stage surround wrapping the centered slide canvas frame */
 [data-bo-editor="pptx"]
   [data-testid="pptx-worker-editor"]
-  [style*="background: rgb(226, 232, 240)"],
-[data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] [style*="background:#e2e8f0"] {
+  div:has(> div > [data-testid="pptx-slide-canvas"]) {
   background: color-mix(in srgb, var(--muted) 80%, var(--background)) !important;
 }
 
 .dark
   [data-bo-editor="pptx"]
   [data-testid="pptx-worker-editor"]
-  [style*="background: rgb(226, 232, 240)"],
-.dark [data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] [style*="background:#e2e8f0"] {
-  background: color-mix(in srgb, var(--background) 82%, black) !important;
+  div:has(> div > [data-testid="pptx-slide-canvas"]) {
+  background: color-mix(in srgb, var(--muted) 45%, var(--background)) !important;
 }
 
 /* Speaker notes panel container & textarea */
 [data-bo-editor="pptx"] label:has([data-testid="pptx-notes-textarea"]) {
   background: var(--background) !important;
   border-top-color: var(--border) !important;
-  color: var(--muted-foreground) !important;
 }
 
 [data-bo-editor="pptx"] label:has([data-testid="pptx-notes-textarea"]) > span {
@@ -125,32 +427,39 @@
 
 [data-bo-editor="pptx"] [data-testid="pptx-worker-editor"] [data-testid="pptx-slide-canvas"] {
   border-radius: 2px;
+  box-shadow: var(--shadow-composer) !important;
+}
+
+/* Keep the floating AI edit bar above BetterOffice's slide shape selection handles. */
+[data-bo-editor="pptx"] .pptx-plugin-overlays {
+  z-index: 20 !important;
 }
 
 /* ---------------- XLSX ---------------- */
 [data-bo-editor="xlsx"] [data-testid="xlsx-toolbar"] {
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent);
   background: var(--background);
 }
 
+/* Upstream sets inline light background/border on the tab bar and active tab button. */
 [data-bo-editor="xlsx"] [data-testid="xlsx-sheet-tabs"] {
   background: color-mix(in srgb, var(--muted) 50%, var(--background)) !important;
   border-top-color: var(--border) !important;
-  color: var(--foreground) !important;
+  color: var(--foreground);
 }
 
 [data-bo-editor="xlsx"] [data-testid="xlsx-sheet-tabs"] [role="tab"] {
-  color: var(--muted-foreground) !important;
-  border-radius: 4px 4px 0 0;
+  color: var(--muted-foreground);
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
 }
 
 [data-bo-editor="xlsx"] [data-testid="xlsx-sheet-tabs"] [role="tab"][aria-selected="true"] {
   background: var(--background) !important;
-  color: var(--foreground) !important;
+  color: var(--foreground);
+  border-bottom-color: var(--primary) !important;
 }
 
-/* Keep the in-cell text input crisp against the white spreadsheet grid in every theme. */
+/* Keep the in-cell text input readable against its inline white canvas surface in every theme. */
 [data-bo-editor="xlsx"] [data-testid="xlsx-cell-editor"] {
-  background: #ffffff !important;
-  color: #111827 !important;
+  color: #111827;
 }

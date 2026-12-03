@@ -8,7 +8,7 @@ import {
   ChevronRightIcon,
   ChevronsDownUpIcon,
   ChevronsUpDownIcon,
-  FileTextIcon,
+  FileDiffIcon,
   FolderClosedIcon,
   FolderIcon,
 } from "lucide-react";
@@ -68,6 +68,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
   totals: OrchestrationV2CheckpointFileTotals;
   allDirectoriesExpanded: boolean;
   resolvedTheme: "light" | "dark";
+  className?: string | undefined;
   onToggleAllDirectories: () => void;
   onOpenTurnDiff: (runId: RunId, filePath?: string) => void;
   onOpenDeliverable?: ((filePath: string) => void) | undefined;
@@ -79,6 +80,7 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
     totals,
     allDirectoriesExpanded,
     resolvedTheme,
+    className,
     onToggleAllDirectories,
     onOpenTurnDiff,
     onOpenDeliverable,
@@ -99,18 +101,21 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
 
   return (
     <div
-      className="@container/changed-files mt-4 rounded-lg bg-secondary dark:bg-input/20"
+      className={cn(
+        "@container/changed-files mt-4 rounded-xl bg-secondary dark:bg-input/20",
+        className,
+      )}
       data-changed-files-state="tree"
     >
       <div
         data-changed-files-header=""
-        className="sticky top-2 z-10 flex items-center justify-between gap-2 rounded-t-lg bg-secondary px-3 py-2 dark:bg-background dark:bg-linear-to-b dark:from-input/20 dark:to-input/20"
+        className="sticky top-2 z-10 flex items-center justify-between gap-2 rounded-t-xl bg-secondary px-3 py-2 dark:bg-background dark:bg-linear-to-b dark:from-input/20 dark:to-input/20"
       >
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs font-medium text-foreground">
           <span>
             {gt(
-              "{count, plural, one {{formattedCount} updated deliverable} other {{formattedCount} updated deliverables}}",
-              { count: totals.count, formattedCount: totals.count.toLocaleString() },
+              "{count, plural, one {{formatted} changed file} other {{formatted} changed files}}",
+              { count: totals.count, formatted: totals.count.toLocaleString() },
             )}
           </span>
           {!allBinary && hasNonZeroStat(totals) && (
@@ -160,18 +165,18 @@ export const ChangedFilesCard = memo(function ChangedFilesCard(props: {
                   type="button"
                   size="xs"
                   variant="ghost-muted"
-                  aria-label={gt("Open deliverable")}
-                  onClick={() => openFileOrDiff(files[0]?.path)}
+                  aria-label={gt("Open diff")}
+                  onClick={() => onOpenTurnDiff(runId)}
                 />
               }
             >
-              <FileTextIcon className="size-3" />
+              <FileDiffIcon className="size-3" />
               <span className="hidden @[24rem]/changed-files:inline">
-                <T>Open</T>
+                <T>Open diff</T>
               </span>
             </TooltipTrigger>
             <TooltipPopup side="top">
-              <T>Open in document studio</T>
+              <T>Open diff</T>
             </TooltipPopup>
           </Tooltip>
         </div>

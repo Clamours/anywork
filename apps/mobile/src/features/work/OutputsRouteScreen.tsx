@@ -7,20 +7,35 @@ import {
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { resolveFilesystemReadAccess } from "@t3tools/client-runtime/state/filesystem";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { isHttpDocumentUrl } from "@t3tools/shared/officeToolSummary";
+import { isHttpDocumentUrl, normalizeLocalDocumentPath } from "@t3tools/shared/officeToolSummary";
+import { isHostPath } from "@t3tools/shared/path";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Linking, Pressable, ScrollView as HorizontalScrollView, View } from "react-native";
+import {
+  Linking,
+  Platform,
+  Pressable,
+  ScrollView as HorizontalScrollView,
+  View,
+} from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useResolveClassNames } from "uniwind";
 
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { Chip } from "../../components/ui/Chip";
 import { EmptyState } from "../../components/ui/EmptyState";
+import { ListSection } from "../../components/ui/ListSection";
+import { RowPressable } from "../../components/ui/RowPressable";
 import { ScreenContent } from "../../components/ui/ScreenContent";
-import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import {
+  ScreenScrollView as ScrollView,
+  ScreenScrollViewSurface,
+} from "../../components/ui/ScreenScrollView";
 import { cn } from "../../lib/cn";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentPresentation } from "../../state/presentation";
@@ -73,14 +88,6 @@ function SpaceOutputsLoader(props: {
     messages,
   );
   const canRead = access.canReadFiles;
-  const searchQuery = useEnvironmentQuery(
-    canRead
-      ? projectEnvironment.searchEntries({
-          environmentId: space.environmentId,
-          input: { cwd: space.workspaceRoot, query: "", limit: 120 },
-        })
-      : null,
-  );
   const trackedQuery = useEnvironmentQuery(
     canRead
       ? projectEnvironment.listTrackedOutputs({
@@ -96,10 +103,9 @@ function SpaceOutputsLoader(props: {
     if (lastRefreshTickRef.current === refreshTick) return;
     lastRefreshTickRef.current = refreshTick;
     if (canRead) {
-      searchQuery.refresh();
       trackedQuery.refresh();
     }
-  }, [refreshTick, canRead, searchQuery, trackedQuery]);
+  }, [refreshTick, canRead, trackedQuery]);
 
   const items = useMemo(
     () =>
@@ -109,7 +115,6 @@ function SpaceOutputsLoader(props: {
             spaceName: space.title,
             environmentId: space.environmentId,
             workspaceRoot: space.workspaceRoot,
-            entries: searchQuery.data?.entries ?? [],
             trackedOutputs: trackedQuery.data?.outputs ?? [],
           })
         : [],
@@ -119,13 +124,11 @@ function SpaceOutputsLoader(props: {
       space.title,
       space.environmentId,
       space.workspaceRoot,
-      searchQuery.data?.entries,
       trackedQuery.data?.outputs,
     ],
   );
-  const loading =
-    access.isPending || (canRead && (searchQuery.isPending || trackedQuery.isPending));
-  const error = searchQuery.error ?? trackedQuery.error ?? null;
+  const loading = access.isPending || (canRead && trackedQuery.isPending);
+  const error = trackedQuery.error ?? null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- publishes per-space query results into the parent aggregated list
   useEffect(() => {
@@ -141,6 +144,7 @@ export function OutputsRouteScreen() {
   const navigation = useNavigation();
   const selectDetail = useSelectWorkspaceDetail();
   const insets = useSafeAreaInsets();
+  const rippleStyle = useResolveClassNames("bg-subtle-strong");
   const projects = useProjects();
   const threads = useAtomValue(steadyNavigationThreadShellsAtom);
   const [searchQuery, setSearchQuery] = useState("");
@@ -261,7 +265,7 @@ export function OutputsRouteScreen() {
   const remainingSpaces = Math.min(allSpaces.length, MAX_SPACES_TO_SCAN) - scannedSpaces.length;
 
   return (
-    <View className="flex-1 bg-screen">
+    <View collapsable={false} className="flex-1 bg-screen">
       {scannedSpaces.map((space) => (
         <SpaceOutputsLoader
           key={space.key}
@@ -284,49 +288,41 @@ export function OutputsRouteScreen() {
           onPress: () => setRefreshTick((tick) => tick + 1),
         }}
       />
-      <ScreenContent>
-        <HorizontalScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          className="max-h-12 border-b border-border bg-card"
-          contentContainerClassName="items-center gap-2 px-4 py-2"
-        >
-          {categories.map((entry) => {
-            const active = category === entry.id;
-            return (
-              <Pressable
-                key={entry.id}
-                onPress={() => setCategory(entry.id)}
-                className={cn("rounded-full px-3 py-1", active ? "bg-primary" : "bg-subtle")}
-              >
-                <Text
-                  className={cn(
-                    "font-t3-medium text-xs",
-                    active ? "text-primary-foreground" : "text-foreground",
-                  )}
-                >
-                  {entry.label}
-                </Text>
-              </Pressable>
-            );
-          })}
-        </HorizontalScrollView>
+      <ScreenScrollViewSurface value="bg-screen">
+        <ScreenContent surface="screen">
+          <ScrollView
+            contentInsetAdjustmentBehavior="automatic"
+            showsVerticalScrollIndicator={false}
+            className="flex-1"
+            contentContainerClassName="gap-4 px-4 pt-3"
+            contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
+          >
+            <HorizontalScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              className="-mx-4"
+              contentContainerClassName="items-center gap-2 px-4 py-0.5"
+            >
+              {categories.map((entry) => (
+                <Chip
+                  key={entry.id}
+                  label={entry.label}
+                  selected={category === entry.id}
+                  onPress={() => setCategory(entry.id)}
+                />
+              ))}
+            </HorizontalScrollView>
 
-        <ScrollView
-          contentInsetAdjustmentBehavior="automatic"
-          showsVerticalScrollIndicator={false}
-          className="flex-1"
-          contentContainerClassName="gap-4 px-4 pt-3"
-          contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
-        >
-          {anyLoading && filteredItems.length === 0 ? (
-            <View className="items-center gap-2 py-12">
-              <AppActivityIndicator />
-              <Text className="text-xs text-foreground-muted">{gt("Scanning projects…")}</Text>
-            </View>
-          ) : filteredItems.length === 0 ? (
-            <View className="py-12">
+            {anyLoading && filteredItems.length === 0 ? (
+              <View className="items-center gap-2 py-12">
+                <AppActivityIndicator />
+                <Text textRole="footnote" className="text-foreground-muted">
+                  {gt("Scanning projects…")}
+                </Text>
+              </View>
+            ) : filteredItems.length === 0 ? (
               <EmptyState
+                variant="plain"
                 title={
                   isSearching || category !== "all"
                     ? gt("No matching outputs")
@@ -340,234 +336,258 @@ export function OutputsRouteScreen() {
                       )
                 }
               />
-            </View>
-          ) : (
-            projectGroups.map((projectGroup) => {
-              const projectExpanded =
-                isSearching || !collapsedProjectKeys.has(projectGroup.projectKey);
-              const projectCountLabel =
-                projectGroup.threadGroupCount > 0
-                  ? [
-                      gt("{count, plural, one {{count} chat} other {{count} chats}}", {
-                        count: projectGroup.threadGroupCount,
-                      }),
-                      gt("{count, plural, one {{count} file} other {{count} files}}", {
+            ) : (
+              projectGroups.map((projectGroup) => {
+                const projectExpanded =
+                  isSearching || !collapsedProjectKeys.has(projectGroup.projectKey);
+                const projectCountLabel =
+                  projectGroup.threadGroupCount > 0
+                    ? [
+                        gt("{count, plural, one {{count} chat} other {{count} chats}}", {
+                          count: projectGroup.threadGroupCount,
+                        }),
+                        gt("{count, plural, one {{count} file} other {{count} files}}", {
+                          count: projectGroup.totalCount,
+                        }),
+                      ].join(" · ")
+                    : gt("{count, plural, one {{count} file} other {{count} files}}", {
                         count: projectGroup.totalCount,
-                      }),
-                    ].join(" · ")
-                  : gt("{count, plural, one {{count} file} other {{count} files}}", {
-                      count: projectGroup.totalCount,
-                    });
+                      });
 
-              return (
-                <View key={projectGroup.projectKey} className="gap-2">
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityState={{ expanded: projectExpanded }}
-                    onPress={() => toggleProjectCollapsed(projectGroup.projectKey)}
-                    className="flex-row items-center gap-2 px-1 py-1"
-                  >
-                    <SymbolView
-                      name={projectExpanded ? "chevron.down" : "chevron.right"}
-                      size={13}
-                      tintColorClassName="accent-foreground-muted"
-                      type="monochrome"
-                    />
-                    <SymbolView
-                      name="folder"
-                      size={15}
-                      tintColorClassName="accent-foreground-muted"
-                      type="monochrome"
-                    />
-                    <Text
-                      className="min-w-0 flex-1 font-t3-bold text-sm text-foreground"
-                      numberOfLines={1}
+                return (
+                  <View key={projectGroup.projectKey} className="gap-2.5">
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityState={{ expanded: projectExpanded }}
+                      onPress={() => toggleProjectCollapsed(projectGroup.projectKey)}
+                      hitSlop={6}
+                      className="min-h-9 flex-row items-center gap-2 px-2 py-1 active:opacity-70"
                     >
-                      {projectGroup.projectDisplayName}
-                    </Text>
-                    <View className="rounded-full bg-subtle px-2 py-0.5">
-                      <Text className="text-2xs text-foreground-muted">{projectCountLabel}</Text>
-                    </View>
-                  </Pressable>
+                      <SymbolView
+                        name={projectExpanded ? "chevron.down" : "chevron.right"}
+                        size={12}
+                        tintColorClassName="accent-foreground-muted"
+                        type="monochrome"
+                      />
+                      <SymbolView
+                        name="folder"
+                        size={15}
+                        tintColorClassName="accent-foreground-muted"
+                        type="monochrome"
+                      />
+                      <Text
+                        textRole="footnote"
+                        className="min-w-0 flex-1 font-t3-medium text-foreground"
+                        numberOfLines={1}
+                      >
+                        {projectGroup.projectDisplayName}
+                      </Text>
+                      <Text textRole="caption" className="text-foreground-muted">
+                        {projectCountLabel}
+                      </Text>
+                    </Pressable>
 
-                  {projectExpanded
-                    ? projectGroup.sections.map((section) => {
-                        const showSectionHeader =
-                          section.threadId !== null || projectGroup.threadGroupCount > 0;
-                        const sectionExpanded =
-                          !showSectionHeader ||
-                          isSearching ||
-                          !collapsedSectionKeys.has(section.key);
-                        const isThread = section.threadId !== null;
-                        const sectionTitle = isThread
-                          ? section.threadTitle || gt("Untitled chat")
-                          : gt("Project files");
+                    {projectExpanded
+                      ? projectGroup.sections.map((section) => {
+                          const showSectionHeader =
+                            section.threadId !== null || projectGroup.threadGroupCount > 0;
+                          const sectionExpanded =
+                            !showSectionHeader ||
+                            isSearching ||
+                            !collapsedSectionKeys.has(section.key);
+                          const isThread = section.threadId !== null;
+                          const sectionTitle = isThread
+                            ? section.threadTitle || gt("Untitled chat")
+                            : gt("Project files");
 
-                        return (
-                          <View key={section.key} className="gap-1.5">
-                            {showSectionHeader ? (
-                              <View className="flex-row items-center gap-2 pl-4 pr-1 py-0.5">
-                                <Pressable
-                                  accessibilityRole="button"
-                                  accessibilityState={{ expanded: sectionExpanded }}
-                                  onPress={() => toggleSectionCollapsed(section.key)}
-                                  className="min-w-0 flex-1 flex-row items-center gap-1.5"
-                                >
-                                  <SymbolView
-                                    name={sectionExpanded ? "chevron.down" : "chevron.right"}
-                                    size={11}
-                                    tintColorClassName="accent-foreground-muted"
-                                    type="monochrome"
-                                  />
-                                  <SymbolView
-                                    name={isThread ? "bubble.left" : "folder"}
-                                    size={13}
-                                    tintColorClassName="accent-foreground-muted"
-                                    type="monochrome"
-                                  />
-                                  <Text
-                                    className="min-w-0 flex-1 font-t3-medium text-xs text-foreground-muted"
-                                    numberOfLines={1}
-                                  >
-                                    {sectionTitle}
-                                  </Text>
-                                  <Text className="text-2xs text-foreground-muted">
-                                    {String(section.items.length)}
-                                  </Text>
-                                </Pressable>
-                                {isThread ? (
+                          return (
+                            <View key={section.key} className="gap-2">
+                              {showSectionHeader ? (
+                                <View className="flex-row items-center gap-2 px-2 py-0.5">
                                   <Pressable
                                     accessibilityRole="button"
-                                    accessibilityLabel={gt("Open chat")}
-                                    onPress={() =>
-                                      openThread(section.environmentId, section.threadId!)
-                                    }
-                                    className="rounded-full bg-subtle p-1.5"
+                                    accessibilityState={{ expanded: sectionExpanded }}
+                                    onPress={() => toggleSectionCollapsed(section.key)}
+                                    hitSlop={6}
+                                    className="min-h-8 min-w-0 flex-1 flex-row items-center gap-1.5 active:opacity-70"
                                   >
                                     <SymbolView
-                                      name="arrow.up.right"
-                                      size={12}
+                                      name={sectionExpanded ? "chevron.down" : "chevron.right"}
+                                      size={11}
                                       tintColorClassName="accent-foreground-muted"
                                       type="monochrome"
                                     />
-                                  </Pressable>
-                                ) : null}
-                              </View>
-                            ) : null}
-
-                            {sectionExpanded ? (
-                              <View className={cn("gap-2", showSectionHeader && "pl-4")}>
-                                {section.items.map((item) => {
-                                  const handlePress = () => {
-                                    if (item.isWorkspaceFile !== false) {
-                                      const linkedThreadId =
-                                        section.threadId !== null &&
-                                        threadsByKey.has(
-                                          outputThreadLookupKey(
-                                            item.environmentId,
-                                            section.threadId,
-                                          ),
-                                        )
-                                          ? section.threadId
-                                          : null;
-                                      if (linkedThreadId !== null) {
-                                        navigation.navigate("ThreadFile", {
-                                          environmentId: String(item.environmentId),
-                                          threadId: linkedThreadId,
-                                          path: fileRoutePathSegments(item.path),
-                                        });
-                                        return;
-                                      }
-                                      navigation.navigate("NewTaskFile", {
-                                        environmentId: String(item.environmentId),
-                                        cwd: item.workspaceRoot,
-                                        projectName: item.spaceName,
-                                        path: fileRoutePathSegments(item.path),
-                                      });
-                                      return;
-                                    }
-                                    if (isHttpDocumentUrl(item.documentUrl)) {
-                                      void Linking.openURL(item.documentUrl);
-                                      return;
-                                    }
-                                    const fallbackThreadId =
-                                      section.threadId ?? item.latestThreadId;
-                                    if (fallbackThreadId) {
-                                      openThread(item.environmentId, fallbackThreadId);
-                                    }
-                                  };
-                                  const metaParts = [
-                                    item.parentDir || null,
-                                    item.sizeBytes && item.sizeBytes > 0
-                                      ? formatAttachmentSize(item.sizeBytes, messages)
-                                      : null,
-                                  ].filter(Boolean);
-
-                                  return (
-                                    <Pressable
-                                      key={`${item.spaceKey}:${item.isWorkspaceFile === false ? "ext" : "ws"}:${item.path}:${item.name}`}
-                                      accessibilityRole="button"
-                                      accessibilityLabel={item.name}
-                                      onPress={handlePress}
-                                      className="flex-row items-center gap-3 rounded-2xl border border-border bg-card px-3.5 py-2.5"
+                                    <SymbolView
+                                      name={isThread ? "bubble.left" : "folder"}
+                                      size={13}
+                                      tintColorClassName="accent-foreground-muted"
+                                      type="monochrome"
+                                    />
+                                    <Text
+                                      textRole="footnote"
+                                      className="min-w-0 flex-1 font-t3-medium text-foreground-muted"
+                                      numberOfLines={1}
                                     >
-                                      <View className="h-8 min-w-[38px] items-center justify-center rounded-xl bg-subtle px-1.5">
-                                        <Text className="font-mono text-2xs font-t3-bold text-foreground-muted">
-                                          {item.extension || "FILE"}
-                                        </Text>
-                                      </View>
-                                      <View className="min-w-0 flex-1 gap-0.5">
-                                        <Text
-                                          className="font-t3-bold text-sm text-foreground"
-                                          numberOfLines={1}
-                                        >
-                                          {item.name}
-                                        </Text>
-                                        {metaParts.length > 0 ? (
-                                          <Text
-                                            className="text-xs text-foreground-muted"
-                                            numberOfLines={1}
-                                          >
-                                            {metaParts.join(" · ")}
-                                          </Text>
-                                        ) : null}
-                                      </View>
+                                      {sectionTitle}
+                                    </Text>
+                                    <Text textRole="caption" className="text-foreground-muted">
+                                      {String(section.items.length)}
+                                    </Text>
+                                  </Pressable>
+                                  {isThread ? (
+                                    <Pressable
+                                      accessibilityRole="button"
+                                      accessibilityLabel={gt("Open chat")}
+                                      onPress={() =>
+                                        openThread(section.environmentId, section.threadId!)
+                                      }
+                                      hitSlop={8}
+                                      className="size-8 items-center justify-center rounded-full bg-subtle active:opacity-70"
+                                    >
                                       <SymbolView
-                                        name="chevron.right"
-                                        size={14}
-                                        tintColorClassName="accent-chevron"
+                                        name="arrow.up.right"
+                                        size={13}
+                                        tintColorClassName="accent-foreground-muted"
                                         type="monochrome"
                                       />
                                     </Pressable>
-                                  );
-                                })}
-                              </View>
-                            ) : null}
-                          </View>
-                        );
-                      })
-                    : null}
-                </View>
-              );
-            })
-          )}
+                                  ) : null}
+                                </View>
+                              ) : null}
 
-          {remainingSpaces > 0 ? (
-            <Pressable
-              onPress={() =>
-                setScanLimit((current) =>
-                  Math.min(current + INITIAL_SPACES_TO_SCAN, MAX_SPACES_TO_SCAN),
-                )
-              }
-              className="mt-2 items-center rounded-xl border border-border bg-card py-3"
-            >
-              <Text className="font-t3-medium text-xs text-primary-text">
-                {gt("Scan more projects ({count} remaining)", { count: String(remainingSpaces) })}
-              </Text>
-            </Pressable>
-          ) : null}
-        </ScrollView>
-      </ScreenContent>
+                              {sectionExpanded ? (
+                                <ListSection>
+                                  {section.items.map((item, itemIndex) => {
+                                    const handlePress = () => {
+                                      const openablePath =
+                                        item.isWorkspaceFile !== false
+                                          ? item.path
+                                          : (normalizeLocalDocumentPath(item.documentUrl) ??
+                                            (isHostPath(item.path) ? item.path : null));
+                                      if (openablePath !== null) {
+                                        const linkedThreadId =
+                                          section.threadId !== null &&
+                                          threadsByKey.has(
+                                            outputThreadLookupKey(
+                                              item.environmentId,
+                                              section.threadId,
+                                            ),
+                                          )
+                                            ? section.threadId
+                                            : null;
+                                        if (linkedThreadId !== null) {
+                                          navigation.navigate("ThreadFile", {
+                                            environmentId: String(item.environmentId),
+                                            threadId: linkedThreadId,
+                                            path: fileRoutePathSegments(openablePath),
+                                          });
+                                          return;
+                                        }
+                                        navigation.navigate("NewTaskFile", {
+                                          environmentId: String(item.environmentId),
+                                          cwd: item.workspaceRoot,
+                                          projectName: item.spaceName,
+                                          path: fileRoutePathSegments(openablePath),
+                                        });
+                                        return;
+                                      }
+                                      if (isHttpDocumentUrl(item.documentUrl)) {
+                                        void Linking.openURL(item.documentUrl);
+                                        return;
+                                      }
+                                      const fallbackThreadId =
+                                        section.threadId ?? item.latestThreadId;
+                                      if (fallbackThreadId) {
+                                        openThread(item.environmentId, fallbackThreadId);
+                                      }
+                                    };
+                                    const metaParts = [
+                                      item.parentDir || null,
+                                      item.sizeBytes && item.sizeBytes > 0
+                                        ? formatAttachmentSize(item.sizeBytes, messages)
+                                        : null,
+                                    ].filter(Boolean);
+
+                                    return (
+                                      <RowPressable
+                                        key={`${item.spaceKey}:${item.isWorkspaceFile === false ? "ext" : "ws"}:${item.path}:${item.name}`}
+                                        accessibilityRole="button"
+                                        accessibilityLabel={[item.name, metaParts.join(" · ")]
+                                          .filter(Boolean)
+                                          .join(", ")}
+                                        onPress={handlePress}
+                                        android_ripple={{ color: rippleStyle.backgroundColor }}
+                                        unstable_pressDelay={
+                                          Platform.OS === "android" ? 50 : undefined
+                                        }
+                                        className={cn(
+                                          "bg-grouped-card",
+                                          itemIndex > 0 && "border-t border-border-subtle",
+                                        )}
+                                      >
+                                        <View className="min-h-14 flex-row items-center gap-3 px-4 py-3">
+                                          <View className="h-8 min-w-10 items-center justify-center rounded-lg bg-subtle px-1.5">
+                                            <Text className="font-mono text-2xs font-semibold text-foreground-muted">
+                                              {item.extension || "FILE"}
+                                            </Text>
+                                          </View>
+                                          <View className="min-w-0 flex-1 gap-0.5">
+                                            <Text
+                                              textRole="body"
+                                              className="font-t3-medium text-foreground"
+                                              numberOfLines={1}
+                                            >
+                                              {item.name}
+                                            </Text>
+                                            {metaParts.length > 0 ? (
+                                              <Text
+                                                textRole="footnote"
+                                                className="text-foreground-muted"
+                                                numberOfLines={1}
+                                              >
+                                                {metaParts.join(" · ")}
+                                              </Text>
+                                            ) : null}
+                                          </View>
+                                          <SymbolView
+                                            name="chevron.right"
+                                            size={16}
+                                            tintColorClassName="accent-chevron"
+                                            type="monochrome"
+                                            weight="semibold"
+                                          />
+                                        </View>
+                                      </RowPressable>
+                                    );
+                                  })}
+                                </ListSection>
+                              ) : null}
+                            </View>
+                          );
+                        })
+                      : null}
+                  </View>
+                );
+              })
+            )}
+
+            {remainingSpaces > 0 ? (
+              <Button
+                tone="secondary"
+                fullWidth
+                label={gt("Scan more projects ({count} remaining)", {
+                  count: String(remainingSpaces),
+                })}
+                onPress={() =>
+                  setScanLimit((current) =>
+                    Math.min(current + INITIAL_SPACES_TO_SCAN, MAX_SPACES_TO_SCAN),
+                  )
+                }
+              />
+            ) : null}
+          </ScrollView>
+        </ScreenContent>
+      </ScreenScrollViewSurface>
     </View>
   );
 }

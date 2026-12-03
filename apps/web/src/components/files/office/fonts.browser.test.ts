@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { sheetFace, wordFonts } from "./fonts";
 
 const notoSansJp = BUNDLED_FONTS.find((face) => face.file === "NotoSansJP-Regular.otf")!;
+const notoSerifSc = BUNDLED_FONTS.find((face) => face.file === "NotoSerifSC-Regular.otf")!;
 const fonts = wordFonts();
 
 describe("wordFonts", () => {
@@ -15,6 +16,14 @@ describe("wordFonts", () => {
 
     expect(bytes?.byteLength).toBe(notoSansJp.byteLength);
   });
+
+  it.each(["华文中宋", "楷体_GB2312", "仿宋_GB2312", "STZhongsong"])(
+    "falls back %s to Noto Serif SC when no host font is available",
+    async (family) => {
+      const bytes = await fonts.resolve(family, false, false)?.();
+      expect(bytes?.byteLength).toBe(notoSerifSc.byteLength);
+    },
+  );
 });
 
 it.each([false, true])(

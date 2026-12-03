@@ -111,9 +111,7 @@ export function officeHostAppFromOperation(
   return "office";
 }
 
-export function officeToolKindFromOperation(
-  operation: OfficeAutomationOperation,
-): CompactOfficeToolKind {
+function officeToolKindFromOperation(operation: OfficeAutomationOperation): CompactOfficeToolKind {
   switch (operation) {
     case "status":
       return "status";

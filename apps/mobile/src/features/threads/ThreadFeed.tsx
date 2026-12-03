@@ -7,6 +7,7 @@ import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { deriveRunDeliverables, type RunDeliverableItem } from "@t3tools/shared/deliverables";
 import {
   extractAllOfficeOperationSteps,
+  normalizeLocalDocumentPath,
   type RunOfficeDocumentOperation,
 } from "@t3tools/shared/officeToolSummary";
 import {
@@ -40,6 +41,7 @@ import {
   enrichedSkillReference,
 } from "../../lib/enrichedLinkPresentation";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
+import { MobileBotAvatar } from "../work/BotAvatar";
 import {
   ThreadContextDivider,
   ThreadStatusLine,
@@ -53,6 +55,7 @@ import {
 import { GuestBubbleTint, GuestMessageName } from "./guestMessageStyle";
 import { ThreadGuestPendingMessage, useThreadGuestShare } from "./ThreadGuestShareBar";
 import { LinkRequestCard } from "./LinkRequestCard";
+import { ScheduledTaskProposalCard } from "./ScheduledTaskProposalCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import {
@@ -74,13 +77,12 @@ import {
   resolveUserMessagePresentation,
 } from "@t3tools/client-runtime/user-message";
 import { canForkProjectedAssistantItem } from "@t3tools/client-runtime/state/thread-workflows";
-import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
-import { formatDiffCount } from "@t3tools/client-runtime/diff-count";
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
   AuthFilesystemReadScope,
   idleCompactionOf,
   isOrchestrationV2WorkActive,
+  type BotAvatar,
   type OrchestrationMessageContext,
   ThreadId,
   type ChatAttachment,
@@ -220,8 +222,6 @@ import {
   type MediaVideoPreviewSource,
 } from "../../lib/videoPreviewSource";
 import { CopyTextButton } from "./CopyTextButton";
-import { getReviewSectionIdForCheckpoint } from "../review/reviewModel";
-import { setReviewSelectedSectionId } from "../review/reviewState";
 import { Menu } from "../../components/ui/Menu";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
 import { useBarInset, useContentTopInset } from "../../components/ui/useBarInset";
@@ -384,10 +384,11 @@ export interface ThreadFeedProps {
   /** Null while the thread's creation is queued: reading detail then caches a not-found as deleted. */
   readonly detailRef: ScopedThreadRef | null;
   readonly threadTitle: string;
+  readonly botPresentation?: { readonly name: string; readonly avatar: BotAvatar } | null;
   readonly workspaceRoot?: string | null;
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   readonly pendingHandoff?: HandoffEndpoints | null;
-  /** Thread states that close the feed: background work, then snooze or settle. */
+  /** Thread states that close the feed, such as background work. */
   readonly statusLines?: ReadonlyArray<ThreadStatusLineModel>;
   readonly contentPresentation: ThreadContentPresentation;
   readonly latestRun: ThreadFeedLatestRun | null;
@@ -414,6 +415,7 @@ export interface ThreadFeedProps {
   readonly skills?: ReadonlyArray<SelectableMarkdownSkill>;
   readonly onUseArtifactTemplate?: (template: CodexArtifactTemplate) => void;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
+  readonly onSideQuestionAssistantText?: (citation: AssistantCitation) => void;
 }
 
 const USER_MESSAGE_COPY_MENU_ACTIONS = [
@@ -1330,6 +1332,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   readonly environmentId: EnvironmentId;
   readonly citationSource?: Pick<AssistantCitation, "threadId" | "messageId">;
   readonly onCiteAssistantText?: (citation: AssistantCitation) => void;
+  readonly onSideQuestionAssistantText?: (citation: AssistantCitation) => void;
   readonly markdownStyles: MarkdownStyleSet;
   readonly linkHandlers: MarkdownLinkHandlers;
   readonly reply?: MarkdownLinkReply | undefined;
@@ -1340,20 +1343,53 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
   const gt = useGT();
   const liveMarkdown = useLiveThreadLinkLabels(props.markdown, props.environmentId);
   const [quoteSelection, setQuoteSelection] = useState<{
+    action: "cite" | "side-question";
     markdown: string;
     selectors: ReturnType<typeof collectMobileAssistantTextSelectors>;
   } | null>(null);
   if (quoteSelection !== null && quoteSelection.markdown !== liveMarkdown) setQuoteSelection(null);
   const quoteChoices = quoteSelection?.selectors ?? [];
-  const cite = ({ selector }: (typeof quoteChoices)[number]) => {
-    if (!props.citationSource || !props.onCiteAssistantText) return;
+  const dispatchSelectionAction = (
+    action: "cite" | "side-question",
+    { selector }: (typeof quoteChoices)[number],
+  ) => {
+    if (!props.citationSource) return;
+    const handler =
+      action === "side-question" ? props.onSideQuestionAssistantText : props.onCiteAssistantText;
+    if (!handler) return;
     setQuoteSelection(null);
-    props.onCiteAssistantText({
+    handler({
       version: 1,
       environmentId: props.environmentId,
       ...props.citationSource,
       ...selector,
     });
+  };
+  const handleTextSelectionAction = (
+    action: "cite" | "side-question",
+    text: string,
+    path: string,
+  ) => {
+    if (!text.trim()) return;
+    if (text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH) {
+      Dialog.alert(
+        gt("Quote is too long"),
+        gt("Select up to {max} characters to cite.", {
+          max: ASSISTANT_CITATION_MAX_TEXT_LENGTH.toLocaleString(),
+        }),
+      );
+      return;
+    }
+    const selectors = collectMobileAssistantTextSelectors(liveMarkdown, path, text);
+    if (selectors.length === 0) {
+      Dialog.alert(
+        gt("Unable to locate quote"),
+        gt("Select more surrounding text to cite its source accurately."),
+      );
+      return;
+    }
+    if (selectors.length === 1) dispatchSelectionAction(action, selectors[0]!);
+    else setQuoteSelection({ action, markdown: liveMarkdown, selectors });
   };
   const models = useModelMentions(props.environmentId, props.markdown);
   const threadIcons = useThreadChipIcons(props.environmentId, liveMarkdown);
@@ -1375,28 +1411,12 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
         markdown={liveMarkdown}
         onCiteText={
           props.onCiteAssistantText && props.citationSource
-            ? (text, path) => {
-                if (!text.trim()) return;
-                if (text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH) {
-                  Dialog.alert(
-                    gt("Quote is too long"),
-                    gt("Select up to {max} characters to cite.", {
-                      max: ASSISTANT_CITATION_MAX_TEXT_LENGTH.toLocaleString(),
-                    }),
-                  );
-                  return;
-                }
-                const selectors = collectMobileAssistantTextSelectors(liveMarkdown, path, text);
-                if (selectors.length === 0) {
-                  Dialog.alert(
-                    gt("Unable to locate quote"),
-                    gt("Select more surrounding text to cite its source accurately."),
-                  );
-                  return;
-                }
-                if (selectors.length === 1) cite(selectors[0]!);
-                else setQuoteSelection({ markdown: liveMarkdown, selectors });
-              }
+            ? (text, path) => handleTextSelectionAction("cite", text, path)
+            : undefined
+        }
+        onSideQuestionText={
+          props.onSideQuestionAssistantText && props.citationSource
+            ? (text, path) => handleTextSelectionAction("side-question", text, path)
             : undefined
         }
         markdownStyles={props.markdownStyles}
@@ -1406,7 +1426,11 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
         skills={props.skills}
         models={models}
       />
-      {quoteChoices.length > 0 && props.onCiteAssistantText ? (
+      {quoteSelection !== null &&
+      quoteChoices.length > 0 &&
+      (quoteSelection.action === "side-question"
+        ? props.onSideQuestionAssistantText
+        : props.onCiteAssistantText) ? (
         <Sheet title={gt("Choose quote source")} onClose={() => setQuoteSelection(null)}>
           <ScrollView
             contentInsetAdjustmentBehavior="automatic"
@@ -1423,7 +1447,7 @@ const AssistantMarkdownContent = memo(function AssistantMarkdownContent(props: {
                     count: choice.count,
                   })}
                   description={`${choice.selector.prefix}${choice.selector.text}${choice.selector.suffix}`}
-                  onPress={() => cite(choice)}
+                  onPress={() => dispatchSelectionAction(quoteSelection.action, choice)}
                 />
               ))}
             </ListSection>
@@ -1439,6 +1463,7 @@ function AssistantMarkdownBlocks(props: {
   readonly markdown: string;
   readonly citationPath?: string;
   readonly onCiteText?: (text: string, path: string) => void;
+  readonly onSideQuestionText?: (text: string, path: string) => void;
   /** The reply's reference definitions, passed down by the enclosing fold. */
   readonly definitions?: ReadonlyArray<string> | undefined;
   readonly markdownStyles: MarkdownStyleSet;
@@ -1505,6 +1530,15 @@ function AssistantMarkdownBlocks(props: {
             props.onCiteText
               ? (text) =>
                   props.onCiteText?.(
+                    text,
+                    `${props.citationPath ?? ""}${blockIndex}:${segmentIndex}`,
+                  )
+              : undefined
+          }
+          onSideQuestionText={
+            props.onSideQuestionText
+              ? (text) =>
+                  props.onSideQuestionText?.(
                     text,
                     `${props.citationPath ?? ""}${blockIndex}:${segmentIndex}`,
                   )
@@ -1979,6 +2013,7 @@ function renderFeedEntry(
     | "environmentId"
     | "onUseArtifactTemplate"
     | "onCiteAssistantText"
+    | "onSideQuestionAssistantText"
     | "skills"
     | "dispatchingMessageId"
     | "onEditPendingMessage"
@@ -2005,7 +2040,6 @@ function renderFeedEntry(
     readonly onToggleWorkRow: (rowId: string, anchorKey?: string, groupId?: string) => void;
     readonly onToggleUserMessage: (rowId: string, anchorKey: string) => void;
     readonly onToggleTurnFold: (runId: RunId) => void;
-    readonly onOpenTurnDiff: (checkpoint: ThreadCheckpointSummary) => void;
     readonly onPressPreview: (source: FilePreviewSource) => void;
     readonly onPlaybackStart: () => void;
     readonly markdownLinkHandlers: MarkdownLinkHandlers;
@@ -2025,6 +2059,7 @@ function renderFeedEntry(
     readonly markdownContentWidth: number;
     readonly contentWidth: number;
     readonly threadTitle: string;
+    readonly botPresentation: { readonly name: string; readonly avatar: BotAvatar } | null;
     readonly workflowOpening: WorkflowOpening | null;
     readonly userMessageGrouping: GroupedThreadFeedRow["userMessageGrouping"];
     readonly m: ReturnType<typeof useMessages>;
@@ -2100,12 +2135,6 @@ function renderFeedEntry(
             onOpenDetails={props.onOpenSetupDetails}
           />
         ) : null}
-        {entry.checkpointSummary ? (
-          <TurnDiffStat
-            checkpoint={entry.checkpointSummary}
-            onOpenTurnDiff={props.onOpenTurnDiff}
-          />
-        ) : null}
       </View>
     );
   }
@@ -2148,6 +2177,12 @@ function renderFeedEntry(
           />
         </MarkdownImageAvailableWidthContext>
       </View>
+    );
+  }
+
+  if (entry.type === "scheduled-task-proposal") {
+    return (
+      <ScheduledTaskProposalCard environmentId={props.environmentId} proposal={entry.proposal} />
     );
   }
 
@@ -2196,14 +2231,6 @@ function renderFeedEntry(
         hasFailure={entry.hasFailure}
         shimmer={entry.shimmer}
         thought={entry.thought}
-        trailing={
-          entry.checkpointSummary ? (
-            <TurnDiffStat
-              checkpoint={entry.checkpointSummary}
-              onOpenTurnDiff={props.onOpenTurnDiff}
-            />
-          ) : null
-        }
         onToggle={() => props.onToggleWorkGroup(entry.groupId, entry.id)}
       />
     );
@@ -2673,6 +2700,76 @@ function renderFeedEntry(
     }
 
     const enterAnimated = isFreshTimestamp(message.createdAt);
+    if (props.botPresentation !== null) {
+      const botBubbleAvailableWidth = Math.max(160, props.markdownContentWidth - 58);
+      return (
+        <Animated.View
+          className={cn(
+            "flex-row items-start gap-2.5",
+            showAssistantMeta && !(message.runId && props.failedRunIds.has(message.runId))
+              ? "mb-4"
+              : "mb-1.5",
+          )}
+          {...(enterAnimated ? { entering: FadeIn.duration(220) } : {})}
+        >
+          <View className="pt-0.5">
+            <MobileBotAvatar avatar={props.botPresentation.avatar} size="xs" />
+          </View>
+          <View className="min-w-0 flex-1">
+            {renderedText.trim().length > 0 ? (
+              <View className="self-start rounded-2xl rounded-tl-md border border-border bg-card px-3.5 py-2.5">
+                <MarkdownImageAvailableWidthContext value={botBubbleAvailableWidth}>
+                  <AssistantMarkdownContent
+                    markdown={renderedText}
+                    environmentId={props.environmentId}
+                    citationSource={{ threadId: props.threadId, messageId: message.id }}
+                    onCiteAssistantText={props.onCiteAssistantText}
+                    onSideQuestionAssistantText={props.onSideQuestionAssistantText}
+                    markdownStyles={styles}
+                    linkHandlers={props.markdownLinkHandlers}
+                    reply={message.projectedItem}
+                    onUseArtifactTemplate={props.onUseArtifactTemplate}
+                    renderImage={props.renderMarkdownImage}
+                    skills={props.skills}
+                  />
+                </MarkdownImageAvailableWidthContext>
+              </View>
+            ) : null}
+            <MessageAttachmentList
+              attachments={attachments}
+              environmentId={props.environmentId}
+              onPressPreview={props.onPressPreview}
+              onPlaybackStart={props.onPlaybackStart}
+            />
+            {showAssistantMeta ? (
+              <AssistantTurnDeliverablesSection
+                environmentId={props.environmentId}
+                officeChanges={message.officeChanges}
+                presentedFiles={message.presentedFiles}
+                onOpenWorkspaceFile={(relativePath) =>
+                  props.markdownLinkHandlers.onLinkPress?.(relativePath)
+                }
+              />
+            ) : null}
+            {showAssistantMeta ? (
+              <View className="mt-1 flex-row items-center gap-1">
+                <CopyTextButton
+                  accessibilityLabel={m(msg("Copy message"))}
+                  text={renderedText}
+                  tintColor={iconSubtleColor}
+                  buttonSize={props.replyActionSize.button}
+                  iconSize={props.replyActionSize.icon}
+                />
+                <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
+                  {timestampLabel}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        </Animated.View>
+      );
+    }
+
     return (
       <Animated.View
         className={cn(
@@ -2690,6 +2787,7 @@ function renderFeedEntry(
               environmentId={props.environmentId}
               citationSource={{ threadId: props.threadId, messageId: message.id }}
               onCiteAssistantText={props.onCiteAssistantText}
+              onSideQuestionAssistantText={props.onSideQuestionAssistantText}
               markdownStyles={styles}
               linkHandlers={props.markdownLinkHandlers}
               reply={message.projectedItem}
@@ -2708,9 +2806,8 @@ function renderFeedEntry(
         {showAssistantMeta ? (
           <AssistantTurnDeliverablesSection
             environmentId={props.environmentId}
-            checkpoint={message.checkpointSummary}
             officeChanges={message.officeChanges}
-            onOpenTurnDiff={props.onOpenTurnDiff}
+            presentedFiles={message.presentedFiles}
             onOpenWorkspaceFile={(relativePath) =>
               props.markdownLinkHandlers.onLinkPress?.(relativePath)
             }
@@ -2859,40 +2956,27 @@ function MobileOfficeOperationSteps(props: {
 
 function AssistantTurnDeliverablesSection(props: {
   readonly environmentId: EnvironmentId;
-  readonly checkpoint: ThreadCheckpointSummary | undefined;
   readonly officeChanges:
     | ReadonlyArray<import("@t3tools/shared/officeToolSummary").RunOfficeDocumentChange>
     | undefined;
-  readonly onOpenTurnDiff: (checkpoint: ThreadCheckpointSummary) => void;
+  readonly presentedFiles:
+    | ReadonlyArray<import("@t3tools/shared/deliverables").PresentedDeliverableFile>
+    | undefined;
   readonly onOpenWorkspaceFile: (relativePath: string) => void;
 }) {
-  const { deliverables, remainingFiles } = deriveRunDeliverables({
+  const { deliverables } = deriveRunDeliverables({
     officeChanges: props.officeChanges,
-    files: props.checkpoint?.files,
+    presentedFiles: props.presentedFiles,
   });
 
-  const remainingCheckpoint =
-    props.checkpoint && remainingFiles.length > 0
-      ? remainingFiles.length === props.checkpoint.files.length
-        ? props.checkpoint
-        : { ...props.checkpoint, files: remainingFiles }
-      : undefined;
-
-  if (!remainingCheckpoint && deliverables.length === 0) return null;
+  if (deliverables.length === 0) return null;
 
   return (
-    <>
-      {remainingCheckpoint ? (
-        <TurnDiffStat checkpoint={remainingCheckpoint} onOpenTurnDiff={props.onOpenTurnDiff} />
-      ) : null}
-      {deliverables.length > 0 ? (
-        <AssistantDeliverablesCard
-          environmentId={props.environmentId}
-          deliverables={deliverables}
-          onOpenWorkspaceFile={props.onOpenWorkspaceFile}
-        />
-      ) : null}
-    </>
+    <AssistantDeliverablesCard
+      environmentId={props.environmentId}
+      deliverables={deliverables}
+      onOpenWorkspaceFile={props.onOpenWorkspaceFile}
+    />
   );
 }
 
@@ -2931,16 +3015,23 @@ function AssistantDeliverablesCard(props: {
   readonly onOpenWorkspaceFile: (relativePath: string) => void;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const [expandedKeys, setExpandedKeys] = useState<Readonly<Record<string, boolean>>>({});
 
   if (props.deliverables.length === 0) return null;
 
   return (
-    <View className="mt-2 gap-1.5">
-      {props.deliverables.map((item) => {
+    <View className="mt-2.5 overflow-hidden rounded-xl border border-border bg-card">
+      {props.deliverables.map((item, index) => {
         const expanded = expandedKeys[item.key] === true;
         const hostLabel = mobileDeliverableHostLabel(item.hostKind, gt);
         const operations = item.officeChange?.operations ?? [];
+        const sizeLabel =
+          item.sizeBytes && item.sizeBytes > 0
+            ? formatAttachmentSize(item.sizeBytes, messages)
+            : null;
+        const openablePath =
+          item.workspaceRelativePath ?? normalizeLocalDocumentPath(item.documentUrl);
         const subtitle =
           item.source === "office"
             ? [
@@ -2952,7 +3043,11 @@ function AssistantDeliverablesCard(props: {
               ]
                 .filter(Boolean)
                 .join(" · ")
-            : [hostLabel, mobileParentDirectoryOf(item.workspaceRelativePath) ?? gt("In workspace")]
+            : [
+                hostLabel,
+                item.description?.trim() || mobileParentDirectoryOf(openablePath ?? undefined),
+                sizeLabel,
+              ]
                 .filter(Boolean)
                 .join(" · ");
         const hasSteps = operations.some((op) => (op.steps?.length ?? 0) > 0);
@@ -2963,29 +3058,32 @@ function AssistantDeliverablesCard(props: {
           }));
 
         return (
-          <View key={item.key} className="rounded-xl border border-border bg-card-alt px-3 py-2">
+          <View
+            key={item.key}
+            className={index > 0 ? "border-t border-border-subtle px-3 py-2.5" : "px-3 py-2.5"}
+          >
             <View className="flex-row items-center gap-2.5">
               <Pressable
                 accessibilityRole="button"
                 accessibilityState={hasSteps ? { expanded } : undefined}
                 accessibilityLabel={
-                  item.workspaceRelativePath
+                  openablePath
                     ? gt("Open {title}", { title: item.title })
                     : `${item.title} · ${subtitle}`
                 }
                 onPress={() => {
-                  if (item.workspaceRelativePath) {
-                    props.onOpenWorkspaceFile(item.workspaceRelativePath);
+                  if (openablePath) {
+                    props.onOpenWorkspaceFile(openablePath);
                   } else if (hasSteps) {
                     toggleSteps();
                   }
                 }}
-                className="min-h-9 flex-1 flex-row items-center gap-2.5"
+                className="min-h-9 flex-1 flex-row items-center gap-3 active:opacity-75"
               >
-                <View className="size-8 shrink-0 items-center justify-center rounded-lg bg-subtle">
+                <View className="size-9 shrink-0 items-center justify-center rounded-lg bg-subtle">
                   <SymbolView
                     name="doc.text"
-                    size={15}
+                    size={16}
                     tintColorClassName="accent-foreground-secondary"
                   />
                 </View>
@@ -3003,12 +3101,12 @@ function AssistantDeliverablesCard(props: {
               </Pressable>
 
               <View className="flex-row items-center gap-1.5">
-                {item.workspaceRelativePath ? (
+                {openablePath ? (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={gt("Open {title}", { title: item.title })}
-                    onPress={() => props.onOpenWorkspaceFile(item.workspaceRelativePath!)}
-                    className="rounded-lg border border-border bg-card px-2.5 py-1 active:opacity-70"
+                    onPress={() => props.onOpenWorkspaceFile(openablePath)}
+                    className="rounded-lg border border-border bg-card-alt px-2.5 py-1 active:opacity-70"
                   >
                     <Text className="font-t3-medium text-xs text-foreground">
                       <T>Open</T>
@@ -3050,35 +3148,6 @@ function AssistantDeliverablesCard(props: {
         );
       })}
     </View>
-  );
-}
-
-function TurnDiffStat(props: {
-  readonly checkpoint: ThreadCheckpointSummary;
-  readonly onOpenTurnDiff: (checkpoint: ThreadCheckpointSummary) => void;
-}) {
-  const { files } = props.checkpoint;
-  const additions = files.reduce((total, file) => total + file.additions, 0);
-  const deletions = files.reduce((total, file) => total + file.deletions, 0);
-  const gt = useGT();
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={gt(
-        "{files, plural, one {Review {files} file changed, {additions} additions, {deletions} deletions} other {Review {files} files changed, {additions} additions, {deletions} deletions}}",
-        { files: files.length, additions, deletions },
-      )}
-      onPress={() => props.onOpenTurnDiff(props.checkpoint)}
-      className="min-h-11 shrink-0 flex-row items-center gap-2 px-2 active:bg-subtle"
-    >
-      <Text className="font-t3-medium text-xs tabular-nums text-adaptive-emerald-700-300">
-        +{formatDiffCount(additions)}
-      </Text>
-      <Text className="font-t3-medium text-xs tabular-nums text-adaptive-rose-700-300">
-        −{formatDiffCount(deletions)}
-      </Text>
-      <SymbolView name="chevron.right" size={12} tintColorClassName="accent-foreground-muted" />
-    </Pressable>
   );
 }
 
@@ -3449,19 +3518,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const [retainedMediaRowId, setRetainedMediaRowId] = useState<string | null>(null);
   const focused = useIsFocused();
   if (!focused && retainedMediaRowId !== null) setRetainedMediaRowId(null);
-  const onOpenTurnDiff = useCallback(
-    (checkpoint: ThreadCheckpointSummary) => {
-      setReviewSelectedSectionId(
-        scopedThreadKey(props.environmentId, props.threadId),
-        getReviewSectionIdForCheckpoint(checkpoint),
-      );
-      navigation.navigate("ThreadReview", {
-        environmentId: props.environmentId,
-        threadId: props.threadId,
-      });
-    },
-    [navigation, props.environmentId, props.threadId],
-  );
   const { themeAppearance } = useAppearancePreferences();
   const copyFeedbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const headerMaterialVisibleRef = useRef(false);
@@ -4092,7 +4148,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setupDetailsOpen,
     disclosureLayout,
     reduceMotion,
+    botPresentation: props.botPresentation ?? null,
     onCiteAssistantText: props.onCiteAssistantText,
+    onSideQuestionAssistantText: props.onSideQuestionAssistantText,
     formatMessageTime,
     worktreeSetup: props.worktreeSetup,
     preparingWorktree: props.preparingWorktree,
@@ -4483,7 +4541,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     if (entry.type === "html-render") {
       return htmlRenderRowHeight(htmlRenderFrameHeight(entry.render, contentWidth));
     }
-    if (workRowSizing.fixedRowHeight === undefined || entry.checkpointSummary) {
+    if (workRowSizing.fixedRowHeight === undefined) {
       return undefined;
     }
     switch (entry.type) {
@@ -4579,6 +4637,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onEditPendingMessage: props.onEditPendingMessage,
             onUseArtifactTemplate: props.onUseArtifactTemplate,
             onCiteAssistantText: props.onCiteAssistantText,
+            onSideQuestionAssistantText: props.onSideQuestionAssistantText,
             threadId: props.threadId,
             copiedRowId,
             expandedWorkRows,
@@ -4593,7 +4652,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             onToggleWorkRow,
             onToggleUserMessage,
             onToggleTurnFold,
-            onOpenTurnDiff,
             onPressPreview,
             onPlaybackStart: onInlinePlaybackStart,
             markdownLinkHandlers,
@@ -4613,6 +4671,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             markdownContentWidth,
             contentWidth,
             threadTitle: props.threadTitle,
+            botPresentation: props.botPresentation ?? null,
             skills: props.skills,
             workspaceRoot: props.workspaceRoot,
             workflowOpening,

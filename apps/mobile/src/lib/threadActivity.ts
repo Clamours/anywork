@@ -4,7 +4,6 @@ import type {
 } from "@t3tools/client-runtime/state/thread-requests";
 import { linkRequestTargetName } from "@t3tools/client-runtime/link-request";
 import { turnItemIsWorkspacePreparation } from "@t3tools/client-runtime/state/turn-item-presentation";
-import type { ThreadCheckpointSummary } from "@t3tools/client-runtime/state/thread-checkpoints";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import {
   isLiveSubagentTurnItem,
@@ -42,6 +41,11 @@ import {
   type T3McpToolLogo,
   type T3McpToolPresentation,
 } from "@t3tools/shared/t3McpToolPresentation";
+import {
+  extractPresentedDeliverablesFromToolOutput,
+  isPresentFilesToolName,
+  type PresentedDeliverableFile,
+} from "@t3tools/shared/deliverables";
 import { resolveT3McpToolPresentation } from "@t3tools/shared/t3McpToolPresentationCopy";
 import type {
   ChatAttachment,
@@ -57,6 +61,7 @@ import type {
   OrchestrationV2UserMessageInputIntent,
   RunAttemptId,
   ScheduledTaskId,
+  ScheduledTaskProposal,
   ThreadOfficeDocument,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -96,6 +101,7 @@ import type { McpAppReference } from "@t3tools/shared/mcpApp";
 import {
   compactDynamicToolOutput,
   htmlRenderFromToolItem,
+  scheduledTaskProposalFromToolItem,
   sentMessageFromToolItem,
   mcpAppFromToolItem,
 } from "@t3tools/shared/toolOutput";
@@ -173,8 +179,8 @@ export interface ThreadFeedMessage {
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly projectedItem?: OrchestrationV2ProjectedTurnItem;
-  readonly checkpointSummary?: ThreadCheckpointSummary;
   readonly officeChanges?: ReadonlyArray<RunOfficeDocumentChange>;
+  readonly presentedFiles?: ReadonlyArray<PresentedDeliverableFile>;
 }
 
 export interface LocalThreadMessage {
@@ -217,6 +223,13 @@ type RawThreadFeedEntry =
       readonly text: string;
     }
   | {
+      readonly type: "scheduled-task-proposal";
+      readonly id: string;
+      readonly createdAt: string;
+      readonly runId: RunId | null;
+      readonly proposal: ScheduledTaskProposal;
+    }
+  | {
       readonly type: "mcp-app";
       readonly id: string;
       readonly createdAt: string;
@@ -230,11 +243,13 @@ type RawThreadFeedEntry =
 
 export type ThreadFeedEntry = ThreadFeedEntryContent & {
   readonly continuesWorkLog?: boolean;
-  readonly checkpointSummary?: ThreadCheckpointSummary;
 };
 
 type ThreadFeedEntryContent =
-  | Extract<RawThreadFeedEntry, { type: "message" | "html-render" | "sent-message" | "mcp-app" }>
+  | Extract<
+      RawThreadFeedEntry,
+      { type: "message" | "html-render" | "sent-message" | "scheduled-task-proposal" | "mcp-app" }
+    >
   | {
       readonly type: "activity-group";
       readonly id: string;
@@ -1300,6 +1315,7 @@ function feedEntryFoldRunId(entry: ThreadFeedEntry, runlessKey: RunId | null): R
   return entry.type === "activity-group" ||
     entry.type === "html-render" ||
     entry.type === "sent-message" ||
+    entry.type === "scheduled-task-proposal" ||
     entry.type === "mcp-app"
     ? (entry.runId ?? runlessKey)
     : null;
@@ -1610,6 +1626,7 @@ function staysOutOfFold(entry: ThreadFeedEntry): boolean {
   return (
     entry.type === "html-render" ||
     entry.type === "sent-message" ||
+    entry.type === "scheduled-task-proposal" ||
     entry.type === "mcp-app" ||
     (entry.type === "activity-group" &&
       entry.activities.some(
@@ -2086,39 +2103,6 @@ export function deriveThreadFeedPresentation(
       ),
     );
   }
-  const checkpointByRunId = new Map<RunId, ThreadCheckpointSummary>();
-  for (const entry of sourceFeed) {
-    if (entry.type === "message" && entry.message.checkpointSummary) {
-      checkpointByRunId.set(entry.message.checkpointSummary.runId, entry.message.checkpointSummary);
-    }
-  }
-  const workRowByRunId = new Map<RunId, number>();
-  for (let index = tailStart; index < result.length; index += 1) {
-    const row = result[index]!;
-    if (
-      (row.type === "run-fold" || row.type === "work-toggle") &&
-      row.runId !== null &&
-      checkpointByRunId.has(row.runId) &&
-      (row.type === "run-fold" || !workRowByRunId.has(row.runId))
-    ) {
-      workRowByRunId.set(row.runId, index);
-    }
-  }
-  for (const [runId, index] of workRowByRunId) {
-    result[index] = { ...result[index]!, checkpointSummary: checkpointByRunId.get(runId)! };
-  }
-  for (let index = tailStart; index < result.length; index += 1) {
-    const row = result[index]!;
-    if (
-      row.type !== "message" ||
-      !row.message.checkpointSummary ||
-      !workRowByRunId.has(row.message.checkpointSummary.runId)
-    )
-      continue;
-    const message = { ...row.message };
-    delete message.checkpointSummary;
-    result[index] = { ...row, message };
-  }
   // Reused rows are final: the user message after them never continues a work log.
   for (let index = tailStart; index < result.length; index += 1) {
     const row = result[index]!;
@@ -2557,7 +2541,6 @@ interface ThreadFeedBuild {
   readonly locale: string | undefined;
   readonly attempts: ReadonlyArray<OrchestrationV2RunAttempt> | undefined;
   readonly nodes: ReadonlyArray<OrchestrationV2ExecutionNode> | undefined;
-  readonly checkpointSummaries: ReadonlyArray<ThreadCheckpointSummary> | undefined;
   readonly officeDocuments: ReadonlyArray<ThreadOfficeDocument> | undefined;
   readonly foldedAnswerRunIdByMessageId: ReadonlyMap<string, RunId | null>;
   readonly delegatedChildrenByRun: ReadonlyMap<RunId, ReadonlySet<string>>;
@@ -2585,30 +2568,6 @@ function setsEqual<T>(left: ReadonlySet<T>, right: ReadonlySet<T>): boolean {
   if (left.size !== right.size) return false;
   for (const value of left) if (!right.has(value)) return false;
   return true;
-}
-
-// Summaries are re-derived whenever messages change, including streamed text,
-// so a new array often holds the same checkpoints.
-function checkpointSummariesEqual(
-  left: ReadonlyArray<ThreadCheckpointSummary> | undefined,
-  right: ReadonlyArray<ThreadCheckpointSummary> | undefined,
-): boolean {
-  if (left === right) return true;
-  if (left === undefined || right === undefined || left.length !== right.length) return false;
-  return left.every((summary, index) => {
-    const other = right[index]!;
-    return (
-      summary.checkpointId === other.checkpointId &&
-      summary.scopeId === other.scopeId &&
-      summary.runId === other.runId &&
-      summary.checkpointTurnCount === other.checkpointTurnCount &&
-      summary.checkpointRef === other.checkpointRef &&
-      summary.completedAt === other.completedAt &&
-      summary.status === other.status &&
-      summary.files === other.files &&
-      summary.assistantMessageId === other.assistantMessageId
-    );
-  });
 }
 
 function mapsEqual<K, V>(left: ReadonlyMap<K, V>, right: ReadonlyMap<K, V>): boolean {
@@ -2662,7 +2621,6 @@ export function buildThreadFeed(
     readonly anchoredMessages?: ReadonlyArray<LocalThreadMessage>;
     readonly attempts?: ReadonlyArray<OrchestrationV2RunAttempt>;
     readonly nodes?: ReadonlyArray<OrchestrationV2ExecutionNode>;
-    readonly checkpointSummaries?: ReadonlyArray<ThreadCheckpointSummary>;
     readonly officeDocuments?: ReadonlyArray<ThreadOfficeDocument>;
     readonly cache?: ThreadFeedCache;
     readonly resolve?: MessageResolver;
@@ -2701,6 +2659,8 @@ export function buildThreadFeed(
   const lastAssistantMessageIdByRunId = new Map<RunId, MessageId>();
   const officeToolChangeItems: Array<OfficeToolChangeItemInput> = [];
   const officeDedupInputs: Array<OfficeDedupTurnItemInput> = [];
+  const presentedFilesByRunId = new Map<RunId, Array<PresentedDeliverableFile>>();
+  const seenPresentedKeysByRunId = new Map<RunId, Set<string>>();
   for (const row of visibleTurnItems) {
     const item = row.item;
     if (item.type === "user_input_request" && item.questionAnswer) {
@@ -2740,6 +2700,30 @@ export function buildThreadFeed(
         output: item.output,
         status: item.status,
       });
+    } else if (
+      item.type === "dynamic_tool" &&
+      item.status === "completed" &&
+      item.runId !== null &&
+      item.toolName &&
+      isPresentFilesToolName(item.toolName)
+    ) {
+      const extracted = extractPresentedDeliverablesFromToolOutput(item.output);
+      if (extracted.length > 0) {
+        let bucket = presentedFilesByRunId.get(item.runId);
+        let seen = seenPresentedKeysByRunId.get(item.runId);
+        if (!bucket || !seen) {
+          bucket = [];
+          seen = new Set<string>();
+          presentedFilesByRunId.set(item.runId, bucket);
+          seenPresentedKeysByRunId.set(item.runId, seen);
+        }
+        for (const file of extracted) {
+          const key = file.relativePath.normalize("NFC").toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          bucket.push(file);
+        }
+      }
     }
   }
   const suppressedOfficeItemIds = suppressedProviderOfficeTurnItemIds(officeDedupInputs);
@@ -2757,7 +2741,6 @@ export function buildThreadFeed(
     previous.locale === locale &&
     previous.attempts === options?.attempts &&
     previous.nodes === options?.nodes &&
-    checkpointSummariesEqual(previous.checkpointSummaries, options?.checkpointSummaries) &&
     officeDocumentsEqual(previous.officeDocuments, options?.officeDocuments) &&
     mapsEqual(previous.foldedAnswerRunIdByMessageId, foldedAnswerRunIdByMessageId) &&
     mapsEqual(previous.lastAssistantMessageIdByRunId, lastAssistantMessageIdByRunId) &&
@@ -2852,6 +2835,23 @@ export function buildThreadFeed(
         createdAt,
         runId: item.runId,
         text: sentMessage,
+      };
+      projectedEntriesCache.set(row, { attemptId, locale, entries: [entry] });
+      entries.push(entry);
+      entryRows.push(index);
+      continue;
+    }
+    const scheduledTaskProposal =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? scheduledTaskProposalFromToolItem(item)
+        : undefined;
+    if (scheduledTaskProposal !== undefined) {
+      const entry: RawThreadFeedEntry = {
+        type: "scheduled-task-proposal",
+        id: `scheduled-task-proposal:${row.visibility}:${row.sourceThreadId}:${row.sourceItemId}`,
+        createdAt,
+        runId: item.runId,
+        proposal: scheduledTaskProposal,
       };
       projectedEntriesCache.set(row, { attemptId, locale, entries: [entry] });
       entries.push(entry);
@@ -2957,31 +2957,21 @@ export function buildThreadFeed(
     if (insertionIndex === -1) entries.push(entry);
     else entries.splice(insertionIndex, 0, entry);
   }
-  const checkpointByMessageId = new Map(
-    (options?.checkpointSummaries ?? [])
-      .filter((checkpoint) => checkpoint.status === "ready" && checkpoint.files.length > 0)
-      .map((checkpoint) => [checkpoint.assistantMessageId, checkpoint]),
-  );
   const grouped = groupAdjacentActivities(
     entries.map((entry) => {
       if (entry.type !== "message" || entry.message.role !== "assistant") return entry;
-      const checkpointSummary = checkpointByMessageId.get(entry.message.id);
-      const validCheckpoint =
-        checkpointSummary && checkpointSummary.runId === entry.message.runId
-          ? checkpointSummary
-          : undefined;
       const runId = entry.message.runId;
-      const officeChanges =
-        runId !== null && lastAssistantMessageIdByRunId.get(runId) === entry.message.id
-          ? officeChangesByRunId.get(runId)
-          : undefined;
-      if (!validCheckpoint && !officeChanges) return entry;
+      const isLastAssistantForRun =
+        runId !== null && lastAssistantMessageIdByRunId.get(runId) === entry.message.id;
+      const officeChanges = isLastAssistantForRun ? officeChangesByRunId.get(runId) : undefined;
+      const presentedFiles = isLastAssistantForRun ? presentedFilesByRunId.get(runId) : undefined;
+      if (!officeChanges && !presentedFiles) return entry;
       return {
         ...entry,
         message: {
           ...entry.message,
-          ...(validCheckpoint ? { checkpointSummary: validCheckpoint } : {}),
           ...(officeChanges && officeChanges.length > 0 ? { officeChanges } : {}),
+          ...(presentedFiles && presentedFiles.length > 0 ? { presentedFiles } : {}),
         },
       };
     }),
@@ -3005,7 +2995,6 @@ export function buildThreadFeed(
             locale,
             attempts: options?.attempts,
             nodes: options?.nodes,
-            checkpointSummaries: options?.checkpointSummaries,
             officeDocuments: options?.officeDocuments,
             foldedAnswerRunIdByMessageId,
             delegatedChildrenByRun,

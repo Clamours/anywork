@@ -28,6 +28,7 @@ export interface DocumentTextSearchCache {
   readonly getOrExtract: (
     absolutePath: string,
     extension: SearchableDocumentExtension,
+    preStat?: { readonly mtimeMs: number; readonly size: number },
   ) => Promise<ReadonlyArray<DocumentTextSegment> | undefined>;
   readonly invalidate: (absolutePath: string) => void;
   readonly clear: () => void;
@@ -40,7 +41,7 @@ const MAX_MATCHES_PER_DOCUMENT = 100;
 const MAX_DISCOVERED_DOCUMENTS = 400;
 const MAX_WALKED_DIRECTORIES = 4_000;
 const DOCUMENT_SEARCH_CONCURRENCY = 4;
-const CACHE_MAX_ENTRIES = 200;
+const CACHE_MAX_ENTRIES = MAX_DISCOVERED_DOCUMENTS;
 const CACHE_MAX_BYTES = 32 * 1024 * 1024;
 const SNIPPET_MAX_LENGTH = 240;
 const SNIPPET_LEADING_CONTEXT = 64;
@@ -61,9 +62,7 @@ const SKIPPED_WALK_DIRS = new Set([
 
 const WORD_CHARACTER = /[\p{Letter}\p{Mark}\p{Number}_]/u;
 
-export function getSearchableDocumentExtension(
-  filePath: string,
-): SearchableDocumentExtension | undefined {
+function getSearchableDocumentExtension(filePath: string): SearchableDocumentExtension | undefined {
   const lower = filePath.toLowerCase();
   for (const extension of SEARCHABLE_DOCUMENT_EXTENSIONS) {
     if (lower.endsWith(extension)) return extension;
@@ -677,7 +676,7 @@ async function extractPdfSegments(absolutePath: string): Promise<DocumentTextSeg
   return segments;
 }
 
-export async function extractDocumentSegments(
+async function extractDocumentSegments(
   absolutePath: string,
   extension: SearchableDocumentExtension,
 ): Promise<ReadonlyArray<DocumentTextSegment>> {
@@ -697,8 +696,22 @@ export async function extractDocumentSegments(
   }
 }
 
-export function createDocumentTextSearchCache(): DocumentTextSearchCache {
+interface InFlightDocumentExtraction {
+  readonly mtimeMs: number;
+  readonly size: number;
+  readonly state: { invalidated: boolean };
+  readonly promise: Promise<ReadonlyArray<DocumentTextSegment>>;
+}
+
+export function createDocumentTextSearchCache(options?: {
+  readonly extract?: (
+    absolutePath: string,
+    extension: SearchableDocumentExtension,
+  ) => Promise<ReadonlyArray<DocumentTextSegment>>;
+}): DocumentTextSearchCache {
   const entries = new Map<string, CachedDocumentEntry>();
+  const inFlight = new Map<string, InFlightDocumentExtraction>();
+  const extract = options?.extract ?? extractDocumentSegments;
   let totalApproxBytes = 0;
 
   const evictOldest = () => {
@@ -712,51 +725,98 @@ export function createDocumentTextSearchCache(): DocumentTextSearchCache {
   };
 
   return {
-    getOrExtract: async (absolutePath, extension) => {
-      let stat: Awaited<ReturnType<typeof NodeFSP.stat>>;
-      try {
-        stat = await NodeFSP.stat(absolutePath);
-      } catch {
-        const existing = entries.get(absolutePath);
-        if (existing) {
-          entries.delete(absolutePath);
-          totalApproxBytes -= existing.approxBytes;
+    getOrExtract: async (absolutePath, extension, preStat) => {
+      let mtimeMs: number;
+      let size: number;
+      if (preStat !== undefined) {
+        mtimeMs = preStat.mtimeMs;
+        size = preStat.size;
+      } else {
+        let stat: Awaited<ReturnType<typeof NodeFSP.stat>>;
+        try {
+          stat = await NodeFSP.stat(absolutePath);
+        } catch {
+          const existing = entries.get(absolutePath);
+          if (existing) {
+            entries.delete(absolutePath);
+            totalApproxBytes -= existing.approxBytes;
+          }
+          return undefined;
         }
-        return undefined;
+        if (!stat.isFile()) {
+          return undefined;
+        }
+        mtimeMs = stat.mtimeMs;
+        size = stat.size;
       }
-      if (!stat.isFile() || stat.size === 0 || stat.size > MAX_DOCUMENT_BYTES) {
+      if (size === 0 || size > MAX_DOCUMENT_BYTES) {
         return undefined;
       }
 
       const cached = entries.get(absolutePath);
-      if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
         entries.delete(absolutePath);
         entries.set(absolutePath, cached);
         return cached.segments;
       }
 
-      const segments = await extractDocumentSegments(absolutePath, extension);
-      let approxBytes = 64;
-      for (const segment of segments) {
-        approxBytes += (segment.text.length + segment.locationLabel.length) * 2 + 24;
+      const existingInFlight = inFlight.get(absolutePath);
+      if (
+        existingInFlight &&
+        !existingInFlight.state.invalidated &&
+        existingInFlight.mtimeMs === mtimeMs &&
+        existingInFlight.size === size
+      ) {
+        return await existingInFlight.promise;
       }
 
-      if (cached) {
-        entries.delete(absolutePath);
-        totalApproxBytes -= cached.approxBytes;
-      }
-      entries.set(absolutePath, {
-        mtimeMs: stat.mtimeMs,
-        size: stat.size,
-        approxBytes,
-        segments,
-      });
-      totalApproxBytes += approxBytes;
-      evictOldest();
-      return segments;
+      const state = { invalidated: false };
+      let record: InFlightDocumentExtraction;
+      const promise = Promise.resolve()
+        .then(() => extract(absolutePath, extension))
+        .then((segments) => {
+          if (!state.invalidated) {
+            let approxBytes = 64;
+            for (const segment of segments) {
+              approxBytes += (segment.text.length + segment.locationLabel.length) * 2 + 24;
+            }
+            const previous = entries.get(absolutePath);
+            if (previous) {
+              entries.delete(absolutePath);
+              totalApproxBytes -= previous.approxBytes;
+            }
+            entries.set(absolutePath, {
+              mtimeMs,
+              size,
+              approxBytes,
+              segments,
+            });
+            totalApproxBytes += approxBytes;
+            evictOldest();
+          }
+          return segments;
+        })
+        .finally(() => {
+          if (inFlight.get(absolutePath) === record) {
+            inFlight.delete(absolutePath);
+          }
+        });
+      record = {
+        mtimeMs,
+        size,
+        state,
+        promise,
+      };
+      inFlight.set(absolutePath, record);
+      return await promise;
     },
 
     invalidate: (absolutePath) => {
+      const pending = inFlight.get(absolutePath);
+      if (pending) {
+        pending.state.invalidated = true;
+        inFlight.delete(absolutePath);
+      }
       const existing = entries.get(absolutePath);
       if (!existing) return;
       entries.delete(absolutePath);
@@ -764,6 +824,10 @@ export function createDocumentTextSearchCache(): DocumentTextSearchCache {
     },
 
     clear: () => {
+      for (const pending of inFlight.values()) {
+        pending.state.invalidated = true;
+      }
+      inFlight.clear();
       entries.clear();
       totalApproxBytes = 0;
     },
@@ -875,7 +939,9 @@ function findSegmentRanges(
 export async function discoverSearchableDocuments(options: {
   readonly cwd: string;
   readonly isIgnored: (relativePath: string) => boolean;
+  readonly signal?: AbortSignal | undefined;
 }): Promise<string[]> {
+  if (options.signal?.aborted) return [];
   const found: string[] = [];
   const queue: string[] = [""];
   let visitedDirs = 0;
@@ -885,12 +951,14 @@ export async function discoverSearchableDocuments(options: {
     found.length < MAX_DISCOVERED_DOCUMENTS &&
     visitedDirs < MAX_WALKED_DIRECTORIES
   ) {
+    if (options.signal?.aborted) return [];
     const currentRel = queue.shift()!;
     visitedDirs += 1;
     const currentAbs = currentRel ? NodePath.join(options.cwd, currentRel) : options.cwd;
     const dirents = await NodeFSP.readdir(currentAbs, { withFileTypes: true }).catch(
       () => undefined,
     );
+    if (options.signal?.aborted) return [];
     if (!dirents) continue;
     dirents.sort((left, right) => String(left.name).localeCompare(String(right.name)));
 
@@ -919,12 +987,13 @@ export async function searchWorkspaceDocuments(options: {
   readonly cache: DocumentTextSearchCache;
   readonly input: Omit<ProjectSearchContentsInput, "cwd">;
   readonly maxMatches: number;
+  readonly signal?: AbortSignal | undefined;
 }): Promise<{
   readonly matches: ProjectContentMatch[];
   readonly truncated: boolean;
   readonly regexFallbackError?: string | undefined;
 }> {
-  if (options.candidatePaths.length === 0 || options.maxMatches <= 0) {
+  if (options.signal?.aborted || options.candidatePaths.length === 0 || options.maxMatches <= 0) {
     return { matches: [], truncated: false };
   }
 
@@ -939,9 +1008,27 @@ export async function searchWorkspaceDocuments(options: {
   let totalCollected = 0;
   let truncated = false;
 
+  const signal = options.signal;
+  let onAbort: (() => void) | undefined;
+  const abortPromise =
+    signal === undefined
+      ? undefined
+      : new Promise<undefined>((resolve) => {
+          if (signal.aborted) {
+            resolve(undefined);
+            return;
+          }
+          onAbort = () => resolve(undefined);
+          signal.addEventListener("abort", onAbort, { once: true });
+        });
+
+  const awaitOrAbort = <T>(promise: Promise<T>): Promise<T | undefined> =>
+    abortPromise === undefined ? promise : Promise.race([promise, abortPromise]);
+
   const worker = async () => {
     const workerRegex = new RegExp(matcherSource, matcherFlags);
     while (true) {
+      if (signal?.aborted) return;
       if (totalCollected > options.maxMatches) {
         truncated = true;
         return;
@@ -955,13 +1042,29 @@ export async function searchWorkspaceDocuments(options: {
       if (!extension) continue;
 
       const absolutePath = NodePath.join(options.cwd, relativePath);
-      const linkStat = await NodeFSP.lstat(absolutePath).catch(() => null);
-      if (!linkStat || !linkStat.isFile() || linkStat.isSymbolicLink()) continue;
-      const segments = await options.cache.getOrExtract(absolutePath, extension);
+      const linkStat = await awaitOrAbort(NodeFSP.lstat(absolutePath).catch(() => null));
+      if (signal?.aborted) return;
+      if (
+        !linkStat ||
+        !linkStat.isFile() ||
+        linkStat.isSymbolicLink() ||
+        linkStat.size === 0 ||
+        linkStat.size > MAX_DOCUMENT_BYTES
+      ) {
+        continue;
+      }
+      const segments = await awaitOrAbort(
+        options.cache.getOrExtract(absolutePath, extension, {
+          mtimeMs: linkStat.mtimeMs,
+          size: linkStat.size,
+        }),
+      );
+      if (signal?.aborted) return;
       if (!segments || segments.length === 0) continue;
 
       const fileMatches: ProjectContentMatch[] = [];
       for (const segment of segments) {
+        if (signal?.aborted) return;
         const ranges = findSegmentRanges(
           segment.text,
           workerRegex,
@@ -999,8 +1102,18 @@ export async function searchWorkspaceDocuments(options: {
     }
   };
 
-  const workerCount = Math.min(DOCUMENT_SEARCH_CONCURRENCY, options.candidatePaths.length);
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  try {
+    const workerCount = Math.min(DOCUMENT_SEARCH_CONCURRENCY, options.candidatePaths.length);
+    await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  } finally {
+    if (signal && onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
+
+  if (signal?.aborted) {
+    return { matches: [], truncated: false };
+  }
 
   const matches: ProjectContentMatch[] = [];
   for (const fileMatches of perFileResults) {

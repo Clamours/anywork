@@ -3,13 +3,19 @@ import {
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   T3_WORK_OFFICE_TOOL_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { PULL_REQUEST_LINKING_INSTRUCTIONS } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  DELIVERABLE_PRESENTATION_INSTRUCTIONS,
+  NON_GIT_WORKSPACE_INSTRUCTIONS,
+  PULL_REQUEST_LINKING_INSTRUCTIONS,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 
 export const PI_T3_MCP_EXTENSION_FILENAME = "pi-t3-mcp-extension.ts";
 
 export const T3_MCP_URL_ENV = "T3_MCP_URL";
 export const T3_MCP_BEARER_ENV = "T3_MCP_BEARER_TOKEN";
 export const T3_PI_RUNTIME_MODE_ENV = "T3_PI_RUNTIME_MODE";
+export const T3_PI_PULL_REQUEST_LINKING_ENV = "T3_PI_PULL_REQUEST_LINKING";
+export const T3_PI_NON_GIT_WORKSPACE_ENV = "T3_PI_NON_GIT_WORKSPACE";
 export const T3_PI_MCP_EXTENSION_PATH_ENV = "T3_PI_MCP_EXTENSION_PATH";
 export const PI_T3_SERVICE_TIER_COMMAND = "t3-service-tier";
 
@@ -26,10 +32,14 @@ import { Type } from "typebox";
 const URL_ENV = ${JSON.stringify(T3_MCP_URL_ENV)};
 const TOKEN_ENV = ${JSON.stringify(T3_MCP_BEARER_ENV)};
 const RUNTIME_MODE_ENV = ${JSON.stringify(T3_PI_RUNTIME_MODE_ENV)};
+const PULL_REQUEST_LINKING_ENV = ${JSON.stringify(T3_PI_PULL_REQUEST_LINKING_ENV)};
+const NON_GIT_WORKSPACE_ENV = ${JSON.stringify(T3_PI_NON_GIT_WORKSPACE_ENV)};
 const EXTENSION_PATH_ENV = ${JSON.stringify(T3_PI_MCP_EXTENSION_PATH_ENV)};
 const ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim())};
 const OFFICE_TOOL_INSTRUCTIONS = ${JSON.stringify(T3_WORK_OFFICE_TOOL_INSTRUCTIONS.trim())};
+const DELIVERABLE_PRESENTATION_INSTRUCTIONS = ${JSON.stringify(DELIVERABLE_PRESENTATION_INSTRUCTIONS)};
 const PULL_REQUEST_LINKING_INSTRUCTIONS = ${JSON.stringify(PULL_REQUEST_LINKING_INSTRUCTIONS)};
+const NON_GIT_WORKSPACE_INSTRUCTIONS = ${JSON.stringify(NON_GIT_WORKSPACE_INSTRUCTIONS)};
 const SERVICE_TIER_COMMAND = ${JSON.stringify(PI_T3_SERVICE_TIER_COMMAND)};
 const PROTOCOL = "2025-06-18";
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
@@ -404,6 +414,7 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     "orchestrator_capabilities",
     "delegate_task",
     "task_status",
+    "present_files",
     "office_status",
     "excel_read",
     "excel_edit",
@@ -547,10 +558,14 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   pi.on("before_agent_start", (event, ctx) => {
     reconcileDiscovery(ctx);
     const hasOfficeTools = catalog.some((tool) => tool.name === "office_status");
+    const pullRequestLinking = env(PULL_REQUEST_LINKING_ENV) !== "0";
+    const nonGitWorkspace = env(NON_GIT_WORKSPACE_ENV) === "1";
     const instructions = [
       ORCHESTRATION_INSTRUCTIONS,
+      DELIVERABLE_PRESENTATION_INSTRUCTIONS,
       ...(hasOfficeTools ? [OFFICE_TOOL_INSTRUCTIONS] : []),
-      PULL_REQUEST_LINKING_INSTRUCTIONS,
+      ...(pullRequestLinking ? [PULL_REQUEST_LINKING_INSTRUCTIONS] : []),
+      ...(nonGitWorkspace ? [NON_GIT_WORKSPACE_INSTRUCTIONS] : []),
     ].join("\\n\\n");
     const sections = event.systemPromptOptions?.sections;
     if (sections && typeof sections === "object" && event.systemPromptOptions?.forceSystemPrompt === undefined) {

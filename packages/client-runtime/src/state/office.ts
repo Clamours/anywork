@@ -26,5 +26,31 @@ export function createOfficeEnvironmentAtoms<R, E>(
       label: "environment-data:office:save",
       tag: WS_METHODS.officeAutomationSave,
     }),
+    runtimeStatus: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:office:runtime-status",
+      tag: WS_METHODS.officeRuntimeStatus,
+      staleTimeMs: 5_000,
+    }),
+    prepareRuntime: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:office:runtime-prepare",
+      tag: WS_METHODS.officeRuntimePrepare,
+    }),
+    installSkills: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:office:runtime-install-skills",
+      tag: WS_METHODS.officeRuntimeInstallSkills,
+    }),
+    removeSkills: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:office:runtime-remove-skills",
+      tag: WS_METHODS.officeRuntimeRemoveSkills,
+    }),
+    setupSandbox: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:office:runtime-setup-sandbox",
+      tag: WS_METHODS.officeRuntimeSetupSandbox,
+    }),
+    listSystemFonts: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:office:list-system-fonts",
+      tag: WS_METHODS.officeListSystemFonts,
+      staleTimeMs: 5 * 60_000,
+    }),
   };
 }

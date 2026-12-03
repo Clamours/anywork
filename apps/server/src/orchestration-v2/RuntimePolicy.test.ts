@@ -18,6 +18,8 @@ import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import { acpPermissionDisposition } from "@t3tools/provider-acp/server/clientPolicy";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as OfficeRuntimeService from "../office/OfficeRuntimeService.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as RuntimePolicy from "./RuntimePolicy.ts";
 
@@ -56,8 +58,6 @@ function makeThread(input: {
     createdAt: input.now,
     updatedAt: input.now,
     archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
     lastVisitedAt: null,
     deletedAt: null,
   };
@@ -78,8 +78,14 @@ const providerInstanceFor = (instanceId: ProviderInstanceId) =>
     },
   }) as ProviderInstance;
 
-const layerWithPolicy = (policy?: ManagedPolicySummary) =>
-  RuntimePolicy.layerFromProjectStore.pipe(
+const layerWithPolicy = (
+  policy?: ManagedPolicySummary,
+  options?: {
+    readonly isGitRepository?: (cwd: string) => Effect.Effect<boolean>;
+    readonly officeRuntimeEnv?: Record<string, string>;
+  },
+) => {
+  const base = RuntimePolicy.layerFromProjectStore.pipe(
     Layer.provide(ServerSettings.layerTest({}, policy)),
     Layer.provide(
       Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
@@ -113,6 +119,28 @@ const layerWithPolicy = (policy?: ManagedPolicySummary) =>
       }),
     ),
   );
+  const withGit =
+    options?.isGitRepository === undefined
+      ? base
+      : base.pipe(
+          Layer.provide(
+            Layer.mock(VcsDriverRegistry.VcsDriverRegistry)({
+              isGitRepository: options.isGitRepository,
+            }),
+          ),
+        );
+  if (options?.officeRuntimeEnv === undefined) {
+    return withGit;
+  }
+  const env = options.officeRuntimeEnv;
+  return withGit.pipe(
+    Layer.provide(
+      Layer.mock(OfficeRuntimeService.OfficeRuntimeService)({
+        getRuntimeEnvironment: () => Effect.succeed(env),
+      }),
+    ),
+  );
+};
 
 const layerTest = layerWithPolicy();
 
@@ -186,5 +214,43 @@ it.layer(
       assert.equal(allowed.runtimeMode, "auto-accept-edits");
       assert.equal(allowed.maxRuntimeMode, "auto-accept-edits");
     }),
+  );
+});
+
+it.layer(
+  layerWithPolicy(undefined, {
+    isGitRepository: (cwd) => Effect.succeed(cwd === "/git-repo"),
+    officeRuntimeEnv: {
+      ANYWORK_OFFICE_PYTHON: "/runtime/venv/bin/python",
+      ANYWORK_OFFICE_SCRIPTS_DIR: "/runtime/scripts",
+    },
+  }),
+)("RuntimePolicyV2 Git workspace detection and Office runtime env", (it) => {
+  it.effect(
+    "marks non-Git workspaces and attaches managed Office runtime env for provider adapters",
+    () =>
+      Effect.gen(function* () {
+        const policy = yield* RuntimePolicy.RuntimePolicyV2;
+        const now = yield* DateTime.now;
+        const nonGit = yield* policy.resolve({
+          thread: makeThread({ now, worktreePath: null, runtimeMode: "full-access" }),
+          modelSelection,
+        });
+        assert.equal(nonGit.isGitRepository, false);
+        assert.deepEqual(nonGit.officeRuntimeEnv, {
+          ANYWORK_OFFICE_PYTHON: "/runtime/venv/bin/python",
+          ANYWORK_OFFICE_SCRIPTS_DIR: "/runtime/scripts",
+        });
+
+        const gitRepo = yield* policy.resolve({
+          thread: makeThread({ now, worktreePath: "/git-repo", runtimeMode: "full-access" }),
+          modelSelection,
+        });
+        assert.equal(gitRepo.isGitRepository, true);
+        assert.deepEqual(gitRepo.officeRuntimeEnv, {
+          ANYWORK_OFFICE_PYTHON: "/runtime/venv/bin/python",
+          ANYWORK_OFFICE_SCRIPTS_DIR: "/runtime/scripts",
+        });
+      }),
   );
 });

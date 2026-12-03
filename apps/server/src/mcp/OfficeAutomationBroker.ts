@@ -520,7 +520,7 @@ function formatOfficePromptContext(
   return `<office_context>\n${lines.join("\n")}\n</office_context>`;
 }
 
-export const make = Effect.gen(function* OfficeAutomationBrokerMake() {
+const make = Effect.gen(function* OfficeAutomationBrokerMake() {
   const random = yield* SecureRandom.SecureRandom;
   const bootId = (yield* random.uuidV4()).slice(0, 8);
   const pathApi = yield* Path.Path;

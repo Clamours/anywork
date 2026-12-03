@@ -91,6 +91,20 @@ describe("Codex device context", () => {
     NodeAssert.ok(tools(true).includes(T3_WORK_OFFICE_TOOL_INSTRUCTIONS));
     NodeAssert.ok(!tools(false).includes("## AnyWork for Microsoft Office"));
   });
+
+  it("omits PR linking and adds scratchpad guidance for non-Git workspaces", () => {
+    const nonGit = runtimeInstructions({
+      model: "gpt-6.1-sol",
+      pullRequestLinking: false,
+      nonGitWorkspace: true,
+    });
+    NodeAssert.ok(nonGit.includes("<runtime_info>"));
+    NodeAssert.ok(!nonGit.includes("<pull_request_linking>"));
+    NodeAssert.ok(nonGit.includes("<workspace_scratchpad>"));
+    NodeAssert.ok(nonGit.includes(".anywork/tmp"));
+    NodeAssert.ok(nonGit.includes("present_files"));
+    NodeAssert.ok(Buffer.byteLength(nonGit, "utf8") <= CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES);
+  });
 });
 
 function runtimeInstructions(runtime: Parameters<typeof buildCodexAdditionalContext>[0]) {

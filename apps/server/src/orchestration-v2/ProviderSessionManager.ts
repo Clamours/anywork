@@ -2,6 +2,7 @@ import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import {
+  botExposesReadOnlyConnectorToolsDirectly,
   isOrchestrationV2WorkActive,
   ModelSelection,
   type OrchestrationV2AppThread,
@@ -53,7 +54,9 @@ import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.
 import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ServerSettings from "../serverSettings.ts";
+import * as BotStore from "../bots/BotStore.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import * as OfficeAutomationBroker from "../mcp/OfficeAutomationBroker.ts";
 import * as EventSink from "./EventSink.ts";
 import * as CommandOutputHub from "./CommandOutputHub.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -578,6 +581,23 @@ export const layerWithOptions = (
       const isMcpCredentialReserved = (threadId: ThreadId, mcpCredentialId: string) =>
         (mcpCredentialReservations.get(mcpReservationKey(threadId, mcpCredentialId)) ?? 0) > 0;
       const mcpPrepareLock = yield* KeyedLock.make<ThreadId>();
+      const botStoreOpt = yield* Effect.serviceOption(BotStore.BotStore);
+      const officeBrokerOpt = yield* Effect.serviceOption(
+        OfficeAutomationBroker.OfficeAutomationBroker,
+      );
+      const setsEqual = <T>(
+        left: ReadonlySet<T> | null | undefined,
+        right: ReadonlySet<T> | null | undefined,
+      ): boolean => {
+        const a = left ?? null;
+        const b = right ?? null;
+        if (a === b) return true;
+        if (a === null || b === null || a.size !== b.size) return false;
+        for (const item of a) {
+          if (!b.has(item)) return false;
+        }
+        return true;
+      };
       /** Serialize prepares per thread so concurrent rotations cannot revoke each other's credentials. */
       const prepareMcpSession = (
         threadId: ThreadId,
@@ -592,17 +612,44 @@ export const layerWithOptions = (
               Effect.gen(function* () {
                 // Live providers build MCP clients once; reuse credentials across workspace handoffs.
                 const {
-                  browser: browserToolsAvailable,
-                  office: officeToolsAvailable,
+                  browser: rawBrowserToolsAvailable,
+                  office: rawOfficeToolsAvailable,
                   device: deviceToolsAvailable,
-                  isolateNativeMcp,
+                  isolateNativeMcp: rawIsolateNativeMcp,
                 } = yield* agentAccessSettings(threadId);
+                const botOpt = Option.isNone(botStoreOpt)
+                  ? Option.none()
+                  : yield* botStoreOpt.value
+                      .resolveBotForThread(threadId)
+                      .pipe(Effect.orElseSucceed(() => Option.none()));
+                const bot =
+                  Option.isSome(botOpt) && botOpt.value.status !== "archived"
+                    ? botOpt.value
+                    : undefined;
+                const browserToolsAvailable =
+                  rawBrowserToolsAvailable && (bot?.toolkitPolicy.browser ?? true);
+                const officeToolsAvailable =
+                  rawOfficeToolsAvailable && (bot?.toolkitPolicy.office ?? true);
+                const isolateNativeMcp = rawIsolateNativeMcp || (bot?.isolateNativeMcp ?? false);
+                const allowedConnectorIds =
+                  bot?.connectorPolicy.mode === "allowlist"
+                    ? new Set(bot.connectorPolicy.connectorIds)
+                    : null;
+                const exposeReadOnlyConnectorToolsDirectly =
+                  bot !== undefined &&
+                  botExposesReadOnlyConnectorToolsDirectly(bot.connectorPolicy);
+
                 const capabilities = new Set<
                   import("../mcp/McpInvocationContext.ts").McpCapability
-                >(["orchestration", "worktree", "pull-requests", "issues"]);
+                >();
+                if (bot?.toolkitPolicy.orchestration ?? true) capabilities.add("orchestration");
+                if (bot?.toolkitPolicy.worktree ?? true) capabilities.add("worktree");
+                if (bot?.toolkitPolicy.pullRequests ?? true) capabilities.add("pull-requests");
+                if (bot?.toolkitPolicy.issues ?? true) capabilities.add("issues");
                 if (browserToolsAvailable) capabilities.add("preview");
                 if (officeToolsAvailable) capabilities.add("office");
                 if (deviceToolsAvailable) capabilities.add("device");
+                if (bot !== undefined) capabilities.add("bot-memory");
                 const backgroundWait = yield* registry.get(providerInstanceId).pipe(
                   Effect.flatMap((adapter) => adapter.getCapabilities()),
                   Effect.map((adapter) => adapter.tools.supportsBackgroundWait === true),
@@ -630,16 +677,30 @@ export const layerWithOptions = (
                         ),
                       ),
                     );
+                  const capabilitiesMatch =
+                    resolved !== undefined &&
+                    resolved.capabilities.has("preview") === capabilities.has("preview") &&
+                    resolved.capabilities.has("office") === capabilities.has("office") &&
+                    resolved.capabilities.has("device") === capabilities.has("device") &&
+                    resolved.capabilities.has("orchestration") ===
+                      capabilities.has("orchestration") &&
+                    resolved.capabilities.has("worktree") === capabilities.has("worktree") &&
+                    resolved.capabilities.has("pull-requests") ===
+                      capabilities.has("pull-requests") &&
+                    resolved.capabilities.has("issues") === capabilities.has("issues") &&
+                    resolved.capabilities.has("bot-memory") === capabilities.has("bot-memory") &&
+                    // A failed capability read cannot tell that the live credential is wrong.
+                    (Option.isNone(backgroundWait) ||
+                      resolved.capabilities.has("background-wait") === backgroundWait.value);
                   if (
                     resolved !== undefined &&
                     resolved.thread.threadId === threadId &&
                     resolved.thread.providerInstanceId === providerInstanceId &&
-                    resolved.capabilities.has("preview") === browserToolsAvailable &&
-                    resolved.capabilities.has("office") === officeToolsAvailable &&
-                    resolved.capabilities.has("device") === deviceToolsAvailable &&
-                    // A failed capability read cannot tell that the live credential is wrong.
-                    (Option.isNone(backgroundWait) ||
-                      resolved.capabilities.has("background-wait") === backgroundWait.value) &&
+                    capabilitiesMatch &&
+                    resolved.thread.botId === bot?.id &&
+                    setsEqual(resolved.allowedConnectorIds, allowedConnectorIds) &&
+                    (resolved.exposeReadOnlyConnectorToolsDirectly === true) ===
+                      exposeReadOnlyConnectorToolsDirectly &&
                     // A credential issued while the lineage read failed is replaced once it works.
                     (resolved.thread.subagent === true) === subagent
                   ) {
@@ -656,7 +717,11 @@ export const layerWithOptions = (
                   providerInstanceId,
                   browserToolsAvailable,
                   capabilities,
+                  replaceCapabilities: true,
                   subagent,
+                  ...(bot !== undefined ? { botId: bot.id } : {}),
+                  allowedConnectorIds,
+                  exposeReadOnlyConnectorToolsDirectly,
                 });
                 yield* mcpSessions.set({
                   ...credential.config,
@@ -667,6 +732,14 @@ export const layerWithOptions = (
                       Effect.map(delegatedTaskWillWake),
                       Effect.orElseSucceed(() => false),
                     ),
+                  hasConnectedOfficeHost:
+                    Option.isNone(officeBrokerOpt) ||
+                    typeof officeBrokerOpt.value.listHosts !== "function"
+                      ? Effect.succeed(false)
+                      : officeBrokerOpt.value.listHosts(credential.config.environmentId).pipe(
+                          Effect.map((hosts) => hosts.length > 0),
+                          Effect.orElseSucceed(() => false),
+                        ),
                 });
                 reserveMcpCredential(threadId, credential.config.providerSessionId);
                 return { mcpCredentialId: credential.config.providerSessionId, issued: true };

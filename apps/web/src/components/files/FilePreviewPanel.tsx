@@ -184,6 +184,7 @@ interface FilePreviewPanelProps {
   onPendingChange: (relativePath: string, pending: boolean) => void;
   selectedFilePending: boolean;
   workspaceMutationId: string | null;
+  onSendOfficeSelection?: ((payload: OfficeSelectionPayload) => void) | undefined;
   hideExplorer?: boolean | undefined;
   onClose?: (() => void) | undefined;
 }
@@ -373,7 +374,7 @@ function WorkspaceAssetSaveAction(props: {
           .finally(() => setSaving(false));
       }}
     >
-      <DownloadIcon className="size-3.5" />
+      <DownloadIcon className="size-4" />
     </FileSurfaceAction>
   );
 }
@@ -498,6 +499,7 @@ function WorkspaceDocumentPreview(props: {
   readonly name: string;
   readonly workspaceMutationId: string | null;
   readonly refreshRevision: number;
+  readonly onSendOfficeSelection?: ((payload: OfficeSelectionPayload) => void) | undefined;
 }) {
   const resource =
     props.draft || props.threadRef === null
@@ -544,6 +546,7 @@ function WorkspaceDocumentPreview(props: {
       sizeBytes={0}
       asset={{ environmentId: props.environmentId, resource }}
       threadRef={props.threadRef ?? undefined}
+      onSendOfficeSelection={props.onSendOfficeSelection}
       hideHeader
     />
   );
@@ -1170,7 +1173,7 @@ function MarkdownMoreActionsMenu(props: { readonly fileName: string; readonly co
                   variant="ghost"
                   size="icon-sm"
                 >
-                  <MoreHorizontalIcon className="size-3.5" />
+                  <MoreHorizontalIcon className="size-4" />
                 </Button>
               }
             />
@@ -1296,6 +1299,7 @@ export default function FilePreviewPanel({
   onPendingChange,
   selectedFilePending,
   workspaceMutationId,
+  onSendOfficeSelection,
   hideExplorer = false,
   onClose,
 }: FilePreviewPanelProps) {
@@ -1673,7 +1677,7 @@ export default function FilePreviewPanel({
             className="min-w-0 flex-1"
             data-file-breadcrumbs
           >
-            <div className="flex h-full w-max min-w-full items-center text-xs">
+            <div className="flex h-full w-max min-w-full items-center text-sm">
               <FileBreadcrumbs
                 cwd={cwd}
                 environmentId={environmentId}
@@ -1706,7 +1710,7 @@ export default function FilePreviewPanel({
           ) : null}
           {canOpenInDefaultApp ? (
             <FileSurfaceAction label={gt("Open in default app")} onPress={handleOpenInDefaultApp}>
-              <ExternalLinkIcon className="size-3.5" />
+              <ExternalLinkIcon className="size-4" />
             </FileSurfaceAction>
           ) : null}
           {workspaceDocumentDownloadResource !== null &&
@@ -1733,11 +1737,11 @@ export default function FilePreviewPanel({
               }}
             >
               {renderedMode === "markdown" || rendered ? (
-                <Code2Icon className="size-3.5" />
+                <Code2Icon className="size-4" />
               ) : renderedMode === "table" ? (
-                <Table2Icon className="size-3.5" />
+                <Table2Icon className="size-4" />
               ) : (
-                <EyeIcon className="size-3.5" />
+                <EyeIcon className="size-4" />
               )}
             </FileSurfaceAction>
           ) : null}
@@ -1753,7 +1757,7 @@ export default function FilePreviewPanel({
               pressed={wordWrap}
               onPress={() => setWordWrapOverride(!wordWrap)}
             >
-              <WrapTextIcon className="size-3.5" />
+              <WrapTextIcon className="size-4" />
             </FileSurfaceAction>
           ) : null}
           {canOpenInBrowser ? (
@@ -1761,7 +1765,7 @@ export default function FilePreviewPanel({
               label={gt("Open file in preview browser")}
               onPress={handleOpenInBrowser}
             >
-              <Globe2 className="size-3.5" />
+              <Globe2 className="size-4" />
             </FileSurfaceAction>
           ) : null}
           {!hideExplorer && !isHostFile && previewPath !== null ? (
@@ -1770,12 +1774,12 @@ export default function FilePreviewPanel({
               pressed={explorerOpen}
               onPress={toggleExplorer}
             >
-              <FolderTree className="size-3.5" />
+              <FolderTree className="size-4" />
             </FileSurfaceAction>
           ) : null}
           {onClose ? (
             <FileSurfaceAction label={gt("Close preview")} onPress={onClose}>
-              <XIcon className="size-3.5" />
+              <XIcon className="size-4" />
             </FileSurfaceAction>
           ) : null}
         </div>
@@ -1830,6 +1834,7 @@ export default function FilePreviewPanel({
               asset={{ environmentId, attachmentId: attachment.id }}
               htmlRender={attachment.htmlRender === true}
               threadRef={threadRef ?? undefined}
+              onSendOfficeSelection={onSendOfficeSelection}
             />
           ) : relativePath && isVideo && absolutePath ? (
             <WorkspaceVideoPreview
@@ -1913,6 +1918,7 @@ export default function FilePreviewPanel({
               refreshRevision={fileRefreshRevision}
               headerSlot={officeHeaderSlot}
               onPendingChange={onPendingChange}
+              onSendOfficeSelection={onSendOfficeSelection}
             />
           ) : relativePath &&
             absolutePath &&
@@ -1928,6 +1934,7 @@ export default function FilePreviewPanel({
               name={relativePath.split(/[\\/]/).at(-1) || relativePath}
               workspaceMutationId={workspaceMutationId}
               refreshRevision={fileRefreshRevision}
+              onSendOfficeSelection={onSendOfficeSelection}
             />
           ) : relativePath && file.error && file.data === null ? (
             <div
@@ -2130,7 +2137,7 @@ export function WorkspaceLargeTextPreview(props: {
   return (
     <>
       <div className={FILE_SURFACE_SUBHEADER_CLASS}>
-        <span className="min-w-0 flex-1 text-xs text-muted-foreground">
+        <span className="min-w-0 flex-1 text-sm text-muted-foreground">
           <T>Full file</T>
         </span>
         <FileSurfaceAction
@@ -2143,7 +2150,7 @@ export function WorkspaceLargeTextPreview(props: {
               .catch(showError);
           }}
         >
-          {isCopied ? <CheckIcon className="size-3.5" /> : <CopyIcon className="size-3.5" />}
+          {isCopied ? <CheckIcon className="size-4" /> : <CopyIcon className="size-4" />}
         </FileSurfaceAction>
         <FileSurfaceAction
           label={saving ? gt("Preparing file…") : gt("Save file")}
@@ -2166,7 +2173,7 @@ export function WorkspaceLargeTextPreview(props: {
               .finally(() => setSaving(false));
           }}
         >
-          <DownloadIcon className="size-3.5" />
+          <DownloadIcon className="size-4" />
         </FileSurfaceAction>
       </div>
       <Suspense

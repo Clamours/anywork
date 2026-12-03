@@ -866,6 +866,14 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     },
   ],
   [
+    "Present\nPresenting\nPresented\ndeliverable files",
+    {
+      detail: msg(
+        "{status, select, inProgress {Presenting deliverable files} completed {Presented deliverable files} failed {Failed to present deliverable files} declined {Declined to present deliverable files} stopped {Stopped presenting deliverable files} other {Presenting deliverable files}}",
+      ),
+    },
+  ],
+  [
     "Send\nSending\nSent\na message",
     {
       detail: msg(
@@ -974,6 +982,22 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
     {
       detail: msg(
         "{status, select, inProgress {Running PowerPoint script} completed {Ran PowerPoint script} failed {Failed to run PowerPoint script} declined {Declined to run PowerPoint script} stopped {Stopped running PowerPoint script} other {Running PowerPoint script}}",
+      ),
+    },
+  ],
+  [
+    "Render\nRendering\nRendered\nOffice document preview",
+    {
+      detail: msg(
+        "{status, select, inProgress {Rendering Office document preview} completed {Rendered Office document preview} failed {Failed to render Office document preview} declined {Declined to render Office document preview} stopped {Stopped rendering Office document preview} other {Rendering Office document preview}}",
+      ),
+    },
+  ],
+  [
+    "Validate\nValidating\nValidated\nOffice document",
+    {
+      detail: msg(
+        "{status, select, inProgress {Validating Office document} completed {Validated Office document} failed {Failed to validate Office document} declined {Declined to validate Office document} stopped {Stopped validating Office document} other {Validating Office document}}",
       ),
     },
   ],

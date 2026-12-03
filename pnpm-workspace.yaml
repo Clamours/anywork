@@ -117,6 +117,7 @@ overrides:
   "@ff-labs/fff-node": 0.11.0
   "@legendapp/list": 3.7.3
   "@pierre/diffs": 1.7.0-beta.4
+  "@betteroffice/docx": "file:apps/web/deps/betteroffice-docx-0.5.1-anywork-25807c4c.tgz"
   "@betteroffice/docx-react": 0.5.1
   "@react-native-ai/apple": 0.12.0
   "@react-native-menu/menu": 2.0.0

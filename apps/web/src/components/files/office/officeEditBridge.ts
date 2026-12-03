@@ -1,9 +1,17 @@
 import type { CellRange } from "@betteroffice/xlsx/headless";
-import type { ScopedThreadRef } from "@t3tools/contracts";
 import { msg } from "gt-react";
 import { toastManager } from "~/components/ui/toast";
-import { resolveComposerDraftKey, useComposerDraftStore } from "~/composerDraftStore";
+import {
+  resolveComposerDraftKey,
+  useComposerDraftStore,
+  type ComposerImageAttachment,
+  type ComposerThreadTarget,
+} from "~/composerDraftStore";
 import { m } from "~/i18n/messages";
+import { reviewCommentContextReference } from "~/lib/composerContextRecords";
+import { formatInlineContextReference } from "~/lib/composerContextReferences";
+import type { ReviewCommentContext } from "~/reviewCommentContext";
+import type { OfficeBatchImage } from "./officeEditRequest.logic";
 
 function columnName(col: number): string {
   let n = col + 1;
@@ -17,13 +25,25 @@ function columnName(col: number): string {
 }
 
 export interface OfficeSelectionPayload {
-  /** Human-readable reference label (e.g., "deck.pptx · Page 2" or "budget.xlsx · Sheet1!B2:E10"). */
+  /** Human-readable reference label (e.g., "deck.pptx · Slide 2" or "budget.xlsx · Sheet1!B2:E10"). */
   readonly label: string;
-  /** Structured markdown/text snippet inserted into the chat composer. */
+  /** Structured markdown/text snippet inserted into the chat composer when no reviewComments are attached. */
   readonly promptSnippet: string;
-  /** Optional cropped PNG region captured in Free Region Select mode. */
+  /** Structured T3 review comments carrying exact document location, context, and edit instructions. */
+  readonly reviewComments?: ReadonlyArray<ReviewCommentContext> | undefined;
+  /** Optional cropped PNG regions captured from one or more slide elements or marquee selections. */
+  readonly images?: ReadonlyArray<OfficeBatchImage> | undefined;
+  /** Legacy single cropped PNG region (e.g., from PDF marquee selection). */
   readonly imageBlob?: Blob | undefined;
   readonly imageFileName?: string | undefined;
+  /** When true, immediately sends the composed edit request to the active chat thread (falling back to draft if sending is unavailable). */
+  readonly autoSend?: boolean | undefined;
+}
+
+export interface OfficeSelectionDraftResult {
+  readonly prompt: string;
+  readonly images: ReadonlyArray<ComposerImageAttachment>;
+  readonly reviewComments: ReadonlyArray<ReviewCommentContext>;
 }
 
 export interface OfficeEditorHandle {
@@ -52,7 +72,7 @@ export const OFFICE_MIME_BY_KIND = {
   pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 } as const;
 
-export const OFFICE_EDITOR_SURFACE_SELECTOR = "[data-office-editor-surface], [data-bo-editor]";
+const OFFICE_EDITOR_SURFACE_SELECTOR = "[data-office-editor-surface], [data-bo-editor]";
 
 /** Returns true when a DOM target (or active focus) is inside a mounted Office editor surface. */
 export function isInOfficeEditorSurface(target: EventTarget | null): boolean {
@@ -72,43 +92,80 @@ export function isInOfficeEditorSurface(target: EventTarget | null): boolean {
   return false;
 }
 
-/** Inserts an Office/PDF/Canvas selection snippet (and optional cropped PNG image) into the active thread composer. */
+function formatOfficeReviewPromptLines(
+  reviewComments: ReadonlyArray<ReviewCommentContext>,
+): string {
+  return reviewComments
+    .map((comment, index) => {
+      const ref = formatInlineContextReference(reviewCommentContextReference(comment));
+      const prefix = reviewComments.length > 1 ? `${index + 1}. ` : "";
+      const instruction = comment.text.trim();
+      return instruction ? `${prefix}${ref} ${instruction}` : `${prefix}${ref}`;
+    })
+    .join("\n");
+}
+
+/** Inserts an Office/PDF/Canvas selection snippet (and optional structured review comments / PNG crops) into the active thread composer. */
 export function sendOfficeSelectionToComposer(
-  threadRef: ScopedThreadRef,
+  target: ComposerThreadTarget,
   payload: OfficeSelectionPayload,
-): void {
+  options?: { readonly silent?: boolean | undefined },
+): OfficeSelectionDraftResult {
   const store = useComposerDraftStore.getState();
-  const draftKey = resolveComposerDraftKey(store, threadRef);
+  const draftKey = resolveComposerDraftKey(store, target);
   const current = (draftKey ? store.draftsByThreadKey[draftKey]?.prompt : undefined) ?? "";
+
+  const reviewComments = payload.reviewComments ?? [];
+  for (const comment of reviewComments) {
+    store.addReviewComment(target, comment);
+  }
+
+  const insertedText =
+    reviewComments.length > 0
+      ? formatOfficeReviewPromptLines(reviewComments)
+      : payload.promptSnippet;
   const nextPrompt = current.trim()
-    ? `${current.trimEnd()}\n\n${payload.promptSnippet}\n`
-    : `${payload.promptSnippet}\n`;
-  store.setPrompt(threadRef, nextPrompt);
-  if (payload.imageBlob) {
-    const imageName = payload.imageFileName ?? "region.png";
-    const file = new File([payload.imageBlob], imageName, { type: "image/png" });
+    ? `${current.trimEnd()}\n\n${insertedText}\n`
+    : `${insertedText}\n`;
+  store.setPrompt(target, nextPrompt);
+
+  const incomingImages: ReadonlyArray<OfficeBatchImage> =
+    payload.images && payload.images.length > 0
+      ? payload.images
+      : payload.imageBlob
+        ? [{ blob: payload.imageBlob, fileName: payload.imageFileName ?? "region.png" }]
+        : [];
+  const attachedImages: ComposerImageAttachment[] = [];
+  for (const [index, entry] of incomingImages.entries()) {
+    const file = new File([entry.blob], entry.fileName, { type: "image/png" });
     const previewUrl = URL.createObjectURL(file);
-    const added = store.addImage(threadRef, {
+    const candidate: ComposerImageAttachment = {
       type: "image",
-      id: `office-region:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
-      name: imageName,
+      id: `office-region:${Date.now()}:${index}:${Math.random().toString(36).slice(2, 8)}`,
+      name: entry.fileName,
       mimeType: "image/png",
       sizeBytes: file.size,
       previewUrl,
       file,
-    });
-    if (!added) {
+    };
+    const added = store.addImage(target, candidate);
+    if (added) {
+      attachedImages.push(candidate);
+    } else {
       URL.revokeObjectURL(previewUrl);
     }
   }
-  toastManager.add({
-    type: "success",
-    title: m(msg("Added selection to chat")),
-    description: payload.label,
-  });
+  if (!options?.silent) {
+    toastManager.add({
+      type: "success",
+      title: m(msg("Added selection to chat")),
+      description: payload.label,
+    });
+  }
+  return { prompt: nextPrompt, images: attachedImages, reviewComments };
 }
 
-export function formatCellA1(row: number, col: number): string {
+function formatCellA1(row: number, col: number): string {
   return `${columnName(col)}${row + 1}`;
 }
 

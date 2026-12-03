@@ -23,9 +23,6 @@ export const OFFICE_AUTOMATION_MAX_PPT_EDIT_OPS = 40;
 export const OFFICE_AUTOMATION_MAX_PPT_TABLE_CELL_EDITS = 200;
 export const OFFICE_AUTOMATION_MAX_SCRIPT_CHARS = 32_000;
 export const OFFICE_AUTOMATION_MAX_SCRIPT_RESULT_CHARS = 100_000;
-export const OFFICE_AUTOMATION_MAX_WORD_SCRIPT_CHARS = OFFICE_AUTOMATION_MAX_SCRIPT_CHARS;
-export const OFFICE_AUTOMATION_MAX_WORD_SCRIPT_RESULT_CHARS =
-  OFFICE_AUTOMATION_MAX_SCRIPT_RESULT_CHARS;
 export const OFFICE_AUTOMATION_MAX_PPT_FILE_BYTES = 10 * 1024 * 1024;
 export const OFFICE_AUTOMATION_MAX_PPT_BASE64_CHARS = 14_000_000;
 
@@ -1583,7 +1580,7 @@ export const WordExecuteScriptInput = Schema.Struct({
       "Short user-facing summary of what the script will do (shown in the Office task pane approval card).",
   }),
   script: TrimmedNonEmptyString.check(
-    Schema.isMaxLength(OFFICE_AUTOMATION_MAX_WORD_SCRIPT_CHARS),
+    Schema.isMaxLength(OFFICE_AUTOMATION_MAX_SCRIPT_CHARS),
   ).annotate({
     description:
       "Async JavaScript function body executing inside Word.run(async (context) => { ... }) with parameters (context, Word, args). Call `await context.sync()` after loading properties and `return` a JSON-serializable result.",

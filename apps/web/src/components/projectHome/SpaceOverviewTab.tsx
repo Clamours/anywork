@@ -9,7 +9,6 @@ import {
   PROJECT_INSTRUCTIONS_FILE_MAX_BYTES,
   ThreadId,
   type EnvironmentId,
-  type ProjectEntry,
   type ProjectInstructionMirror,
   type ProjectTrackedOutputEntry,
   type ScopedThreadRef,
@@ -19,7 +18,7 @@ import {
   deliverableCategoryForHostApp,
   deliverableExtensionOf,
 } from "@t3tools/shared/deliverables";
-import { filePreviewKind, officePreviewKind } from "@t3tools/shared/filePreview";
+import { filePreviewKind } from "@t3tools/shared/filePreview";
 import {
   isHttpDocumentUrl,
   normalizeLocalDocumentPath,
@@ -55,6 +54,7 @@ import { BackgroundThreadContext } from "../chat/backgroundThread";
 import ChatView from "../ChatView";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { SettingsGroup } from "../settings/SettingsGroup";
+import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
@@ -69,6 +69,7 @@ import {
 import { WorkExpandableSearch } from "../work/WorkPageChrome";
 import {
   filterAndSortOutputItems,
+  resolveOutputPreviewPath,
   toOutputFileItems,
   type OutputCategory,
   type OutputFileItem,
@@ -179,7 +180,6 @@ function SpaceInlineComposer(props: {
 export function SpaceOverviewTab(props: {
   readonly target: ProjectHomeTarget;
   readonly trackedOutputs: ReadonlyArray<ProjectTrackedOutputEntry>;
-  readonly workspaceEntries: ReadonlyArray<ProjectEntry>;
   readonly refreshRevision?: string | null | undefined;
   readonly canWrite: boolean;
   readonly canManageFiles: boolean;
@@ -244,7 +244,6 @@ export function SpaceOverviewTab(props: {
     projectDisplayName: target.displayName,
     environmentId: target.environmentId,
     workspaceRoot: target.workspaceRoot,
-    entries: props.workspaceEntries,
     trackedOutputs: props.trackedOutputs,
   });
 
@@ -293,6 +292,10 @@ export function SpaceOverviewTab(props: {
       const category =
         classifyDeliverableCategory(path, previewKind) ??
         deliverableCategoryForHostApp(doc.hostApp);
+      const normalizedPath = path.replace(/\\/g, "/");
+      const slash = normalizedPath.lastIndexOf("/");
+      const parentDir =
+        isWorkspace || isHostPath(path) ? (slash > 0 ? normalizedPath.slice(0, slash) : "") : "";
       mergedOutputItems.push({
         projectKey: target.group.projectKey,
         projectDisplayName: target.displayName,
@@ -300,7 +303,7 @@ export function SpaceOverviewTab(props: {
         workspaceRoot: target.workspaceRoot,
         path,
         name: doc.documentTitle,
-        parentDir: "",
+        parentDir,
         extension: deliverableExtensionOf(path).toUpperCase(),
         previewKind,
         category,
@@ -379,20 +382,17 @@ export function SpaceOverviewTab(props: {
   };
 
   const handleOpenOutput = (item: OutputFileItem) => {
-    if (item.isWorkspaceFile !== false) {
-      props.onOpenFile(item.path);
-      return;
-    }
-    const localPath =
-      normalizeLocalDocumentPath(item.documentUrl) ?? (isHostPath(item.path) ? item.path : null);
-    if (localPath && officePreviewKind({ name: localPath }) !== null) {
-      props.onOpenFile(localPath);
+    const previewPath = resolveOutputPreviewPath(item);
+    if (previewPath !== null) {
+      props.onOpenFile(previewPath);
       return;
     }
     if (isHttpDocumentUrl(item.documentUrl)) {
       window.open(item.documentUrl, "_blank", "noopener,noreferrer");
       return;
     }
+    const localPath =
+      normalizeLocalDocumentPath(item.documentUrl) ?? (isHostPath(item.path) ? item.path : null);
     if (localPath && canOperateLocal) {
       void openInEditor({
         environmentId: target.environmentId,
@@ -480,7 +480,6 @@ export function SpaceOverviewTab(props: {
                     clearLabel={gt("Clear search")}
                   />
                   <ToggleGroup
-                    variant="pill"
                     aria-label={gt("Outputs layout")}
                     value={[outputViewMode]}
                     onValueChange={(next) => {
@@ -501,7 +500,6 @@ export function SpaceOverviewTab(props: {
 
             {visibleCategoryTabs.length > 0 ? (
               <ToggleGroup
-                variant="pill"
                 aria-label={gt("Document categories")}
                 value={[effectiveCategory]}
                 onValueChange={(next) => {
@@ -518,14 +516,14 @@ export function SpaceOverviewTab(props: {
             ) : null}
 
             {mergedOutputItems.length === 0 ? (
-              <div className="rounded-2xl border border-border/50 bg-card/45 px-4 py-4 text-xs text-muted-foreground">
+              <div className="rounded-2xl border border-border/60 bg-card/75 px-4 py-4 text-xs text-muted-foreground shadow-xs/5">
                 <T>
                   Documents, presentations, spreadsheets, and images in this project will appear
                   here.
                 </T>
               </div>
             ) : projectGroup === null ? (
-              <div className="flex items-center justify-between gap-3 rounded-2xl border border-border/50 bg-card/45 px-4 py-3 text-xs text-muted-foreground">
+              <div className="flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/75 px-4 py-3 text-xs text-muted-foreground shadow-xs/5">
                 <span>
                   <T>No matching files</T>
                 </span>
@@ -623,9 +621,9 @@ export function SpaceOverviewTab(props: {
                 <Tooltip>
                   <TooltipTrigger
                     render={
-                      <span className="inline-flex items-center rounded-full border border-border/55 bg-background/60 px-2 py-0.5 font-mono text-2xs text-muted-foreground">
-                        {SHARED_INSTRUCTIONS_FILE_NAME}
-                      </span>
+                      <Badge size="sm" variant="outline">
+                        <span className="font-mono">{SHARED_INSTRUCTIONS_FILE_NAME}</span>
+                      </Badge>
                     }
                   />
                   <TooltipPopup>

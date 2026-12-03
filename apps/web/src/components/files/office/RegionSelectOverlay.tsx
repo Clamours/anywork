@@ -1,6 +1,9 @@
-import { SendIcon, XIcon } from "lucide-react";
-import { useGT } from "gt-react";
 import { useRef, useState } from "react";
+
+import {
+  OfficeSelectionEditBar,
+  type OfficeSelectionSubmitOptions,
+} from "./OfficeSelectionEditBar";
 
 export interface RegionMarqueeRect {
   readonly x: number;
@@ -38,23 +41,28 @@ export async function cropCanvasRegionToBlob(
 }
 
 /**
- * Reusable Free Region Select overlay for paginated visual documents (Word, PDF, etc.).
- * Dragging draws a marquee over the page; releasing reveals "Send to chat" which crops
- * the sibling page `<canvas>` and hands both normalized bounds and the PNG Blob to the caller.
+ * Reusable Free Region Select overlay for visual documents (PPT, PDF).
+ * Dragging draws a marquee over the page; releasing reveals the floating AI edit bar above it.
  */
 export function RegionSelectOverlay(props: {
+  readonly submitMode?: "stage" | "send";
   readonly onCapture: (input: {
     readonly box: NormalizedRegionBox;
     readonly imageBlob: Blob | undefined;
+    readonly instruction: string;
+    readonly sendImmediately: boolean;
   }) => Promise<void> | void;
 }) {
-  const gt = useGT();
   const rootRef = useRef<HTMLDivElement>(null);
   const anchorRef = useRef<{ x: number; y: number } | null>(null);
   const [marquee, setMarquee] = useState<RegionMarqueeRect | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [containerSize, setContainerSize] = useState<{
+    readonly width: number;
+    readonly height: number;
+  }>({ width: 0, height: 0 });
 
-  const handleConfirm = async () => {
+  const handleConfirm = async (instruction: string, options: OfficeSelectionSubmitOptions) => {
     const root = rootRef.current;
     if (!root || !marquee) return;
     const width = Math.max(1, root.clientWidth);
@@ -74,14 +82,19 @@ export function RegionSelectOverlay(props: {
         imageBlob = undefined;
       }
     }
-    await props.onCapture({ box, imageBlob });
+    await props.onCapture({
+      box,
+      imageBlob,
+      instruction,
+      sendImmediately: options.sendImmediately,
+    });
     setMarquee(null);
   };
 
   return (
     <div
       ref={rootRef}
-      className="absolute inset-0 z-10 cursor-crosshair select-none bg-primary/[0.03]"
+      className="pointer-events-auto absolute inset-0 z-10 cursor-crosshair select-none bg-primary/[0.03]"
       onPointerDown={(event) => {
         if (event.button !== 0 || !rootRef.current) return;
         event.preventDefault();
@@ -89,6 +102,7 @@ export function RegionSelectOverlay(props: {
         const x = Math.max(0, Math.min(rect.width, event.clientX - rect.left));
         const y = Math.max(0, Math.min(rect.height, event.clientY - rect.top));
         anchorRef.current = { x, y };
+        setContainerSize({ width: rect.width, height: rect.height });
         setDragging(true);
         setMarquee({ x, y, width: 0, height: 0 });
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -130,31 +144,24 @@ export function RegionSelectOverlay(props: {
             }}
           />
           {!dragging && marquee.width >= 12 && marquee.height >= 12 ? (
-            <div
-              className="absolute z-20 flex items-center gap-1 rounded-md border border-border bg-background p-1 shadow-lg"
-              style={{
-                left: Math.max(8, marquee.x),
-                top: marquee.y + marquee.height + 6,
+            <OfficeSelectionEditBar
+              selectionRect={{
+                left: marquee.x,
+                top: marquee.y,
+                width: marquee.width,
+                height: marquee.height,
               }}
-              onPointerDown={(event) => event.stopPropagation()}
-            >
-              <button
-                type="button"
-                onClick={() => void handleConfirm()}
-                className="inline-flex h-7 items-center gap-1 rounded bg-primary px-2.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
-              >
-                <SendIcon className="size-3" />
-                <span>{gt("Send to chat")}</span>
-              </button>
-              <button
-                type="button"
-                aria-label={gt("Cancel selection")}
-                onClick={() => setMarquee(null)}
-                className="inline-flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-              >
-                <XIcon className="size-3.5" />
-              </button>
-            </div>
+              viewportRect={{
+                left: 0,
+                top: 0,
+                width: containerSize.width,
+                height: containerSize.height,
+              }}
+              defaultExpanded
+              submitMode={props.submitMode ?? "send"}
+              onSubmit={handleConfirm}
+              onDismiss={() => setMarquee(null)}
+            />
           ) : null}
         </>
       ) : null}

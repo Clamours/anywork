@@ -235,7 +235,10 @@ import {
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   T3_WORK_OFFICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  workspaceRuntimeEnvironment,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import {
   mcpToolPresentation,
   normalizeMcpText,
@@ -2282,8 +2285,12 @@ export function makeClaudeQueryOptions(input: {
   readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
   /** The thread's T3 MCP session holds the `device` capability. */
   readonly deviceToolsAvailable?: boolean;
-  /** The thread's T3 MCP session holds the `office` capability. */
+  /** The thread's T3 MCP session holds the `office` capability and a live Office host is connected. */
   readonly officeToolsAvailable?: boolean;
+  /** False when the workspace is confirmed not to be inside a Git repository. */
+  readonly pullRequestLinking?: boolean;
+  /** True when the workspace is confirmed not to be inside a Git repository. */
+  readonly nonGitWorkspace?: boolean;
   readonly tools?: ClaudeAgentSdkQueryTools;
   readonly allowedTools?: ReadonlyArray<string>;
   readonly disallowedTools?: ReadonlyArray<string>;
@@ -2457,7 +2464,15 @@ export function makeClaudeQueryOptions(input: {
       type: "preset" as const,
       preset: "claude_code" as const,
       append: [
-        buildRuntimeInstructions({ harness: "Claude Code" }) +
+        buildRuntimeInstructions({
+          harness: "Claude Code",
+          ...(input.pullRequestLinking === undefined
+            ? {}
+            : { pullRequestLinking: input.pullRequestLinking }),
+          ...(input.nonGitWorkspace === undefined
+            ? {}
+            : { nonGitWorkspace: input.nonGitWorkspace }),
+        }) +
           (input.mcpServers === undefined
             ? ""
             : T3_CODE_ORCHESTRATION_INSTRUCTIONS +
@@ -3221,9 +3236,38 @@ const withClaudeAppContext = (
   };
 };
 
+// Appends live Office tool guidance once if an Office host connects after Claude already opened.
+const withClaudeOfficeInstructions = (
+  message: SDKUserMessage,
+  reservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>,
+): SDKUserMessage => {
+  const content = message.message.content;
+  if (typeof content === "string" && content.trimStart().startsWith("/")) {
+    return message;
+  }
+  const block = {
+    type: "text" as const,
+    text: T3_WORK_OFFICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH.trim(),
+  };
+  const bytes = Buffer.byteLength(encodeClaudeJson([block]));
+  reservation.budget.pending.bytes += bytes;
+  reservation.bytes += bytes;
+  return {
+    ...message,
+    message: {
+      ...message.message,
+      content: [
+        ...(typeof content === "string" ? [{ type: "text" as const, text: content }] : content),
+        block,
+      ],
+    },
+  };
+};
+
 const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input: {
   readonly text: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
+  readonly stagedAttachmentPaths?: Readonly<Record<string, string>> | undefined;
   readonly priority?: SDKUserMessage["priority"];
   readonly uuid?: SDKUserMessage["uuid"];
   readonly attachmentsDir: string;
@@ -3251,6 +3295,9 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
   const textWithAttachmentPaths = yield* providerMessageTextWithAttachmentPaths({
     text: input.text,
     attachments: input.attachments,
+    ...(input.stagedAttachmentPaths === undefined
+      ? {}
+      : { stagedAttachmentPaths: input.stagedAttachmentPaths }),
     resolveExtractedTextPath: (path) =>
       DocumentText.resolveExtractedTextPath(path).pipe(
         Effect.provideService(FileSystem.FileSystem, input.fileSystem),
@@ -5334,6 +5381,8 @@ interface ClaudeLiveQueryContext {
   // Per process, not per session: a relative temp dir follows the cwd this CLI
   // was launched in, and a later turn's cwd can differ.
   readonly taskOutputRoot: string | undefined;
+  // Tracks whether T3's live Office tool instructions were already delivered to this process.
+  officeInstructionsDelivered: boolean;
 }
 
 interface ActiveClaudeToolCall {
@@ -13169,6 +13218,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 Effect.provideService(HostProcess.Platform, hostPlatform),
               )
             : false;
+          const officeToolsAvailable = yield* McpProviderSession.hasActiveOfficeTools(mcpSession);
           const queryOptions = makeClaudeQueryOptions({
             modelSelection: turnInput.modelSelection,
             modelCatalog: catalog,
@@ -13185,14 +13235,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(launchArgSettings === undefined
               ? {}
               : { sdkSettings: claudeSdkLaunchArgSettings(launchArgSettings) }),
-            environment: claudeQueryEnvironment(
-              adapterOptions.environment,
-              turnInput.appThread,
-              turnInput.appThread.lineage.relationshipToParent === "subagent"
-                ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
-                : undefined,
-              shouldResume,
-            ),
+            environment: {
+              ...claudeQueryEnvironment(
+                adapterOptions.environment,
+                turnInput.appThread,
+                turnInput.appThread.lineage.relationshipToParent === "subagent"
+                  ? yield* resolveSubagentPromptCacheTtl(turnInput.runtimePolicy.cwd)
+                  : undefined,
+                shouldResume,
+              ),
+              ...workspaceRuntimeEnvironment(turnInput.runtimePolicy),
+            },
             tools: queryPolicy.tools ?? CLAUDE_CODE_PRESET_TOOLS,
             ...(mcpOverrides.allowedTools === undefined
               ? {}
@@ -13202,7 +13255,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : { mcpServers: mcpOverrides.mcpServers }),
             ...(isolateNativeMcp ? { isolateNativeMcp: true, managedMcpConfig } : {}),
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
-            officeToolsAvailable: mcpSession?.capabilities?.has("office") === true,
+            officeToolsAvailable,
+            pullRequestLinking: turnInput.runtimePolicy.isGitRepository !== false,
+            nonGitWorkspace: turnInput.runtimePolicy.isGitRepository === false,
             permissionMode: queryPolicy.permissionMode,
             ...(queryPolicy.allowDangerouslySkipPermissions === undefined
               ? {}
@@ -13292,6 +13347,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               resolvedTurnCwd,
               hostPlatform,
             ),
+            officeInstructionsDelivered:
+              mcpOverrides.mcpServers !== undefined && officeToolsAvailable,
           };
           // One step, so the replaced process cannot exit between the install and the handoff.
           yield* Ref.update(queryContext, (replaced) => {
@@ -13518,6 +13575,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                                 .length,
                           }),
                       attachments: turnInput.message.attachments,
+                      ...(turnInput.message.stagedAttachmentPaths === undefined
+                        ? {}
+                        : { stagedAttachmentPaths: turnInput.message.stagedAttachmentPaths }),
                       attachmentsDir,
                       fileSystem,
                       pdfReservation,
@@ -13537,6 +13597,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                       Effect.provideService(Path.Path, path),
                     );
             const querySession = yield* openQuery(turnInput, nativeThreadId, queryPolicy);
+            const mcpSessionForTurn = yield* mcpSessions.read(turnInput.threadId);
+            const officeToolsActiveForTurn =
+              yield* McpProviderSession.hasActiveOfficeTools(mcpSessionForTurn);
+            const deliverOfficeInstructionsInline =
+              officeToolsActiveForTurn &&
+              !querySession.officeInstructionsDelivered &&
+              userMessage !== null &&
+              !turnInput.resume;
+            const effectiveUserMessage = deliverOfficeInstructionsInline
+              ? withClaudeOfficeInstructions(userMessage, pdfReservation)
+              : userMessage;
+            const officeInstructionsSentInline =
+              deliverOfficeInstructionsInline && effectiveUserMessage !== userMessage;
             yield* applySessionTitle(querySession.query, nativeThreadId, turnInput.appThread.title);
             const autoCompactWindow = yield* resolveAutoCompactWindow(
               querySession.settingsCwd,
@@ -13693,14 +13766,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   appContext.map((entry) => [entry.key, entry.text]),
                 );
               }
+              if (officeInstructionsSentInline) {
+                querySession.officeInstructionsDelivered = true;
+              }
             };
             const offerUserMessage =
-              userMessage === null
+              effectiveUserMessage === null
                 ? Effect.void
                 : startUserTurnForWakeReports(nativeThreadId).pipe(
                     Effect.andThen(
                       Effect.uninterruptibleMask((restore) =>
-                        restore(querySession.query.offer(userMessage, commitOffer)).pipe(
+                        restore(querySession.query.offer(effectiveUserMessage, commitOffer)).pipe(
                           Effect.tap(() => Effect.sync(commitOffer)),
                         ),
                       ),
@@ -14078,6 +14154,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 ).promptEffort,
               ),
               attachments: turnInput.message.attachments,
+              ...(turnInput.message.stagedAttachmentPaths === undefined
+                ? {}
+                : { stagedAttachmentPaths: turnInput.message.stagedAttachmentPaths }),
               // "now" makes Claude Code cancel the tool calls in flight and report them as a user refusal.
               priority: "next",
               uuid: steerUuid,

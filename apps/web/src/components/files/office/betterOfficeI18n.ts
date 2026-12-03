@@ -6,8 +6,11 @@ import { getI18nSnapshot, subscribeI18n } from "~/i18n/runtime";
 
 export type BetterOfficeLocale = "en" | "de" | "fr" | "pt-BR" | "zh-CN";
 
+type LocaleModuleLoader<T> = () => Promise<{ readonly default: T }>;
+type LocaleLoaders<T> = Readonly<Record<BetterOfficeLocale, LocaleModuleLoader<T>>>;
+
 /** Maps AnyWork's active UI locale to the closest shipped BetterOffice editor locale. */
-export function resolveBetterOfficeLocale(appLocale: string): BetterOfficeLocale {
+function resolveBetterOfficeLocale(appLocale: string): BetterOfficeLocale {
   const normalized = appLocale.trim().toLowerCase();
   if (normalized.startsWith("zh")) return "zh-CN";
   if (normalized.startsWith("de")) return "de";
@@ -15,10 +18,6 @@ export function resolveBetterOfficeLocale(appLocale: string): BetterOfficeLocale
   if (normalized.startsWith("pt")) return "pt-BR";
   return "en";
 }
-
-const docxLocaleCache = new Map<BetterOfficeLocale, DocxTranslations>();
-const pptxLocaleCache = new Map<BetterOfficeLocale, PptxTranslations>();
-const xlsxLocaleCache = new Map<BetterOfficeLocale, XlsxTranslations>();
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -49,175 +48,77 @@ export function mergeBetterOfficeLocale<T extends Record<string, unknown>>(
   return merged as T;
 }
 
-async function loadDocxLocale(locale: BetterOfficeLocale): Promise<DocxTranslations> {
-  const cached = docxLocaleCache.get(locale);
-  if (cached) return cached;
-  const en = (await import("@betteroffice/docx-i18n/en")).default;
-  if (locale === "en") {
-    docxLocaleCache.set(locale, en);
-    return en;
-  }
-  let raw: DocxTranslations;
-  switch (locale) {
-    case "zh-CN":
-      raw = (await import("@betteroffice/docx-i18n/zh-CN")).default;
-      break;
-    case "de":
-      raw = (await import("@betteroffice/docx-i18n/de")).default;
-      break;
-    case "fr":
-      raw = (await import("@betteroffice/docx-i18n/fr")).default;
-      break;
-    case "pt-BR":
-      raw = (await import("@betteroffice/docx-i18n/pt-BR")).default;
-      break;
-  }
-  const loaded = mergeBetterOfficeLocale(
-    en as unknown as Record<string, unknown>,
-    raw as unknown as Record<string, unknown>,
-  ) as unknown as DocxTranslations;
-  docxLocaleCache.set(locale, loaded);
-  return loaded;
-}
-
-async function loadPptxLocale(locale: BetterOfficeLocale): Promise<PptxTranslations> {
-  const cached = pptxLocaleCache.get(locale);
-  if (cached) return cached;
-  const en = (await import("@betteroffice/pptx-i18n/en")).default;
-  if (locale === "en") {
-    pptxLocaleCache.set(locale, en);
-    return en;
-  }
-  let raw: PptxTranslations;
-  switch (locale) {
-    case "zh-CN":
-      raw = (await import("@betteroffice/pptx-i18n/zh-CN")).default;
-      break;
-    case "de":
-      raw = (await import("@betteroffice/pptx-i18n/de")).default;
-      break;
-    case "fr":
-      raw = (await import("@betteroffice/pptx-i18n/fr")).default;
-      break;
-    case "pt-BR":
-      raw = (await import("@betteroffice/pptx-i18n/pt-BR")).default;
-      break;
-  }
-  const loaded = mergeBetterOfficeLocale(
-    en as unknown as Record<string, unknown>,
-    raw as unknown as Record<string, unknown>,
-  ) as unknown as PptxTranslations;
-  pptxLocaleCache.set(locale, loaded);
-  return loaded;
-}
-
-async function loadXlsxLocale(locale: BetterOfficeLocale): Promise<XlsxTranslations> {
-  const cached = xlsxLocaleCache.get(locale);
-  if (cached) return cached;
-  const en = (await import("@betteroffice/xlsx-i18n/en")).default;
-  if (locale === "en") {
-    xlsxLocaleCache.set(locale, en);
-    return en;
-  }
-  let raw: XlsxTranslations;
-  switch (locale) {
-    case "zh-CN":
-      raw = (await import("@betteroffice/xlsx-i18n/zh-CN")).default;
-      break;
-    case "de":
-      raw = (await import("@betteroffice/xlsx-i18n/de")).default;
-      break;
-    case "fr":
-      raw = (await import("@betteroffice/xlsx-i18n/fr")).default;
-      break;
-    case "pt-BR":
-      raw = (await import("@betteroffice/xlsx-i18n/pt-BR")).default;
-      break;
-  }
-  const loaded = mergeBetterOfficeLocale(
-    en as unknown as Record<string, unknown>,
-    raw as unknown as Record<string, unknown>,
-  ) as unknown as XlsxTranslations;
-  xlsxLocaleCache.set(locale, loaded);
-  return loaded;
-}
-
 function useActiveBetterOfficeLocale(): BetterOfficeLocale {
   const { locale } = useSyncExternalStore(subscribeI18n, getI18nSnapshot);
   return resolveBetterOfficeLocale(locale);
 }
 
-export function useDocxI18n(): DocxTranslations | undefined {
-  const locale = useActiveBetterOfficeLocale();
-  const cached = docxLocaleCache.get(locale);
-  const [loaded, setLoaded] = useState<{
-    readonly locale: BetterOfficeLocale;
-    readonly value: DocxTranslations;
-  } | null>(null);
+function createBetterOfficeLocaleHook<T>(loaders: LocaleLoaders<T>): () => T | undefined {
+  const cache = new Map<BetterOfficeLocale, T>();
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lazily load the code-split BetterOffice locale bundle when the UI language changes.
-  useEffect(() => {
-    if (cached) return;
-    let cancelled = false;
-    void loadDocxLocale(locale)
-      .then((value) => {
-        if (!cancelled) setLoaded({ locale, value });
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [locale, cached]);
+  async function loadLocale(locale: BetterOfficeLocale): Promise<T> {
+    const cached = cache.get(locale);
+    if (cached) return cached;
+    const en = (await loaders.en()).default;
+    if (locale === "en") {
+      cache.set(locale, en);
+      return en;
+    }
+    const raw = (await loaders[locale]()).default;
+    const loaded = mergeBetterOfficeLocale(
+      en as unknown as Record<string, unknown>,
+      raw as unknown as Record<string, unknown>,
+    ) as unknown as T;
+    cache.set(locale, loaded);
+    return loaded;
+  }
 
-  return cached ?? (loaded?.locale === locale ? loaded.value : undefined);
+  return function useBetterOfficeI18n(): T | undefined {
+    const locale = useActiveBetterOfficeLocale();
+    const cached = cache.get(locale);
+    const [loaded, setLoaded] = useState<{
+      readonly locale: BetterOfficeLocale;
+      readonly value: T;
+    } | null>(null);
+
+    // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lazily load the code-split BetterOffice locale bundle when the UI language changes.
+    useEffect(() => {
+      if (cached) return;
+      let cancelled = false;
+      void loadLocale(locale)
+        .then((value) => {
+          if (!cancelled) setLoaded({ locale, value });
+        })
+        .catch(() => undefined);
+      return () => {
+        cancelled = true;
+      };
+    }, [locale, cached]);
+
+    return cached ?? (loaded?.locale === locale ? loaded.value : undefined);
+  };
 }
 
-export function usePptxI18n(): PptxTranslations | undefined {
-  const locale = useActiveBetterOfficeLocale();
-  const cached = pptxLocaleCache.get(locale);
-  const [loaded, setLoaded] = useState<{
-    readonly locale: BetterOfficeLocale;
-    readonly value: PptxTranslations;
-  } | null>(null);
+export const useDocxI18n = createBetterOfficeLocaleHook<DocxTranslations>({
+  en: () => import("@betteroffice/docx-i18n/en"),
+  de: () => import("@betteroffice/docx-i18n/de"),
+  fr: () => import("@betteroffice/docx-i18n/fr"),
+  "pt-BR": () => import("@betteroffice/docx-i18n/pt-BR"),
+  "zh-CN": () => import("@betteroffice/docx-i18n/zh-CN"),
+});
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lazily load the code-split BetterOffice locale bundle when the UI language changes.
-  useEffect(() => {
-    if (cached) return;
-    let cancelled = false;
-    void loadPptxLocale(locale)
-      .then((value) => {
-        if (!cancelled) setLoaded({ locale, value });
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [locale, cached]);
+export const usePptxI18n = createBetterOfficeLocaleHook<PptxTranslations>({
+  en: () => import("@betteroffice/pptx-i18n/en"),
+  de: () => import("@betteroffice/pptx-i18n/de"),
+  fr: () => import("@betteroffice/pptx-i18n/fr"),
+  "pt-BR": () => import("@betteroffice/pptx-i18n/pt-BR"),
+  "zh-CN": () => import("@betteroffice/pptx-i18n/zh-CN"),
+});
 
-  return cached ?? (loaded?.locale === locale ? loaded.value : undefined);
-}
-
-export function useXlsxI18n(): XlsxTranslations | undefined {
-  const locale = useActiveBetterOfficeLocale();
-  const cached = xlsxLocaleCache.get(locale);
-  const [loaded, setLoaded] = useState<{
-    readonly locale: BetterOfficeLocale;
-    readonly value: XlsxTranslations;
-  } | null>(null);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Lazily load the code-split BetterOffice locale bundle when the UI language changes.
-  useEffect(() => {
-    if (cached) return;
-    let cancelled = false;
-    void loadXlsxLocale(locale)
-      .then((value) => {
-        if (!cancelled) setLoaded({ locale, value });
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [locale, cached]);
-
-  return cached ?? (loaded?.locale === locale ? loaded.value : undefined);
-}
+export const useXlsxI18n = createBetterOfficeLocaleHook<XlsxTranslations>({
+  en: () => import("@betteroffice/xlsx-i18n/en"),
+  de: () => import("@betteroffice/xlsx-i18n/de"),
+  fr: () => import("@betteroffice/xlsx-i18n/fr"),
+  "pt-BR": () => import("@betteroffice/xlsx-i18n/pt-BR"),
+  "zh-CN": () => import("@betteroffice/xlsx-i18n/zh-CN"),
+});

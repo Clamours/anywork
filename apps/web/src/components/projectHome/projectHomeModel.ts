@@ -1,5 +1,6 @@
-import type { EditorId, ProjectEntry } from "@t3tools/contracts";
-import { filePreviewKind, type FilePreviewKind } from "@t3tools/shared/filePreview";
+import type { EditorId } from "@t3tools/contracts";
+import type { FilePreviewKind } from "@t3tools/shared/filePreview";
+import { isHostPath, isNetworkPath } from "@t3tools/shared/path";
 
 import type { RemoteOpenMode } from "../../remoteOpen";
 
@@ -24,23 +25,30 @@ export interface ProjectHomeEntry {
 }
 
 export function entryName(path: string): string {
-  const index = path.lastIndexOf("/");
-  return index === -1 ? path : path.slice(index + 1);
-}
-
-function parentDirectoryPath(path: string): string {
-  const index = path.lastIndexOf("/");
-  return index === -1 ? "" : path.slice(0, index);
+  const normalized = path.replaceAll("\\", "/");
+  const index = normalized.lastIndexOf("/");
+  return index === -1 ? normalized : normalized.slice(index + 1);
 }
 
 /**
- * A workspace-relative path from the URL. Anything that is not a clean
- * relative path (absolute, dot segments, backslashes) collapses to null.
+ * Normalizes a workspace-relative path or local host file path from the URL.
+ * Rejects path traversal (`..`), NUL bytes, and network/UNC paths.
  */
 export function normalizeFilePath(value: string | undefined): string | null {
   if (value === undefined) return null;
-  const trimmed = value
-    .trim()
+  const raw = value.trim();
+  if (raw === "" || raw.includes("\0") || isNetworkPath(raw)) return null;
+
+  if (isHostPath(raw)) {
+    const posix = raw.replaceAll("\\", "/").replace(/\/+/g, "/").replace(/\/+$/, "");
+    if (posix === "" || posix === "/" || posix === "~") return null;
+    if (/^[A-Za-z]:$/.test(posix)) return null;
+    const segments = posix.split("/");
+    if (segments.some((segment) => segment === "." || segment === "..")) return null;
+    return posix;
+  }
+
+  const trimmed = raw
     .replaceAll("\\", "/")
     .replace(/\/+/g, "/")
     .replace(/^\/+|\/+$/g, "");
@@ -50,41 +58,6 @@ export function normalizeFilePath(value: string | undefined): string | null {
     return null;
   }
   return trimmed;
-}
-
-const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-
-function byKindThenName(a: ProjectHomeEntry, b: ProjectHomeEntry): number {
-  return a.kind !== b.kind ? (a.kind === "directory" ? -1 : 1) : collator.compare(a.name, b.name);
-}
-
-function toEntry(entry: ProjectEntry): ProjectHomeEntry {
-  return {
-    path: entry.path,
-    name: entryName(entry.path),
-    kind: entry.kind,
-    previewKind: entry.kind === "file" ? filePreviewKind({ name: entry.path }) : null,
-    ignored: entry.ignored === true,
-  };
-}
-
-function isHiddenInternalPath(path: string): boolean {
-  const firstSegment = path.split("/")[0];
-  return firstSegment === ".anywork" || firstSegment === ".t3" || firstSegment === ".git";
-}
-
-/** `projects.listEntries` already returns direct children; this maps and orders them. */
-export function toProjectHomeEntries(
-  entries: ReadonlyArray<ProjectEntry>,
-  directoryPath: string,
-): ProjectHomeEntry[] {
-  return entries
-    .filter(
-      (entry) =>
-        !isHiddenInternalPath(entry.path) && parentDirectoryPath(entry.path) === directoryPath,
-    )
-    .map(toEntry)
-    .sort(byKindThenName);
 }
 
 export function formatEntrySize(byteLength: number | undefined): string | null {

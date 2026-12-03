@@ -1,8 +1,11 @@
 import type { PptxFontFace } from "@betteroffice/pptx";
 import type { PptxAsyncEditorApi } from "@betteroffice/pptx-react";
 import { resolveScriptFallbackFace, type BundledFontFace } from "@betteroffice/fonts";
+import type { OfficeSystemFontFace } from "@t3tools/contracts";
 import JSZip from "jszip";
 import { loadFace, presentationFace } from "./fonts";
+import type { OfficeSystemFontSource } from "./officeSystemFonts";
+import { resolveHostSystemFont } from "./officeSystemFonts.logic";
 
 type FallbackScript = "hebrew" | "arabic" | "cjk-jp" | "cjk-kr" | "cjk-sc";
 
@@ -131,16 +134,21 @@ async function inspectPptxFontsFromZip(bytes: ArrayBuffer): Promise<{
 }
 
 /**
- * Loads bundled Latin + CJK/RTL fonts needed by `@betteroffice/pptx-react`'s `<PptxEditor />`
- * without running a second PPTX WASM instance on the main thread.
+ * Loads host system fonts (when available) plus bundled Latin + CJK/RTL fallback fonts needed by
+ * `@betteroffice/pptx-react`'s `<PptxEditor />` without running a second PPTX WASM instance on
+ * the main thread.
  */
-export async function preparePptxFonts(bytes: ArrayBuffer): Promise<PreparedPptxFonts> {
+export async function preparePptxFonts(
+  bytes: ArrayBuffer,
+  systemFonts?: OfficeSystemFontSource | null,
+): Promise<PreparedPptxFonts> {
   const { families, scripts } = await inspectPptxFontsFromZip(bytes);
 
   const fontRequests: Array<{
     readonly family: string;
     readonly bold: boolean;
     readonly italic: boolean;
+    readonly hostFace?: OfficeSystemFontFace;
     readonly source: BundledFontFace;
   }> = [];
 
@@ -158,9 +166,19 @@ export async function preparePptxFonts(bytes: ArrayBuffer): Promise<PreparedPptx
           { bold: true, italic: false },
         ];
     for (const requested of styles) {
+      const hostFace = resolveHostSystemFont(
+        systemFonts?.index,
+        family,
+        requested.bold,
+        requested.italic,
+      );
       const source = presentationFace(family, requested.bold, requested.italic);
-      const actualBold = requested.bold && source.weight === 700;
-      const actualItalic = requested.italic && source.style === "italic";
+      const actualBold = hostFace
+        ? requested.bold && hostFace.weight >= 600
+        : requested.bold && source.weight === 700;
+      const actualItalic = hostFace
+        ? requested.italic && hostFace.italic
+        : requested.italic && source.style === "italic";
       const dedupeKey = `${family.toLowerCase()}|${actualBold}|${actualItalic}`;
       if (seenFamilyStyle.has(dedupeKey)) continue;
       seenFamilyStyle.add(dedupeKey);
@@ -168,6 +186,7 @@ export async function preparePptxFonts(bytes: ArrayBuffer): Promise<PreparedPptx
         family,
         bold: actualBold,
         italic: actualItalic,
+        ...(hostFace ? { hostFace } : {}),
         source,
       });
     }
@@ -206,6 +225,20 @@ export async function preparePptxFonts(bytes: ArrayBuffer): Promise<PreparedPptx
   const [loadedFonts, loadedFallbacks] = await Promise.all([
     Promise.all(
       fontRequests.map(async (request): Promise<PptxFontFace | null> => {
+        if (request.hostFace && systemFonts) {
+          const hostBytes = await systemFonts
+            .loadFaceBytes(request.hostFace)
+            .then((buffer) => new Uint8Array(buffer))
+            .catch(() => undefined);
+          if (hostBytes) {
+            return {
+              family: request.family,
+              bold: request.bold,
+              italic: request.italic,
+              bytes: hostBytes,
+            };
+          }
+        }
         const fontBytes = await loadCachedBundledBytes(request.source);
         if (!fontBytes) return null;
         return {

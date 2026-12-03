@@ -1,10 +1,12 @@
+import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import { Spinner } from "~/components/ui/spinner";
 import { AuthFilesystemReadScope, type ProjectContentMatch } from "@t3tools/contracts";
 
 import { T, useGT, useMessages } from "gt-react";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 import { useActiveProjectTarget, type ActiveProjectTarget } from "~/hooks/useActiveProjectTarget";
+import { useLegendListRef } from "~/hooks/useLegendListRef";
 import { useRenderedAppearance, useTheme } from "~/hooks/useTheme";
 import { cn } from "~/lib/utils";
 import { useRightPanelStore } from "~/rightPanelStore";
@@ -13,7 +15,7 @@ import { readEnvironmentScope } from "~/state/session";
 
 import { PierreEntryIcon } from "../chat/PierreEntryIcon";
 import { CommandPaletteContent } from "../CommandPaletteContent";
-import { ScrollArea } from "../ui/scroll-area";
+import { getVirtualizedScrollFadeClassName } from "../ui/scroll-area";
 import { Toggle } from "../ui/toggle";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { HighlightedSearchLine } from "./HighlightedSearchLine";
@@ -22,13 +24,24 @@ interface ProjectContentSearchDialogProps {
   readonly onOpenChange: (open: boolean) => void;
 }
 
-/** Syntax-highlighting all 500 result rows at once stalls the UI. */
-const VISIBLE_MATCH_WINDOW = 100;
-
-interface MatchGroup {
-  readonly path: string;
-  readonly matches: ReadonlyArray<ProjectContentMatch & { readonly resultIndex: number }>;
-}
+type ContentSearchRow =
+  | {
+      readonly kind: "header";
+      readonly key: string;
+      readonly path: string;
+      readonly name: string;
+      readonly directory: string;
+      readonly formatBadge: string | undefined;
+      readonly count: number;
+      readonly first: boolean;
+    }
+  | {
+      readonly kind: "match";
+      readonly key: string;
+      readonly path: string;
+      readonly match: ProjectContentMatch;
+      readonly resultIndex: number;
+    };
 
 function documentFormatBadge(filePath: string): string | undefined {
   const lower = filePath.toLowerCase();
@@ -46,18 +59,54 @@ function splitPath(path: string): { readonly name: string; readonly directory: s
     : { name: path.slice(separator + 1), directory: path.slice(0, separator) };
 }
 
-function groupMatches(matches: ReadonlyArray<ProjectContentMatch>): MatchGroup[] {
-  const groups = new Map<string, Array<ProjectContentMatch & { readonly resultIndex: number }>>();
+function buildContentSearchRows(matches: ReadonlyArray<ProjectContentMatch>): {
+  readonly rows: ReadonlyArray<ContentSearchRow>;
+  readonly rowIndexByMatchIndex: ReadonlyArray<number>;
+  readonly fileCount: number;
+} {
+  const grouped = new Map<
+    string,
+    Array<{ readonly match: ProjectContentMatch; readonly resultIndex: number }>
+  >();
   matches.forEach((match, resultIndex) => {
-    const group = groups.get(match.path);
-    const indexedMatch = { ...match, resultIndex };
-    if (group) {
-      group.push(indexedMatch);
+    const existing = grouped.get(match.path);
+    const entry = { match, resultIndex };
+    if (existing) {
+      existing.push(entry);
     } else {
-      groups.set(match.path, [indexedMatch]);
+      grouped.set(match.path, [entry]);
     }
   });
-  return [...groups].map(([path, groupedMatches]) => ({ path, matches: groupedMatches }));
+
+  const rows: ContentSearchRow[] = [];
+  const rowIndexByMatchIndex = new Array<number>(matches.length);
+  let groupIndex = 0;
+  for (const [path, entries] of grouped) {
+    const { name, directory } = splitPath(path);
+    rows.push({
+      kind: "header",
+      key: `header:${path}`,
+      path,
+      name,
+      directory,
+      formatBadge: documentFormatBadge(path),
+      count: entries.length,
+      first: groupIndex === 0,
+    });
+    for (const { match, resultIndex } of entries) {
+      rowIndexByMatchIndex[resultIndex] = rows.length;
+      rows.push({
+        kind: "match",
+        key: `${match.path}:${match.locationLabel ?? match.lineNumber}:${resultIndex}`,
+        path,
+        match,
+        resultIndex,
+      });
+    }
+    groupIndex += 1;
+  }
+
+  return { rows, rowIndexByMatchIndex, fileCount: grouped.size };
 }
 
 function SearchOptionButton(props: {
@@ -108,10 +157,6 @@ function EmptyContentSearchDialog() {
   );
 }
 
-const scrollSelectedRowIntoView = (row: HTMLElement | null) => {
-  row?.scrollIntoView({ block: "nearest" });
-};
-
 function OpenContentSearchDialog(props: {
   readonly onOpenChange: (open: boolean) => void;
   readonly target: ActiveProjectTarget;
@@ -126,8 +171,18 @@ function OpenContentSearchDialog(props: {
   const [wholeWord, setWholeWord] = useState(false);
   const [useRegex, setUseRegex] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState(0);
-
-  const [visibleCount, setVisibleCount] = useState(VISIBLE_MATCH_WINDOW);
+  const listRef = useRef<LegendListRef | null>(null);
+  const [scrollFade, setScrollFade] = useState({ top: false, bottom: false });
+  const updateScrollFade = () => {
+    const metrics = listRef.current?.getState();
+    if (!metrics) return;
+    const top = !metrics.isAtStart;
+    const bottom = !metrics.isAtEnd;
+    setScrollFade((current) =>
+      current.top === top && current.bottom === bottom ? current : { top, bottom },
+    );
+  };
+  const scrollRef = useLegendListRef(listRef, updateScrollFade);
 
   const search = useProjectContentSearch(
     {
@@ -146,23 +201,25 @@ function OpenContentSearchDialog(props: {
   if (resultsFor !== matches) {
     setResultsFor(matches);
     setSelectedIndex(0);
-    setVisibleCount(VISIBLE_MATCH_WINDOW);
   }
-  if (selectedIndex >= visibleCount) {
-    setVisibleCount(selectedIndex + VISIBLE_MATCH_WINDOW);
-  }
-  const visibleMatches = matches.slice(0, visibleCount);
-  const groups = groupMatches(visibleMatches);
+  const { rows, rowIndexByMatchIndex, fileCount } = buildContentSearchRows(matches);
 
-  const observeLoadMoreSentinel = (sentinel: HTMLElement | null) => {
-    if (!sentinel) return;
-    const observer = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) {
-        setVisibleCount((current) => current + VISIBLE_MATCH_WINDOW);
-      }
+  const resetScrollTop = () => {
+    void listRef.current?.scrollToOffset({ offset: 0, animated: false });
+  };
+
+  const scrollMatchIntoView = (matchIndex: number) => {
+    if (matchIndex === 0) {
+      resetScrollTop();
+      return;
+    }
+    const rowIndex = rowIndexByMatchIndex[matchIndex];
+    if (rowIndex === undefined) return;
+    void listRef.current?.scrollIndexIntoView({
+      index: rowIndex,
+      animated: false,
+      viewportMargin: { start: 32, end: 24 },
     });
-    observer.observe(sentinel);
-    return () => observer.disconnect();
   };
 
   const openMatch = (match: ProjectContentMatch) => {
@@ -172,7 +229,6 @@ function OpenContentSearchDialog(props: {
     props.onOpenChange(false);
     useRightPanelStore.getState().openFile(target.threadRef, match.path, match.lineNumber);
   };
-  const fileCount = new Set(matches.map((match) => match.path)).size;
   const showSearchStatus =
     search.canReadFiles &&
     (search.hasQuery || search.isPending || search.error !== null || search.invalidRegex);
@@ -188,7 +244,10 @@ function OpenContentSearchDialog(props: {
             active={caseSensitive}
             disabled={!search.canReadFiles}
             label={gt("Match case")}
-            onClick={() => setCaseSensitive((current) => !current)}
+            onClick={() => {
+              setCaseSensitive((current) => !current);
+              resetScrollTop();
+            }}
           >
             {/* oxlint-disable-next-line t3code/no-untranslated-copy -- match-case glyph; the label carries the meaning */}
             {"Aa"}
@@ -197,7 +256,10 @@ function OpenContentSearchDialog(props: {
             active={wholeWord}
             disabled={!search.canReadFiles}
             label={gt("Match whole word")}
-            onClick={() => setWholeWord((current) => !current)}
+            onClick={() => {
+              setWholeWord((current) => !current);
+              resetScrollTop();
+            }}
           >
             <span className="underline decoration-2 underline-offset-2">ab</span>
           </SearchOptionButton>
@@ -205,7 +267,10 @@ function OpenContentSearchDialog(props: {
             active={useRegex}
             disabled={!search.canReadFiles}
             label={gt("Use regular expression")}
-            onClick={() => setUseRegex((current) => !current)}
+            onClick={() => {
+              setUseRegex((current) => !current);
+              resetScrollTop();
+            }}
           >
             .*
           </SearchOptionButton>
@@ -219,10 +284,14 @@ function OpenContentSearchDialog(props: {
           if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "ArrowDown" && matches.length > 0) {
             event.preventDefault();
-            setSelectedIndex((current) => (current + 1) % matches.length);
+            const nextIndex = (selectedIndex + 1) % matches.length;
+            setSelectedIndex(nextIndex);
+            scrollMatchIntoView(nextIndex);
           } else if (event.key === "ArrowUp" && matches.length > 0) {
             event.preventDefault();
-            setSelectedIndex((current) => (current - 1 + matches.length) % matches.length);
+            const nextIndex = (selectedIndex - 1 + matches.length) % matches.length;
+            setSelectedIndex(nextIndex);
+            scrollMatchIntoView(nextIndex);
           } else if (event.key === "Enter") {
             if (!canOpenMatches) {
               event.preventDefault();
@@ -237,7 +306,10 @@ function OpenContentSearchDialog(props: {
         },
       }}
       mode="none"
-      onValueChange={setQuery}
+      onValueChange={(nextQuery) => {
+        setQuery(nextQuery);
+        resetScrollTop();
+      }}
       panelSize="fill"
       testId="project-content-search"
       value={query}
@@ -279,76 +351,82 @@ function OpenContentSearchDialog(props: {
                 : gt("Type to search across files, Office docs, and PDFs.")}
         </div>
       ) : (
-        <ScrollArea className="min-h-0 flex-1" scrollFade>
-          <div className="py-2">
-            {groups.map((group) => {
-              const path = splitPath(group.path);
-              const formatBadge = documentFormatBadge(group.path);
-              return (
-                <section className="pb-2" key={group.path}>
-                  <div className="sticky top-0 z-10 flex h-8 items-center gap-2 bg-popover/95 px-3 text-xs backdrop-blur-sm">
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <LegendList<ContentSearchRow>
+            ref={scrollRef}
+            data={rows}
+            initialScrollOffset={0}
+            keyExtractor={(row) => row.key}
+            getItemType={(row) => row.kind}
+            extraData={`${selectedIndex}:${canOpenMatches ? 1 : 0}:${resolvedTheme}:${renderedAppearance}`}
+            estimatedItemSize={28}
+            drawDistance={400}
+            recycleItems
+            onLayout={updateScrollFade}
+            onScroll={updateScrollFade}
+            onReady={updateScrollFade}
+            style={{ paddingTop: 8, paddingBottom: 8 }}
+            className={cn(
+              "min-h-0 flex-1 overflow-x-hidden overscroll-y-contain [&::-webkit-scrollbar-track]:my-2",
+              getVirtualizedScrollFadeClassName(scrollFade),
+            )}
+            renderItem={({ item: row }) =>
+              row.kind === "header" ? (
+                <div className={row.first ? undefined : "pt-2"}>
+                  <div className="flex h-8 items-center gap-2 bg-popover px-3 text-xs">
                     <PierreEntryIcon
-                      pathValue={group.path}
+                      pathValue={row.path}
                       kind="file"
                       theme={resolvedTheme}
                       className="size-3.5"
                     />
-                    <span className="font-medium text-foreground">{path.name}</span>
-                    {formatBadge ? (
+                    <span className="font-medium text-foreground">{row.name}</span>
+                    {row.formatBadge ? (
                       <span className="shrink-0 rounded bg-muted px-1 py-0.5 font-mono text-3xs font-medium text-muted-foreground">
-                        {formatBadge}
+                        {row.formatBadge}
                       </span>
                     ) : null}
-                    {path.directory ? (
+                    {row.directory ? (
                       <span className="min-w-0 truncate text-muted-foreground">
-                        {path.directory}
+                        {row.directory}
                       </span>
                     ) : null}
                     <span className="ml-auto rounded-full bg-muted px-1.5 py-0.5 tabular-nums text-3xs text-muted-foreground">
-                      {group.matches.length}
+                      {row.count}
                     </span>
                   </div>
-                  {group.matches.map((match) => (
-                    <button
-                      type="button"
-                      key={`${match.path}:${match.locationLabel ?? match.lineNumber}:${match.resultIndex}`}
-                      ref={
-                        match.resultIndex === selectedIndex ? scrollSelectedRowIntoView : undefined
-                      }
-                      className={cn(
-                        "flex h-7 w-full min-w-0 items-center gap-3 px-3 text-left text-xs hover:bg-accent/60 disabled:pointer-events-none",
-                        match.locationLabel ? "font-sans" : "font-mono",
-                        match.resultIndex === selectedIndex && "bg-accent text-accent-foreground",
-                      )}
-                      disabled={!canOpenMatches}
-                      onMouseEnter={() => setSelectedIndex(match.resultIndex)}
-                      onClick={() => openMatch(match)}
-                    >
-                      <span
-                        className={cn(
-                          "shrink-0 text-right tabular-nums text-muted-foreground/70",
-                          match.locationLabel ? "min-w-10 max-w-28 truncate text-2xs" : "w-10",
-                        )}
-                      >
-                        {match.locationLabel ?? match.lineNumber}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate whitespace-pre">
-                        <HighlightedSearchLine
-                          match={match}
-                          path={group.path}
-                          theme={renderedAppearance}
-                        />
-                      </span>
-                    </button>
-                  ))}
-                </section>
-              );
-            })}
-            {matches.length > visibleCount ? (
-              <div ref={observeLoadMoreSentinel} className="h-8" aria-hidden="true" />
-            ) : null}
-          </div>
-        </ScrollArea>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  className={cn(
+                    "flex h-7 w-full min-w-0 items-center gap-3 px-3 text-left text-xs hover:bg-accent/60 disabled:pointer-events-none",
+                    row.match.locationLabel ? "font-sans" : "font-mono",
+                    row.resultIndex === selectedIndex && "bg-accent text-accent-foreground",
+                  )}
+                  disabled={!canOpenMatches}
+                  onClick={() => openMatch(row.match)}
+                >
+                  <span
+                    className={cn(
+                      "shrink-0 text-right tabular-nums text-muted-foreground/70",
+                      row.match.locationLabel ? "min-w-10 max-w-28 truncate text-2xs" : "w-10",
+                    )}
+                  >
+                    {row.match.locationLabel ?? row.match.lineNumber}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate whitespace-pre">
+                    <HighlightedSearchLine
+                      match={row.match}
+                      path={row.path}
+                      theme={renderedAppearance}
+                    />
+                  </span>
+                </button>
+              )
+            }
+          />
+        </div>
       )}
     </CommandPaletteContent>
   );

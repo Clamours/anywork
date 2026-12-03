@@ -57,6 +57,13 @@ describe("provider attachment prompts", () => {
         }),
         "text extracted",
       );
+      const stagedPath = "/workspace/.anywork/inputs/report.docx";
+      const stagedText = yield* providerMessageTextWithAttachmentPaths({
+        ...resolved,
+        stagedAttachmentPaths: { [file.id]: stagedPath },
+      });
+      assert.include(stagedText, `${stagedPath} (text extracted to: ${path}.txt)`);
+      assert.notInclude(stagedText, `is saved at: ${path}`);
     }),
   );
   it.effect("frames captured-window context as escaped untrusted JSON", () =>

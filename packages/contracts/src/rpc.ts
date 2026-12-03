@@ -116,10 +116,6 @@ import {
   PersistChatAttachmentsResult,
 } from "./chatAttachment.ts";
 import {
-  OrchestrationGetFullThreadDiffError,
-  OrchestrationGetTurnDiffError,
-} from "./checkpointDiff.ts";
-import {
   WorktreeSetupCancelInput,
   WorktreeSetupCancelResult,
   WorktreeSetupStreamEvent,
@@ -395,6 +391,19 @@ import {
   ResourceTelemetrySnapshot,
 } from "./resourceTelemetry.ts";
 import {
+  OfficeSystemFontsListError,
+  OfficeSystemFontsListInput,
+  OfficeSystemFontsListResult,
+} from "./officeFonts.ts";
+import {
+  OfficeRuntimeError,
+  OfficeRuntimePrepareInput,
+  OfficeRuntimeSetupSandboxInput,
+  OfficeRuntimeSkillsActionInput,
+  OfficeRuntimeStatusInput,
+  OfficeRuntimeStatusResult,
+} from "./officeRuntime.ts";
+import {
   UsageLimitSourceError,
   ProviderConsumeResetCreditInput,
   ProviderConsumeResetCreditResult,
@@ -417,6 +426,8 @@ import {
   ScheduledTaskError,
   ScheduledTaskListInput,
   ScheduledTaskListResult,
+  ScheduledTaskListRunsInput,
+  ScheduledTaskListRunsResult,
   ScheduledTaskRunNowInput,
   ScheduledTaskRotateWebhookTokenInput,
   ScheduledTaskListWebhookDeliveriesInput,
@@ -448,7 +459,6 @@ import {
   SourceControlRepositoryLookupInput,
   SourceControlAppAccess,
   SourceControlAppAccessInput,
-  SourceControlStarredInput,
   SourceControlSignInError,
   SourceControlSignInInput,
   SourceControlSignInPrompt,
@@ -469,6 +479,39 @@ import {
   OfficeAutomationStreamEvent,
   OfficeSaveResult,
 } from "./officeAutomation.ts";
+import {
+  BotDeleteInput,
+  BotDetail,
+  BotError,
+  BotGetInput,
+  BotListInput,
+  BotListResult,
+  BotMemoryDeleteInput,
+  BotMemoryDeleteResult,
+  BotMemoryListInput,
+  BotMemoryListResult,
+  BotMemoryWriteInput,
+  BotMemoryWriteResult,
+  BotNotificationChannelDeleteInput,
+  BotNotificationChannelDeleteResult,
+  BotNotificationChannelListInput,
+  BotNotificationChannelListResult,
+  BotNotificationChannelTestInput,
+  BotNotificationChannelTestResult,
+  BotNotificationChannelUpsertInput,
+  BotNotificationChannelUpsertResult,
+  BotOpenPrimaryThreadInput,
+  BotMarkReadInput,
+  BotMarkReadResult,
+  BotOpenPrimaryThreadResult,
+  BotRecord,
+  BotSetStatusInput,
+  BotUpsertInput,
+  ThreadWatchCancelInput,
+  ThreadWatchCancelResult,
+  ThreadWatchListInput,
+  ThreadWatchListResult,
+} from "./bot.ts";
 import {
   ManagedSkillDeleteInput,
   ManagedSkillDetail,
@@ -620,6 +663,12 @@ export const WS_METHODS = {
   officeAutomationListHosts: "office.automation.listHosts",
   officeAutomationSubscribeHosts: "office.automation.subscribeHosts",
   officeAutomationSave: "office.automation.save",
+  officeRuntimeStatus: "office.runtime.status",
+  officeRuntimePrepare: "office.runtime.prepare",
+  officeRuntimeInstallSkills: "office.runtime.installSkills",
+  officeRuntimeRemoveSkills: "office.runtime.removeSkills",
+  officeRuntimeSetupSandbox: "office.runtime.setupSandbox",
+  officeListSystemFonts: "office.fonts.list",
 
   deviceConfigure: "device.configure",
   deviceList: "device.list",
@@ -689,6 +738,25 @@ export const WS_METHODS = {
   guestShareCreate: "guestShare.create",
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
+  scheduledTasksListRuns: "scheduledTasks.listRuns",
+
+  botsList: "bots.list",
+  botsSubscribe: "bots.subscribe",
+  botsGet: "bots.get",
+  botsUpsert: "bots.upsert",
+  botsSetStatus: "bots.setStatus",
+  botsDelete: "bots.delete",
+  botsOpenPrimaryThread: "bots.openPrimaryThread",
+  botsMarkRead: "bots.markRead",
+  botsMemoryList: "bots.memory.list",
+  botsMemoryWrite: "bots.memory.write",
+  botsMemoryDelete: "bots.memory.delete",
+  botsWatchesList: "bots.watches.list",
+  botsWatchesCancel: "bots.watches.cancel",
+  botsChannelsList: "bots.channels.list",
+  botsChannelsUpsert: "bots.channels.upsert",
+  botsChannelsDelete: "bots.channels.delete",
+  botsChannelsTest: "bots.channels.test",
 
   cloudGetRelayClientStatus: "cloud.getRelayClientStatus",
   cloudInstallRelayClient: "cloud.installRelayClient",
@@ -752,8 +820,6 @@ export const WS_METHODS = {
   sourceControlSignInWait: "sourceControl.signInWait",
   sourceControlSignInCancel: "sourceControl.signInCancel",
   sourceControlAppAccess: "sourceControl.appAccess",
-  sourceControlStarred: "sourceControl.starred",
-  sourceControlStar: "sourceControl.star",
   projectCloneStart: "projectClone.start",
   projectCloneCancel: "projectClone.cancel",
   projectCloneRetry: "projectClone.retry",
@@ -1567,20 +1633,6 @@ const WsSourceControlAppAccessRpc = Rpc.make(WS_METHODS.sourceControlAppAccess, 
   error: EnvironmentAuthorizationError,
 });
 
-// False when the server's forge account has not starred the repository or the forge cannot say.
-const WsSourceControlStarredRpc = Rpc.make(WS_METHODS.sourceControlStarred, {
-  payload: SourceControlStarredInput,
-  success: Schema.Boolean,
-  error: EnvironmentAuthorizationError,
-});
-
-// Stars the repository as the server's forge account. False when the forge refused or cannot star.
-const WsSourceControlStarRpc = Rpc.make(WS_METHODS.sourceControlStar, {
-  payload: SourceControlStarredInput,
-  success: Schema.Boolean,
-  error: EnvironmentAuthorizationError,
-});
-
 // Returns when the project exists and cloning starts; progress uses the subscription.
 const WsProjectCloneStartRpc = Rpc.make(WS_METHODS.projectCloneStart, {
   payload: ProjectCloneStartInput,
@@ -2095,21 +2147,6 @@ const WsOrchestrationV2DispatchCommandRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS
   error: Schema.Union([OrchestrationV2DispatchCommandError, EnvironmentAuthorizationError]),
 });
 
-const WsOrchestrationV2GetTurnDiffRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.getTurnDiff, {
-  payload: OrchestrationV2RpcSchemas.getTurnDiff.input,
-  success: OrchestrationV2RpcSchemas.getTurnDiff.output,
-  error: Schema.Union([OrchestrationGetTurnDiffError, EnvironmentAuthorizationError]),
-});
-
-const WsOrchestrationV2GetFullThreadDiffRpc = Rpc.make(
-  ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff,
-  {
-    payload: OrchestrationV2RpcSchemas.getFullThreadDiff.input,
-    success: OrchestrationV2RpcSchemas.getFullThreadDiff.output,
-    error: Schema.Union([OrchestrationGetFullThreadDiffError, EnvironmentAuthorizationError]),
-  },
-);
-
 const WsOrchestrationV2SearchThreadRpc = Rpc.make(ORCHESTRATION_V2_WS_METHODS.searchThread, {
   payload: OrchestrationV2SearchThreadInput,
   success: OrchestrationV2SearchThreadResult,
@@ -2167,15 +2204,6 @@ const WsOrchestrationV2GetWorktreeThreadIdsRpc = Rpc.make(
   {
     payload: OrchestrationV2RpcSchemas.getWorktreeThreadIds.input,
     success: OrchestrationV2RpcSchemas.getWorktreeThreadIds.output,
-    error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
-  },
-);
-
-const WsOrchestrationV2GetOlderSettledThreadsRpc = Rpc.make(
-  ORCHESTRATION_V2_WS_METHODS.getOlderSettledThreads,
-  {
-    payload: OrchestrationV2RpcSchemas.getOlderSettledThreads.input,
-    success: OrchestrationV2RpcSchemas.getOlderSettledThreads.output,
     error: Schema.Union([OrchestrationV2GetShellSnapshotError, EnvironmentAuthorizationError]),
   },
 );
@@ -2325,6 +2353,42 @@ const WsOfficeAutomationSaveRpc = Rpc.make(WS_METHODS.officeAutomationSave, {
   payload: OfficeAutomationSaveHostInput,
   success: OfficeSaveResult,
   error: Schema.Union([OfficeAutomationError, EnvironmentAuthorizationError]),
+});
+
+const WsOfficeRuntimeStatusRpc = Rpc.make(WS_METHODS.officeRuntimeStatus, {
+  payload: OfficeRuntimeStatusInput,
+  success: OfficeRuntimeStatusResult,
+  error: Schema.Union([OfficeRuntimeError, EnvironmentAuthorizationError]),
+});
+
+const WsOfficeRuntimePrepareRpc = Rpc.make(WS_METHODS.officeRuntimePrepare, {
+  payload: OfficeRuntimePrepareInput,
+  success: OfficeRuntimeStatusResult,
+  error: Schema.Union([OfficeRuntimeError, EnvironmentAuthorizationError]),
+});
+
+const WsOfficeRuntimeInstallSkillsRpc = Rpc.make(WS_METHODS.officeRuntimeInstallSkills, {
+  payload: OfficeRuntimeSkillsActionInput,
+  success: OfficeRuntimeStatusResult,
+  error: Schema.Union([OfficeRuntimeError, EnvironmentAuthorizationError]),
+});
+
+const WsOfficeRuntimeRemoveSkillsRpc = Rpc.make(WS_METHODS.officeRuntimeRemoveSkills, {
+  payload: OfficeRuntimeSkillsActionInput,
+  success: OfficeRuntimeStatusResult,
+  error: Schema.Union([OfficeRuntimeError, EnvironmentAuthorizationError]),
+});
+
+const WsOfficeRuntimeSetupSandboxRpc = Rpc.make(WS_METHODS.officeRuntimeSetupSandbox, {
+  payload: OfficeRuntimeSetupSandboxInput,
+  success: OfficeRuntimeStatusResult,
+  error: Schema.Union([OfficeRuntimeError, EnvironmentAuthorizationError]),
+});
+
+const WsOfficeListSystemFontsRpc = Rpc.make(WS_METHODS.officeListSystemFonts, {
+  payload: OfficeSystemFontsListInput,
+  success: OfficeSystemFontsListResult,
+  error: Schema.Union([OfficeSystemFontsListError, EnvironmentAuthorizationError]),
 });
 
 const WsPluginsConnectorsListRpc = Rpc.make(WS_METHODS.pluginsConnectorsList, {
@@ -2557,6 +2621,115 @@ const WsScheduledTasksGetWebhookDeliveryRpc = Rpc.make(
   },
 );
 
+const WsScheduledTasksListRunsRpc = Rpc.make(WS_METHODS.scheduledTasksListRuns, {
+  payload: ScheduledTaskListRunsInput,
+  success: ScheduledTaskListRunsResult,
+  error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsListRpc = Rpc.make(WS_METHODS.botsList, {
+  payload: BotListInput,
+  success: BotListResult,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsSubscribeRpc = Rpc.make(WS_METHODS.botsSubscribe, {
+  payload: BotListInput,
+  success: BotListResult,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsBotsGetRpc = Rpc.make(WS_METHODS.botsGet, {
+  payload: BotGetInput,
+  success: BotDetail,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsUpsertRpc = Rpc.make(WS_METHODS.botsUpsert, {
+  payload: BotUpsertInput,
+  success: BotDetail,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsSetStatusRpc = Rpc.make(WS_METHODS.botsSetStatus, {
+  payload: BotSetStatusInput,
+  success: BotRecord,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsDeleteRpc = Rpc.make(WS_METHODS.botsDelete, {
+  payload: BotDeleteInput,
+  success: Schema.Void,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsOpenPrimaryThreadRpc = Rpc.make(WS_METHODS.botsOpenPrimaryThread, {
+  payload: BotOpenPrimaryThreadInput,
+  success: BotOpenPrimaryThreadResult,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsMarkReadRpc = Rpc.make(WS_METHODS.botsMarkRead, {
+  payload: BotMarkReadInput,
+  success: BotMarkReadResult,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsMemoryListRpc = Rpc.make(WS_METHODS.botsMemoryList, {
+  payload: BotMemoryListInput,
+  success: BotMemoryListResult,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsMemoryWriteRpc = Rpc.make(WS_METHODS.botsMemoryWrite, {
+  payload: BotMemoryWriteInput,
+  success: BotMemoryWriteResult,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsMemoryDeleteRpc = Rpc.make(WS_METHODS.botsMemoryDelete, {
+  payload: BotMemoryDeleteInput,
+  success: BotMemoryDeleteResult,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsWatchesListRpc = Rpc.make(WS_METHODS.botsWatchesList, {
+  payload: ThreadWatchListInput,
+  success: ThreadWatchListResult,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsWatchesCancelRpc = Rpc.make(WS_METHODS.botsWatchesCancel, {
+  payload: ThreadWatchCancelInput,
+  success: ThreadWatchCancelResult,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsChannelsListRpc = Rpc.make(WS_METHODS.botsChannelsList, {
+  payload: BotNotificationChannelListInput,
+  success: BotNotificationChannelListResult,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsChannelsUpsertRpc = Rpc.make(WS_METHODS.botsChannelsUpsert, {
+  payload: BotNotificationChannelUpsertInput,
+  success: BotNotificationChannelUpsertResult,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsChannelsDeleteRpc = Rpc.make(WS_METHODS.botsChannelsDelete, {
+  payload: BotNotificationChannelDeleteInput,
+  success: BotNotificationChannelDeleteResult,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsChannelsTestRpc = Rpc.make(WS_METHODS.botsChannelsTest, {
+  payload: BotNotificationChannelTestInput,
+  success: BotNotificationChannelTestResult,
+  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
+});
+
 const WsSubscribeAuthAccessRpc = Rpc.make(WS_METHODS.subscribeAuthAccess, {
   payload: Schema.Struct({}),
   success: AuthAccessStreamEvent,
@@ -2661,6 +2834,24 @@ export const WsRpcGroup = RpcGroup.make(
   WsSecretsAnswerRequestRpc,
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
+  WsScheduledTasksListRunsRpc,
+  WsBotsListRpc,
+  WsBotsSubscribeRpc,
+  WsBotsGetRpc,
+  WsBotsUpsertRpc,
+  WsBotsSetStatusRpc,
+  WsBotsDeleteRpc,
+  WsBotsOpenPrimaryThreadRpc,
+  WsBotsMemoryListRpc,
+  WsBotsMemoryWriteRpc,
+  WsBotsMemoryDeleteRpc,
+  WsBotsWatchesListRpc,
+  WsBotsWatchesCancelRpc,
+  WsBotsChannelsListRpc,
+  WsBotsChannelsUpsertRpc,
+  WsBotsChannelsDeleteRpc,
+  WsBotsChannelsTestRpc,
+  WsBotsMarkReadRpc,
   WsServerReportClientActivityRpc,
   WsCloudGetRelayClientStatusRpc,
   WsCloudInstallRelayClientRpc,
@@ -2706,8 +2897,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsSourceControlSignInWaitRpc,
   WsSourceControlSignInCancelRpc,
   WsSourceControlAppAccessRpc,
-  WsSourceControlStarredRpc,
-  WsSourceControlStarRpc,
   WsProjectCloneStartRpc,
   WsProjectCloneCancelRpc,
   WsProjectCloneRetryRpc,
@@ -2808,6 +2997,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsOfficeAutomationListHostsRpc,
   WsOfficeAutomationSubscribeHostsRpc,
   WsOfficeAutomationSaveRpc,
+  WsOfficeRuntimeStatusRpc,
+  WsOfficeRuntimePrepareRpc,
+  WsOfficeRuntimeInstallSkillsRpc,
+  WsOfficeRuntimeRemoveSkillsRpc,
+  WsOfficeRuntimeSetupSandboxRpc,
+  WsOfficeListSystemFontsRpc,
   WsDeviceConfigureRpc,
   WsDeviceListRpc,
   WsDeviceTestHostRpc,
@@ -2829,8 +3024,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2StopWorkflowRpc,
   WsOrchestrationV2ForceStopThreadRpc,
   WsOrchestrationV2GetTurnItemRpc,
-  WsOrchestrationV2GetTurnDiffRpc,
-  WsOrchestrationV2GetFullThreadDiffRpc,
   WsOrchestrationV2SearchThreadsRpc,
   WsOrchestrationV2SearchThreadRpc,
   WsOrchestrationV2SearchThreadStreamRpc,
@@ -2839,7 +3032,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2GetThreadTitlesRpc,
   WsOrchestrationV2GetThreadLinkMetadataRpc,
   WsOrchestrationV2GetWorktreeThreadIdsRpc,
-  WsOrchestrationV2GetOlderSettledThreadsRpc,
   WsOrchestrationV2GetThreadProjectionRpc,
   WsOrchestrationV2GetThreadContentChangesRpc,
   WsOrchestrationV2LaunchThreadRpc,

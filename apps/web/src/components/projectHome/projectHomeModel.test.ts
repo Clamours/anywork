@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  canOpenProjectInFileManager,
-  normalizeFilePath,
-  toProjectHomeEntries,
-} from "./projectHomeModel";
+import { canOpenProjectInFileManager, normalizeFilePath } from "./projectHomeModel";
 
 describe("canOpenProjectInFileManager", () => {
   it("allows opening when local, permitted, and file-manager is available", () => {
@@ -50,28 +46,19 @@ describe("canOpenProjectInFileManager", () => {
 });
 
 describe("normalizeFilePath", () => {
-  it("normalizes clean workspace-relative paths and rejects traversal", () => {
+  it("normalizes clean workspace-relative and local host paths while rejecting traversal and network paths", () => {
     expect(normalizeFilePath("docs\\report.docx")).toBe("docs/report.docx");
-    expect(normalizeFilePath("/README.md/")).toBe("README.md");
-    expect(normalizeFilePath("../secret.txt")).toBeNull();
-    expect(normalizeFilePath(".")).toBeNull();
-    expect(normalizeFilePath(undefined)).toBeNull();
-  });
-});
-
-describe("toProjectHomeEntries", () => {
-  it("keeps direct root children and hides internal T3/git directories", () => {
-    const entries = toProjectHomeEntries(
-      [
-        { path: ".git", kind: "directory" },
-        { path: ".t3", kind: "directory" },
-        { path: ".anywork", kind: "directory" },
-        { path: "nested/report.docx", kind: "file" },
-        { path: "notes.md", kind: "file" },
-        { path: "docs", kind: "directory" },
-      ],
-      "",
+    expect(normalizeFilePath("README.md/")).toBe("README.md");
+    expect(normalizeFilePath("/Users/alice/Desktop/report.pdf")).toBe(
+      "/Users/alice/Desktop/report.pdf",
     );
-    expect(entries.map((entry) => entry.path)).toEqual(["docs", "notes.md"]);
+    expect(normalizeFilePath("C:\\Users\\alice\\report.pdf")).toBe("C:/Users/alice/report.pdf");
+    expect(normalizeFilePath("~/Desktop/report.pdf")).toBe("~/Desktop/report.pdf");
+    expect(normalizeFilePath("../secret.txt")).toBeNull();
+    expect(normalizeFilePath("/Users/alice/../etc/passwd")).toBeNull();
+    expect(normalizeFilePath("\\\\server\\share\\file.pdf")).toBeNull();
+    expect(normalizeFilePath(".")).toBeNull();
+    expect(normalizeFilePath("/")).toBeNull();
+    expect(normalizeFilePath(undefined)).toBeNull();
   });
 });

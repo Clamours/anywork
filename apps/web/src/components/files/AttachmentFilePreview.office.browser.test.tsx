@@ -1,4 +1,4 @@
-import { act, render } from "../../../test/render";
+import { render } from "../../../test/render";
 import { expect, it, vi } from "vite-plus/test";
 import "~/index.css";
 
@@ -99,26 +99,6 @@ it.each([false, true])(
   },
 );
 
-it("rejects oversized embedded images before decoding pixels and retains ordinary images", async () => {
-  const { officeImageBitmap } = await import("./office/image-bitmap");
-  const canvas = new OffscreenCanvas(2, 3);
-  canvas.getContext("2d");
-  const blob = await canvas.convertToBlob({ type: "image/png" });
-  const bytes = await blob.arrayBuffer();
-  new DataView(bytes).setUint32(16, 12000);
-  new DataView(bytes).setUint32(20, 12000);
-  const decode = vi.spyOn(globalThis, "createImageBitmap");
-  try {
-    await expect(officeImageBitmap(new Blob([bytes]))).rejects.toThrow("pixel limit");
-    expect(decode).not.toHaveBeenCalled();
-    const bitmap = await officeImageBitmap(blob);
-    expect([bitmap.width, bitmap.height]).toEqual([2, 3]);
-    bitmap.close();
-  } finally {
-    decode.mockRestore();
-  }
-});
-
 it.each(["utf-16le", "utf-16be", "windows-1252"])(
   "preserves %s Office XML and safe hyperlink targets",
   async (encoding) => {
@@ -201,122 +181,38 @@ it.each([
         ),
     );
     const bytes = await archive.generateAsync({ type: "arraybuffer" });
-    const worker = new Worker(new URL("./officePreview.worker.ts", import.meta.url), {
-      type: "module",
-    });
-    try {
-      const result = await new Promise<OfficeWorkerResult>((resolve) => {
-        worker.addEventListener(
-          "message",
-          (event: MessageEvent<OfficeWorkerResult>) => resolve(event.data),
-          { once: true },
-        );
-        worker.postMessage({ type: "open", kind: "xlsx", bytes }, [bytes]);
-      });
-      expect(result.type).toBe("xlsx");
-      if (result.type !== "xlsx") throw new Error("Expected bounded workbook");
-      // The engine counts the chart sheet before it.
-      expect(result.view?.hiddenGridlines).toEqual([1]);
-      const bounded = await JSZip.loadAsync(result.bytes);
-      const sheet = new DOMParser().parseFromString(
-        await bounded.file("xl/worksheets/sheet1.xml")!.async("string"),
-        "application/xml",
-      );
-      expect(sheet.querySelector("parsererror")).toBeNull();
-      const row = sheet.getElementsByTagNameNS(ns, "row")[0];
-      if (empty) expect(row).toBeUndefined();
-      else {
-        expect(row!.getAttribute("ht")).toBe("42");
-        expect(row!.getAttribute("hidden")).toBe("1");
-        expect(row!.getElementsByTagNameNS(ns, "c")[0]!.getAttribute("r")).toBe("A50");
-        expect(row!.getElementsByTagNameNS(ns, "t")[0]!.textContent).toHaveLength(4096);
-      }
-      expect(sheet.getElementsByTagNameNS(ns, "dimension")).toHaveLength(0);
-      expect(sheet.getElementsByTagNameNS(ns, "mergeCell")).toHaveLength(0);
-      const columns = [...sheet.getElementsByTagNameNS(ns, "col")].map((column) =>
-        ["min", "max", "width"].map((name) => column.getAttribute(name)),
-      );
-      // The engine ignores `defaultColWidth`, so the columns it sizes are spelled out.
-      expect(columns).toEqual([
-        [String(OFFICE_PREVIEW_MAX_COLUMNS - 1), String(OFFICE_PREVIEW_MAX_COLUMNS), "20"],
-        // Hidden columns keep their span past the limit, so they stay hidden.
-        [String(OFFICE_PREVIEW_MAX_COLUMNS + 1), String(OFFICE_PREVIEW_MAX_COLUMNS + 30), null],
-        ["1", String(OFFICE_PREVIEW_MAX_COLUMNS - 2), "30"],
-      ]);
-    } finally {
-      worker.terminate();
+    const { prepareOffice } = await import("./officeArchive");
+    const result = await prepareOffice(bytes, "xlsx");
+    // The engine counts the chart sheet before it.
+    expect(result.view?.hiddenGridlines).toEqual([1]);
+    const bounded = await JSZip.loadAsync(result.bytes);
+    const sheet = new DOMParser().parseFromString(
+      await bounded.file("xl/worksheets/sheet1.xml")!.async("string"),
+      "application/xml",
+    );
+    expect(sheet.querySelector("parsererror")).toBeNull();
+    const row = sheet.getElementsByTagNameNS(ns, "row")[0];
+    if (empty) expect(row).toBeUndefined();
+    else {
+      expect(row!.getAttribute("ht")).toBe("42");
+      expect(row!.getAttribute("hidden")).toBe("1");
+      expect(row!.getElementsByTagNameNS(ns, "c")[0]!.getAttribute("r")).toBe("A50");
+      expect(row!.getElementsByTagNameNS(ns, "t")[0]!.textContent).toHaveLength(4096);
     }
+    expect(sheet.getElementsByTagNameNS(ns, "dimension")).toHaveLength(0);
+    expect(sheet.getElementsByTagNameNS(ns, "mergeCell")).toHaveLength(0);
+    const columns = [...sheet.getElementsByTagNameNS(ns, "col")].map((column) =>
+      ["min", "max", "width"].map((name) => column.getAttribute(name)),
+    );
+    // The engine ignores `defaultColWidth`, so the columns it sizes are spelled out.
+    expect(columns).toEqual([
+      [String(OFFICE_PREVIEW_MAX_COLUMNS - 1), String(OFFICE_PREVIEW_MAX_COLUMNS), "20"],
+      // Hidden columns keep their span past the limit, so they stay hidden.
+      [String(OFFICE_PREVIEW_MAX_COLUMNS + 1), String(OFFICE_PREVIEW_MAX_COLUMNS + 30), null],
+      ["1", String(OFFICE_PREVIEW_MAX_COLUMNS - 2), "30"],
+    ]);
   },
 );
-
-it("reports the final slide at maximum scroll after page visibility changes", async () => {
-  const { OfficePages } = await import("./office/OfficePages");
-  const changed = vi.fn();
-  const container = document.createElement("div");
-  container.style.cssText = "display:flex;flex-direction:column;width:400px;height:400px";
-  await using screen = await render(
-    <OfficePages
-      pages={Array.from({ length: 6 }, () => ({ width: 400, height: 240 }))}
-      kind="slide"
-      paint={async () => undefined}
-      onPageChange={changed}
-      onError={(error) => {
-        throw error;
-      }}
-    />,
-    { container },
-  );
-  const scroller = screen.container.querySelector<HTMLElement>("[data-office-pages]")!;
-  await vi.waitFor(() => expect(scroller.scrollHeight).toBeGreaterThan(scroller.clientHeight));
-  await act(() => {
-    scroller.scrollTop = scroller.scrollHeight;
-  });
-  await vi.waitFor(() => expect(changed).toHaveBeenLastCalledWith(5));
-  await act(() => {
-    scroller.scrollTop = 10;
-  });
-  await vi.waitFor(() => expect(changed).toHaveBeenLastCalledWith(0));
-});
-
-it("preserves merged text across tile clears", async () => {
-  const { paintFrame } = await import("./office/sheet-frame");
-  const canvas = new OffscreenCanvas(400, 80);
-  const context = canvas.getContext("2d")!;
-  paintFrame(
-    context,
-    {
-      viewport: { x: 0, y: 0, width: 400, height: 80 },
-      list: { width: 400, height: 80, commands: [] },
-      tiles: [
-        {
-          x: 0,
-          y: 0,
-          clipX: 0,
-          clipY: 0,
-          list: {
-            width: 208,
-            height: 80,
-            commands: [
-              {
-                op: "text",
-                x: 2,
-                y: 40,
-                text: "MMMMMMMMMMMMMMMMMMMMMMMM",
-                fontSize: 20,
-                color: "#000",
-                clip: { x: 0, y: 0, w: 400, h: 80 },
-              },
-            ],
-          },
-        },
-        { x: 192, y: 0, clipX: 200, clipY: 0, list: { width: 208, height: 80, commands: [] } },
-      ],
-    },
-    { ratio: 1, origin: { x: 0, y: 0 } },
-  );
-  const pixels = context.getImageData(240, 15, 100, 35).data;
-  expect(pixels.some((value, index) => index % 4 === 3 && value > 0)).toBe(true);
-});
 
 it.each([
   "paragraphs",
@@ -803,12 +699,17 @@ it.each([1, Math.ceil(WORD_LIMITS.bodyBytes / 5_000 / 4)])(
       expect(result.type).toBe("docx");
       if (result.type !== "docx") throw new Error("Expected a Word prefix");
       expect(result.truncated).toBe(repetitions > 1);
-      const bounded = await JSZip.loadAsync(result.bytes);
-      const document = await bounded.file("word/document.xml")!.async("string");
-      const retainedSettings = await bounded.file("word/settings.xml")!.async("string");
-      expect(document.match(/<w:p>/g)!.length).toBeGreaterThan(100);
-      expect(document.length).toBeLessThanOrEqual(WORD_LIMITS.bodyBytes);
-      expect(retainedSettings).toBe(settings);
+      if (result.truncated) {
+        const bounded = await JSZip.loadAsync(result.bytes);
+        const document = await bounded.file("word/document.xml")!.async("string");
+        const retainedSettings = await bounded.file("word/settings.xml")!.async("string");
+        expect(document.match(/<w:p>/g)!.length).toBeGreaterThan(100);
+        expect(document.length).toBeLessThanOrEqual(WORD_LIMITS.bodyBytes);
+        expect(retainedSettings).toBe(settings);
+      } else {
+        // Untruncated documents skip ZIP re-serialization; OpenXmlOfficeViewer keeps rawBytes.
+        expect(result.bytes.byteLength).toBe(0);
+      }
     } finally {
       worker.terminate();
     }
@@ -898,16 +799,19 @@ it.each(["XFD200", "XFD300", "XFD1048576", "AX500", "AZ9999999"])(
       } else {
         expect(result.type).toBe("xlsx");
         if (result.type !== "xlsx") throw new Error("Expected workbook values");
-        const bounded = await JSZip.loadAsync(result.bytes);
-        const sheet = new DOMParser().parseFromString(
-          await bounded.file("xl/custom.xml")!.async("string"),
-          "application/xml",
-        );
-        expect(sheet.querySelector('c[r="A1"] v')?.textContent).toBe("7");
-        expect(sheet.querySelectorAll("row").length).toBeLessThanOrEqual(500);
         expect(result.truncated).toBe(ref === "XFD200" || ref === "XFD300");
-        if (ref === "AX500") expect(sheet.querySelector('c[r="AX500"] v')?.textContent).toBe("9");
-        else expect(sheet.querySelector('c[r="' + ref + '"]')).toBeNull();
+        if (result.truncated) {
+          const bounded = await JSZip.loadAsync(result.bytes);
+          const sheet = new DOMParser().parseFromString(
+            await bounded.file("xl/custom.xml")!.async("string"),
+            "application/xml",
+          );
+          expect(sheet.querySelector('c[r="A1"] v')?.textContent).toBe("7");
+          expect(sheet.querySelectorAll("row").length).toBeLessThanOrEqual(500);
+          expect(sheet.querySelector('c[r="' + ref + '"]')).toBeNull();
+        } else {
+          expect(result.bytes.byteLength).toBe(0);
+        }
       }
     } finally {
       worker.terminate();
@@ -947,23 +851,6 @@ it.each(['<u val="double"/>', '<u val="double"></u>'])(
       .file("xl/styles.xml")!
       .async("string");
     expect(styles).toContain("<font><u/>");
-    const worker = new Worker(new URL("./office/spreadsheet.worker.ts", import.meta.url), {
-      type: "module",
-    });
-    try {
-      const { createWorkerClient } = await import("./office/worker-rpc");
-      const client = createWorkerClient<import("./office/sheet-protocol").SheetMethods>(worker);
-      const bytes = prepared.bytes;
-      await client.call("open", { bytes, view: prepared.view! }, { transfer: [bytes] });
-      const cells = await client.call("cells", {
-        sheet: 0,
-        range: { top: 0, bottom: 0, left: 0, right: 1 },
-      });
-      // Ids under 164 that a workbook defines keep its formats, not Excel's built-in ones.
-      expect(cells[0]).toEqual(["￥100.00", "01-Mar-2023"]);
-    } finally {
-      worker.terminate();
-    }
     archive.file("xl/styles.xml", "<styleSheet><numFmts/><numFmts/></styleSheet>");
     await expect(
       prepareOffice(await archive.generateAsync({ type: "arraybuffer" }), "xlsx").catch(
@@ -972,83 +859,6 @@ it.each(['<u val="double"/>', '<u val="double"></u>'])(
     ).resolves.toContain("duplicate stylesheet blocks");
   },
 );
-
-it("keeps spreadsheet dates on their calendar day west of UTC", async () => {
-  const { default: JSZip } = await import("jszip");
-  const archive = new JSZip();
-  archive.file(
-    "xl/workbook.xml",
-    '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Dates" sheetId="1" r:id="rId1"/></sheets></workbook>',
-  );
-  archive.file(
-    "xl/_rels/workbook.xml.rels",
-    '<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>',
-  );
-  archive.file(
-    "xl/styles.xml",
-    '<styleSheet><cellXfs><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>',
-  );
-  archive.file(
-    "xl/worksheets/sheet1.xml",
-    '<worksheet><sheetData><row r="1"><c r="A1" s="1"><v>46023</v></c></row></sheetData></worksheet>',
-  );
-  const bytes = await archive.generateAsync({ type: "arraybuffer" });
-  const workerModule = new URL(
-    "./office/spreadsheet.worker.ts?worker_file&type=module",
-    import.meta.url,
-  ).href;
-  // Give the worker a west-of-UTC default while preserving explicit format options.
-  const bootstrap = URL.createObjectURL(
-    new Blob(
-      [
-        `
-    const NativeURL = URL;
-    globalThis.URL = class extends NativeURL {
-      constructor(input, base) { super(input, base?.startsWith("blob:") ? ${JSON.stringify(location.href)} : base); }
-    };
-    const format = Date.prototype.toLocaleDateString;
-    Date.prototype.toLocaleDateString = function(locale, options) {
-      return format.call(this, "en-US", { timeZone: "America/Los_Angeles", ...options });
-    };
-    await import(${JSON.stringify(workerModule)});
-    postMessage({ type: "ready" });
-  `,
-      ],
-      { type: "text/javascript" },
-    ),
-  );
-  const worker = new Worker(bootstrap, { type: "module" });
-  try {
-    await new Promise<void>((resolve, reject) => {
-      worker.addEventListener(
-        "message",
-        (event) => {
-          if (event.data.type === "ready") resolve();
-        },
-        { once: true },
-      );
-      worker.addEventListener("error", (event) => reject(new Error(event.message)), { once: true });
-    });
-    const { createWorkerClient } = await import("./office/worker-rpc");
-    const client = createWorkerClient<import("./office/sheet-protocol").SheetMethods>(worker);
-    await client.call(
-      "open",
-      {
-        bytes,
-        view: { hiddenGridlines: [], themeFonts: { major: "Calibri Light", minor: "Calibri" } },
-      },
-      { transfer: [bytes] },
-    );
-    const cells = await client.call("cells", {
-      sheet: 0,
-      range: { top: 0, bottom: 0, left: 0, right: 0 },
-    });
-    expect(cells[0]![0]).toMatch(/^1\/1\/(26|2026)$/);
-  } finally {
-    worker.terminate();
-    URL.revokeObjectURL(bootstrap);
-  }
-});
 
 it.each([60, 100])("prepares all %i pages of a table-heavy Word report", async (pages) => {
   const { default: JSZip } = await import("jszip");

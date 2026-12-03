@@ -1,3 +1,4 @@
+import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { AuthOrchestrationOperateScope, type EnvironmentId } from "@t3tools/contracts";
 import type { RunDeliverableItem } from "@t3tools/shared/deliverables";
 import { filePreviewKind, officePreviewKind } from "@t3tools/shared/filePreview";
@@ -30,27 +31,24 @@ import { useEnvironmentScope } from "~/state/session";
 import { shellEnvironment } from "~/state/shell";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
+import { Group, GroupSeparator } from "../ui/group";
 import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { MiddleTruncate } from "../ui/middle-truncate";
 import {
   copyDeliverableLocation,
-  deliverableHostIcon,
   deliverableHostLabel,
+  deliverableIconPath,
+  deliverableParentDirectory,
+  formatDeliverableSubtitle,
   openInHostAppLabel,
   revealInFolderLabel,
 } from "./deliverablePresentation";
-
-function parentDirectoryOf(relativePath: string | null): string | null {
-  if (!relativePath) return null;
-  const normalized = relativePath.replace(/\\/g, "/");
-  const slash = normalized.lastIndexOf("/");
-  if (slash <= 0) return null;
-  return normalized.slice(0, slash);
-}
+import { PierreEntryIcon } from "./PierreEntryIcon";
 
 function DeliverableRow(props: {
   readonly environmentId: EnvironmentId;
   readonly item: RunDeliverableItem;
+  readonly resolvedTheme: "light" | "dark";
   readonly workspaceRoot?: string | undefined;
   readonly canReadFiles: boolean;
   readonly canOperateLocal: boolean;
@@ -63,7 +61,6 @@ function DeliverableRow(props: {
   const { item } = props;
   const gt = useGT();
   const messages = useMessages();
-  const { Icon, className: iconClassName } = deliverableHostIcon(item.hostKind);
   const directLocalPath = normalizeLocalDocumentPath(item.documentUrl);
   const directWorkspaceRelativePath =
     item.workspaceRelativePath ??
@@ -128,20 +125,27 @@ function DeliverableRow(props: {
   const hostName = deliverableHostLabel(item.hostKind, gt);
   const openInAppText = openInHostAppLabel(item.hostKind, gt);
   const revealLabel = revealInFolderLabel(gt);
-  const subtitle =
-    item.source === "office"
-      ? [
-          hostName,
-          item.trackChangesApplied ? gt("Track Changes") : null,
-          gt("{count, plural, one {{count} edit} other {{count} edits}}", {
+  const iconPath = deliverableIconPath({
+    path: workspaceRelativePath ?? localPath,
+    title: displayTitle,
+    hostKind: item.hostKind,
+  });
+  const sizeLabel =
+    item.sizeBytes && item.sizeBytes > 0 ? formatAttachmentSize(item.sizeBytes, messages) : null;
+  const subtitle = formatDeliverableSubtitle({
+    source: item.source,
+    hostLabel: hostName,
+    description: item.description,
+    parentDirectory: deliverableParentDirectory(workspaceRelativePath ?? localPath),
+    sizeLabel,
+    trackChangesLabel: item.trackChangesApplied ? gt("Track Changes") : null,
+    editCountLabel:
+      item.source === "office"
+        ? gt("{count, plural, one {{count} edit} other {{count} edits}}", {
             count: item.editCount ?? 1,
-          }),
-        ]
-          .filter(Boolean)
-          .join(" · ")
-      : [hostName, parentDirectoryOf(workspaceRelativePath ?? localPath) ?? gt("In workspace")]
-          .filter(Boolean)
-          .join(" · ");
+          })
+        : null,
+  });
 
   const handlePrimaryOpen = () => {
     if (canOpenStudio && studioPath) {
@@ -163,45 +167,54 @@ function DeliverableRow(props: {
 
   const hasSecondaryActions =
     canOpenStudio || canOpenLocal || httpUrl !== null || canOpenHistory || copyValue !== null;
+  const primaryLabel = canDirectOpen ? <T>Open</T> : <T>View changes</T>;
 
   return (
     <div
       data-deliverable-key={item.key}
-      className="flex min-w-0 items-center gap-2.5 rounded-xl border border-border/75 bg-card/60 px-3 py-2"
+      className="group/deliverable flex min-w-0 items-center gap-3 px-3 py-2.5 transition-colors hover:bg-accent/45 dark:hover:bg-accent/30"
     >
       <button
         type="button"
         onClick={handlePrimaryOpen}
         disabled={!canDirectOpen && !canOpenHistory}
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default"
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-default"
       >
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted/70">
-          <Icon className={cn("size-4", iconClassName)} aria-hidden />
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border/45 bg-secondary/70 transition-colors group-hover/deliverable:bg-background/80 dark:border-border/50 dark:bg-muted/45 dark:group-hover/deliverable:bg-muted/70">
+          <PierreEntryIcon
+            pathValue={iconPath}
+            kind="file"
+            theme={props.resolvedTheme}
+            className="size-4.5"
+          />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block min-w-0 text-sm font-medium text-foreground">
-            <MiddleTruncate value={displayTitle} showTitle={false} variant="cap-aligned" />
+          <span className="block min-w-0 text-sm font-medium leading-snug text-foreground">
+            <MiddleTruncate value={displayTitle} showTitle variant="cap-aligned" />
           </span>
-          <span className="mt-0.5 block truncate text-xs text-muted-foreground">{subtitle}</span>
+          <span className="mt-0.5 block truncate text-xs leading-snug text-muted-foreground">
+            {subtitle}
+          </span>
         </span>
       </button>
 
       {canDirectOpen || canOpenHistory ? (
-        <div className="flex shrink-0 items-center gap-1">
-          <Button type="button" size="xs" variant="outline" onClick={handlePrimaryOpen}>
-            {canDirectOpen ? <T>Open</T> : <T>View changes</T>}
-          </Button>
-          {hasSecondaryActions ? (
+        hasSecondaryActions ? (
+          <Group aria-label={displayTitle} className="shrink-0">
+            <Button type="button" size="compact" variant="outline" onClick={handlePrimaryOpen}>
+              {primaryLabel}
+            </Button>
+            <GroupSeparator />
             <Menu>
               <MenuTrigger
                 render={
                   <Button
                     type="button"
-                    size="icon-xs"
+                    size="icon-compact"
                     variant="outline"
                     aria-label={gt("More actions for {title}", { title: displayTitle })}
                   >
-                    <ChevronDownIcon className="size-3.5" aria-hidden />
+                    <ChevronDownIcon aria-hidden />
                   </Button>
                 }
               />
@@ -264,8 +277,12 @@ function DeliverableRow(props: {
                 ) : null}
               </MenuPopup>
             </Menu>
-          ) : null}
-        </div>
+          </Group>
+        ) : (
+          <Button type="button" size="compact" variant="outline" onClick={handlePrimaryOpen}>
+            {primaryLabel}
+          </Button>
+        )
       ) : null}
     </div>
   );
@@ -273,8 +290,10 @@ function DeliverableRow(props: {
 
 export const TurnDeliverablesCard = memo(function TurnDeliverablesCard(props: {
   readonly environmentId: EnvironmentId;
+  readonly resolvedTheme?: "light" | "dark" | undefined;
   readonly workspaceRoot?: string | undefined;
   readonly deliverables: ReadonlyArray<RunDeliverableItem>;
+  readonly className?: string | undefined;
   readonly onOpenChanges?: ((focusKey: string) => void) | undefined;
   readonly onOpenWorkspaceFile?: ((relativePath: string) => void) | undefined;
 }) {
@@ -315,12 +334,19 @@ export const TurnDeliverablesCard = memo(function TurnDeliverablesCard(props: {
   };
 
   return (
-    <div className="mt-2.5 flex flex-col gap-1.5">
+    <div
+      data-turn-deliverables="true"
+      className={cn(
+        "mt-3 divide-y divide-border/55 overflow-hidden rounded-xl border border-border/70 bg-card shadow-xs/5",
+        props.className,
+      )}
+    >
       {props.deliverables.map((item) => (
         <DeliverableRow
           key={item.key}
           environmentId={props.environmentId}
           item={item}
+          resolvedTheme={props.resolvedTheme ?? "light"}
           workspaceRoot={props.workspaceRoot}
           canReadFiles={access.canReadFiles}
           canOperateLocal={canOperateLocal}

@@ -1,6 +1,7 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 /* oxlint-disable react/no-array-index-key -- Spreadsheet rows and columns retain their source positions. */
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
+import type { EnvironmentId } from "@t3tools/contracts";
 import type { OfficePreviewKind } from "@t3tools/shared/filePreview";
 import { ChevronLeftIcon, ChevronRightIcon } from "lucide-react";
 import { msg, T, useGT, useMessages } from "gt-react";
@@ -56,8 +57,10 @@ async function readOfficeFile(src: string, signal: AbortSignal) {
 
 export default function OfficeViewer(
   props: {
+    readonly environmentId?: EnvironmentId | null | undefined;
     readonly src: string;
     readonly name: string;
+    readonly filePath?: string | undefined;
     readonly kind: OfficePreviewKind;
     readonly sizeBytes?: number;
   } & OfficeEditorCallbacks,

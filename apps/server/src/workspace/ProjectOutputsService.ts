@@ -5,16 +5,21 @@ import {
   type OfficeHostApp,
   type ProjectListTrackedOutputsInput,
   type ProjectListTrackedOutputsResult,
+  type ProjectTrackedOutputCategory,
   type ProjectTrackedOutputEntry,
   type ProjectTrackedOutputHostApp,
   type ProjectTrackedOutputSource,
   type ThreadOfficeDocument,
 } from "@t3tools/contracts";
+import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import {
-  classifyDeliverableCategory,
   deliverableFileNameOf,
-  isLikelyDeliverablePath,
+  extractPresentedDeliverablesFromToolOutput,
+  isPresentFilesToolName,
+  PRESENT_FILES_TOOL_NAME,
 } from "@t3tools/shared/deliverables";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import {
   deriveThreadOfficeChanges,
   extractDocumentTitleFromUrl,
@@ -25,11 +30,11 @@ import {
   normalizeLocalDocumentPath,
   officeDocumentsMatch,
   officeOperationFromToolName,
+  officeWorkspaceLookupQuery,
   resolveOfficeToolSummary,
   type OfficeToolChangeItemInput,
 } from "@t3tools/shared/officeToolSummary";
-import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
-import { isNetworkPath } from "@t3tools/shared/path";
+import { isHostPath, isNetworkPath } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -46,10 +51,8 @@ import * as KnownWorkspaces from "./KnownWorkspaces.ts";
 import * as WorkspaceEntries from "./WorkspaceEntries.ts";
 
 const MAX_PROJECT_THREADS_SCAN = 200;
-const MAX_PROJECT_CHECKPOINTS_SCAN = 1_000;
-const MAX_PROJECT_FILE_CHANGE_ITEMS_SCAN = 2_000;
+const MAX_PROJECT_PRESENTED_ITEMS_SCAN = 500;
 const MAX_PROJECT_OFFICE_ITEMS_SCAN = 1_500;
-const MAX_WORKSPACE_DELIVERABLE_SCAN = 160;
 const MAX_OUTPUTS_RETURNED = 200;
 const MAX_THREAD_IDS_PER_OUTPUT = 24;
 
@@ -72,16 +75,7 @@ interface ThreadRow {
   readonly payload_json: string;
 }
 
-interface CheckpointRow {
-  readonly thread_id: string;
-  readonly checkpoint_id: string;
-  readonly run_id: string | null;
-  readonly status: string;
-  readonly captured_at: string;
-  readonly payload_json: string;
-}
-
-interface FileChangeTurnItemRow {
+interface PresentedTurnItemRow {
   readonly thread_id: string;
   readonly run_id: string | null;
   readonly turn_item_id: string;
@@ -98,14 +92,14 @@ interface OfficeTurnItemRow {
   readonly payload_json: string;
 }
 
-interface RunTerminalEntryRow {
-  readonly run_id: string;
-  readonly turn_item_id: string;
-  readonly message_id: string | null;
-}
-
 interface WorkspaceFileStat {
   readonly relativePath: string;
+  readonly sizeBytes: number;
+  readonly updatedAt: string | null;
+}
+
+interface ExternalFileStat {
+  readonly canonicalPath: string;
   readonly sizeBytes: number;
   readonly updatedAt: string | null;
 }
@@ -125,11 +119,25 @@ interface MutableOutputRecord {
   threadIds: Array<string>;
   latestLocationByThreadId: Map<string, ThreadOutputLocation>;
   source: ProjectTrackedOutputSource;
+  category?: ProjectTrackedOutputCategory;
   title?: string;
+  description?: string;
   hostApp?: ProjectTrackedOutputHostApp;
   documentUrl: string | null;
   isWorkspaceFile: boolean;
   editCount: number;
+}
+
+const PROTECTED_WORKSPACE_SEGMENTS = new Set([".anywork", ".git", ".t3"]);
+
+function hasProtectedWorkspaceSegment(posixRelativePath: string): boolean {
+  return posixRelativePath
+    .split("/")
+    .some((segment) => PROTECTED_WORKSPACE_SEGMENTS.has(segment.toLowerCase()));
+}
+
+function normalizeCanonicalPathKey(filePath: string): string {
+  return filePath.normalize("NFC").replace(/\\/g, "/").toLowerCase();
 }
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -267,35 +275,12 @@ function hasOfficeExtension(name: string | null | undefined): boolean {
   return /\.(?:docx?|xlsx?|xlsm|csv|pptx?|pptm)$/i.test(name.trim());
 }
 
-function extractFileChangePaths(
-  payload: Record<string, unknown> | undefined,
-): ReadonlyArray<string> {
-  if (!payload) return [];
-  const paths: Array<string> = [];
-  const push = (value: unknown) => {
-    if (typeof value !== "string") return;
-    const trimmed = value.trim();
-    if (trimmed.length > 0 && !paths.includes(trimmed)) {
-      paths.push(trimmed);
-    }
-  };
-  push(payload.fileName);
-  if (Array.isArray(payload.changes)) {
-    for (const change of payload.changes) {
-      const rec = asRecord(change);
-      push(rec?.path);
-    }
-  }
-  return paths;
-}
-
 /**
  * Resolves a unified, server-authoritative list of project deliverables across:
- * 1. Orchestration V2 Git checkpoints and `file_change` turn items
+ * 1. Deliverables explicitly presented by agents via `present_files` (workspace and local host files)
  * 2. Thread-bound Office documents, historical Office tool mutations, and live Office hosts
- * 3. Workspace deliverable files on disk (for accurate size and modification times)
  */
-export const make = Effect.gen(function* () {
+const make = Effect.gen(function* () {
   const knownWorkspaces = yield* KnownWorkspaces.KnownWorkspaces;
   const projectService = yield* ProjectService.ProjectService;
   const sql = yield* SqlClient.SqlClient;
@@ -325,11 +310,14 @@ export const make = Effect.gen(function* () {
       if (realTarget === null) return null;
       const rel = path.relative(canonicalCwd, realTarget);
       if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return null;
+      if (yield* isServerInternalPath(realTarget)) return null;
+      const posixRel = rel.replace(/\\/g, "/");
+      if (hasProtectedWorkspaceSegment(posixRel)) return null;
       const stat = yield* fileSystem.stat(realTarget).pipe(Effect.orElseSucceed(() => null));
       if (stat === null || stat.type !== "File") return null;
       const updatedAt = Option.getOrUndefined(stat.mtime)?.toISOString() ?? null;
       return {
-        relativePath: rel.replace(/\\/g, "/"),
+        relativePath: posixRel,
         sizeBytes: Math.max(0, Math.trunc(Number(stat.size))),
         updatedAt,
       };
@@ -359,16 +347,30 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  const statExternalLocalFile = Effect.fn("ProjectOutputsService.statExternalLocalFile")(function* (
-    localPath: string,
-  ): Effect.fn.Return<number> {
-    if (isNetworkPath(localPath)) return 0;
-    const resolved = path.resolve(localPath);
-    if (yield* isServerInternalPath(resolved)) return 0;
-    const stat = yield* fileSystem.stat(resolved).pipe(Effect.orElseSucceed(() => null));
-    if (stat === null || stat.type !== "File") return 0;
-    return Math.max(0, Math.trunc(Number(stat.size)));
-  });
+  const statExternalLocalFileInfo = Effect.fn("ProjectOutputsService.statExternalLocalFileInfo")(
+    function* (rawPath: string): Effect.fn.Return<ExternalFileStat | null> {
+      const trimmed = rawPath.trim();
+      if (!trimmed || trimmed.includes("\0")) return null;
+      const expanded =
+        trimmed.startsWith("~/") || trimmed.startsWith("~\\")
+          ? expandHomePath(trimmed, yield* HostProcess.HomeDirectory)
+          : trimmed;
+      if (!path.isAbsolute(expanded) || isNetworkPath(expanded)) return null;
+      const realTarget = yield* fileSystem
+        .realPath(expanded)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (realTarget === null) return null;
+      if (yield* isServerInternalPath(realTarget)) return null;
+      const stat = yield* fileSystem.stat(realTarget).pipe(Effect.orElseSucceed(() => null));
+      if (stat === null || stat.type !== "File") return null;
+      const updatedAt = Option.getOrUndefined(stat.mtime)?.toISOString() ?? null;
+      return {
+        canonicalPath: realTarget,
+        sizeBytes: Math.max(0, Math.trunc(Number(stat.size))),
+        updatedAt,
+      };
+    },
+  );
 
   const readSessionDeliverableRows = Effect.fn("ProjectOutputsService.readSessionDeliverableRows")(
     function* (projectIds: ReadonlyArray<string>, worktreePathCandidates: ReadonlyArray<string>) {
@@ -394,49 +396,46 @@ export const make = Effect.gen(function* () {
       if (threads.length === 0) {
         return {
           threads,
-          checkpoints: [] as ReadonlyArray<CheckpointRow>,
-          fileChangeItems: [] as ReadonlyArray<FileChangeTurnItemRow>,
+          presentedItems: [] as ReadonlyArray<PresentedTurnItemRow>,
           officeItems: [] as ReadonlyArray<OfficeTurnItemRow>,
         };
       }
 
       const threadIds = threads.map((row) => row.thread_id);
-      const [checkpoints, fileChangeItems, officeItems] = yield* Effect.all([
-        sql<CheckpointRow>`
-          SELECT thread_id, checkpoint_id, run_id, status, captured_at, payload_json
-          FROM orchestration_v2_projection_checkpoints
-          WHERE thread_id IN ${sql.in(threadIds)}
-            AND status = 'ready'
-          ORDER BY captured_at DESC
-          LIMIT ${MAX_PROJECT_CHECKPOINTS_SCAN}
-        `,
-        sql<FileChangeTurnItemRow>`
-          SELECT thread_id, run_id, turn_item_id, updated_at, payload_json
-          FROM orchestration_v2_projection_turn_items
-          WHERE thread_id IN ${sql.in(threadIds)}
-            AND type = 'file_change'
-            AND status IN ('completed', 'failed', 'interrupted')
-          ORDER BY updated_at DESC
-          LIMIT ${MAX_PROJECT_FILE_CHANGE_ITEMS_SCAN}
+      const presentFilesPattern = `%${PRESENT_FILES_TOOL_NAME}%`;
+      const [presentedItems, officeItems] = yield* Effect.all([
+        sql<PresentedTurnItemRow>`
+          SELECT ti.thread_id, ti.run_id, ti.turn_item_id, ti.updated_at, ti.payload_json
+          FROM orchestration_v2_projection_turn_items ti
+          LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = ti.run_id
+          WHERE ti.thread_id IN ${sql.in(threadIds)}
+            AND ti.type = 'dynamic_tool'
+            AND ti.status = 'completed'
+            AND ti.payload_json LIKE ${presentFilesPattern}
+            AND (ti.run_id IS NULL OR r.status IS NOT 'rolled_back')
+          ORDER BY ti.updated_at DESC
+          LIMIT ${MAX_PROJECT_PRESENTED_ITEMS_SCAN}
         `,
         sql<OfficeTurnItemRow>`
-          SELECT thread_id, run_id, turn_item_id, status, updated_at, payload_json
-          FROM orchestration_v2_projection_turn_items
-          WHERE thread_id IN ${sql.in(threadIds)}
-            AND type = 'dynamic_tool'
-            AND status IN ('completed', 'failed', 'interrupted')
+          SELECT ti.thread_id, ti.run_id, ti.turn_item_id, ti.status, ti.updated_at, ti.payload_json
+          FROM orchestration_v2_projection_turn_items ti
+          LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = ti.run_id
+          WHERE ti.thread_id IN ${sql.in(threadIds)}
+            AND ti.type = 'dynamic_tool'
+            AND ti.status IN ('completed', 'failed', 'interrupted')
             AND (
-              payload_json LIKE '%word_%'
-              OR payload_json LIKE '%excel_%'
-              OR payload_json LIKE '%ppt_%'
-              OR payload_json LIKE '%office_%'
+              ti.payload_json LIKE '%word_%'
+              OR ti.payload_json LIKE '%excel_%'
+              OR ti.payload_json LIKE '%ppt_%'
+              OR ti.payload_json LIKE '%office_%'
             )
-          ORDER BY updated_at DESC
+            AND (ti.run_id IS NULL OR r.status IS NOT 'rolled_back')
+          ORDER BY ti.updated_at DESC
           LIMIT ${MAX_PROJECT_OFFICE_ITEMS_SCAN}
         `,
       ]);
 
-      return { threads, checkpoints, fileChangeItems, officeItems };
+      return { threads, presentedItems, officeItems };
     },
   );
 
@@ -447,6 +446,7 @@ export const make = Effect.gen(function* () {
     const canonicalCwd = yield* canonicalizeRoot(input.cwd);
 
     const byWorkspacePath = new Map<string, MutableOutputRecord>();
+    const byExternalLocalPath = new Map<string, MutableOutputRecord>();
 
     // Locate all non-deleted projects rooted at `canonicalCwd`.
     const projectSnapshot = yield* projectService.snapshot.pipe(Effect.orElseSucceed(() => null));
@@ -476,8 +476,7 @@ export const make = Effect.gen(function* () {
         }).pipe(
           Effect.as({
             threads: [] as ReadonlyArray<ThreadRow>,
-            checkpoints: [] as ReadonlyArray<CheckpointRow>,
-            fileChangeItems: [] as ReadonlyArray<FileChangeTurnItemRow>,
+            presentedItems: [] as ReadonlyArray<PresentedTurnItemRow>,
             officeItems: [] as ReadonlyArray<OfficeTurnItemRow>,
             queried: false,
           }),
@@ -533,103 +532,137 @@ export const make = Effect.gen(function* () {
       return result;
     });
 
-    // 1. Merge ready Git checkpoints for deliverables edited in Git repos.
-    for (const row of sessionRows.checkpoints) {
-      const payload = parseJsonRecord(row.payload_json);
-      const files = Array.isArray(payload?.files) ? payload.files : [];
-      if (files.length === 0) continue;
+    const externalStatCache = new Map<string, ExternalFileStat | null>();
+    const cachedExternalStat = Effect.fn("ProjectOutputsService.cachedExternalStat")(function* (
+      rawPath: string,
+    ) {
+      const trimmed = rawPath.trim();
+      if (!trimmed) return null;
+      if (externalStatCache.has(trimmed)) {
+        return externalStatCache.get(trimmed) ?? null;
+      }
+      const result = yield* statExternalLocalFileInfo(trimmed);
+      externalStatCache.set(trimmed, result);
+      return result;
+    });
 
-      for (const fileEntry of files) {
-        const rec = asRecord(fileEntry);
-        const rawPath = typeof rec?.path === "string" ? rec.path : "";
-        const cleaned = normalizePosixRelative(rawPath);
-        if (cleaned === null) continue;
-        if (!isLikelyDeliverablePath(cleaned) || classifyDeliverableCategory(cleaned) === null) {
+    // 1. Collect deliverables explicitly presented via `present_files` (both workspace and
+    //    external local host files that still exist on disk).
+    for (const row of sessionRows.presentedItems) {
+      const payload = parseJsonRecord(row.payload_json);
+      const toolName = typeof payload?.toolName === "string" ? payload.toolName : null;
+      if (!isPresentFilesToolName(toolName)) continue;
+      const presentedFiles = extractPresentedDeliverablesFromToolOutput(payload?.output);
+      if (presentedFiles.length === 0) continue;
+
+      for (const presented of presentedFiles) {
+        const disk =
+          presented.isWorkspaceFile === false
+            ? yield* cachedWorkspaceCandidateStat(presented.path)
+            : ((yield* cachedWorkspaceStat(presented.relativePath)) ??
+              (yield* cachedWorkspaceCandidateStat(presented.path)));
+
+        if (disk !== null) {
+          const existing = byWorkspacePath.get(disk.relativePath);
+          if (existing) {
+            const isNewer = compareIsoDesc(row.updated_at, existing.updatedAt) < 0;
+            existing.hasAiEdit = true;
+            if (isNewer) {
+              existing.updatedAt = row.updated_at;
+              existing.category = presented.category;
+              if (presented.title) existing.title = presented.title;
+              if (presented.description) existing.description = presented.description;
+            } else {
+              if (!existing.category) existing.category = presented.category;
+              if (!existing.title && presented.title) existing.title = presented.title;
+              if (!existing.description && presented.description) {
+                existing.description = presented.description;
+              }
+            }
+            recordThreadId(existing, row.thread_id, isNewer || existing.threadIds.length === 0);
+            recordThreadLocation(existing, row.thread_id, {
+              updatedAt: row.updated_at,
+              runId: row.run_id,
+              entryId: row.turn_item_id,
+            });
+          } else {
+            const record: MutableOutputRecord = {
+              id: `ws:${disk.relativePath}`,
+              relativePath: disk.relativePath,
+              updatedAt: row.updated_at,
+              sizeBytes: disk.sizeBytes,
+              hasAiEdit: true,
+              threadIds: [row.thread_id],
+              latestLocationByThreadId: new Map(),
+              source: "presented",
+              category: presented.category,
+              ...(presented.title ? { title: presented.title } : {}),
+              ...(presented.description ? { description: presented.description } : {}),
+              documentUrl: null,
+              isWorkspaceFile: true,
+              editCount: 0,
+            };
+            recordThreadLocation(record, row.thread_id, {
+              updatedAt: row.updated_at,
+              runId: row.run_id,
+              entryId: row.turn_item_id,
+            });
+            byWorkspacePath.set(disk.relativePath, record);
+          }
           continue;
         }
 
-        const disk = yield* cachedWorkspaceStat(cleaned);
-        if (disk === null) continue;
+        const externalStat =
+          (yield* cachedExternalStat(presented.path)) ??
+          (isHostPath(presented.relativePath)
+            ? yield* cachedExternalStat(presented.relativePath)
+            : null);
+        if (externalStat === null) continue;
 
-        const existing = byWorkspacePath.get(disk.relativePath);
-        if (existing) {
-          const isNewer = compareIsoDesc(row.captured_at, existing.updatedAt) < 0;
-          existing.hasAiEdit = true;
+        const extKey = normalizeCanonicalPathKey(externalStat.canonicalPath);
+        const existingExternal = byExternalLocalPath.get(extKey);
+        if (existingExternal) {
+          const isNewer = compareIsoDesc(row.updated_at, existingExternal.updatedAt) < 0;
+          existingExternal.hasAiEdit = true;
           if (isNewer) {
-            existing.updatedAt = row.captured_at;
+            existingExternal.updatedAt = row.updated_at;
+            existingExternal.category = presented.category;
+            if (presented.title) existingExternal.title = presented.title;
+            if (presented.description) existingExternal.description = presented.description;
+          } else {
+            if (!existingExternal.category) existingExternal.category = presented.category;
+            if (!existingExternal.title && presented.title) {
+              existingExternal.title = presented.title;
+            }
+            if (!existingExternal.description && presented.description) {
+              existingExternal.description = presented.description;
+            }
           }
-          recordThreadId(existing, row.thread_id, isNewer || existing.threadIds.length === 0);
-          recordThreadLocation(existing, row.thread_id, {
-            updatedAt: row.captured_at,
-            runId: row.run_id,
-            entryId: null,
-          });
-        } else {
-          const record: MutableOutputRecord = {
-            id: `ws:${disk.relativePath}`,
-            relativePath: disk.relativePath,
-            updatedAt: row.captured_at,
-            sizeBytes: disk.sizeBytes,
-            hasAiEdit: true,
-            threadIds: [row.thread_id],
-            latestLocationByThreadId: new Map(),
-            source: "checkpoint",
-            documentUrl: null,
-            isWorkspaceFile: true,
-            editCount: 0,
-          };
-          recordThreadLocation(record, row.thread_id, {
-            updatedAt: row.captured_at,
-            runId: row.run_id,
-            entryId: null,
-          });
-          byWorkspacePath.set(disk.relativePath, record);
-        }
-      }
-    }
-
-    // 1b. Merge `file_change` turn items so deliverables written/edited in both Git and non-Git
-    // sessions keep accurate thread attribution.
-    for (const row of sessionRows.fileChangeItems) {
-      const payload = parseJsonRecord(row.payload_json);
-      const rawPaths = extractFileChangePaths(payload);
-      if (rawPaths.length === 0) continue;
-
-      for (const rawPath of rawPaths) {
-        const disk = yield* cachedWorkspaceCandidateStat(rawPath);
-        if (disk === null) continue;
-
-        const existing = byWorkspacePath.get(disk.relativePath);
-        const isDeliverable =
-          existing !== undefined ||
-          (isLikelyDeliverablePath(disk.relativePath) &&
-            classifyDeliverableCategory(disk.relativePath) !== null);
-        if (!isDeliverable) continue;
-
-        if (existing) {
-          const isNewer = compareIsoDesc(row.updated_at, existing.updatedAt) < 0;
-          existing.hasAiEdit = true;
-          if (isNewer) {
-            existing.updatedAt = row.updated_at;
-          }
-          recordThreadId(existing, row.thread_id, isNewer || existing.threadIds.length === 0);
-          recordThreadLocation(existing, row.thread_id, {
+          recordThreadId(
+            existingExternal,
+            row.thread_id,
+            isNewer || existingExternal.threadIds.length === 0,
+          );
+          recordThreadLocation(existingExternal, row.thread_id, {
             updatedAt: row.updated_at,
             runId: row.run_id,
             entryId: row.turn_item_id,
           });
         } else {
           const record: MutableOutputRecord = {
-            id: `ws:${disk.relativePath}`,
-            relativePath: disk.relativePath,
+            id: `ext:${externalStat.canonicalPath}`,
+            relativePath: externalStat.canonicalPath,
             updatedAt: row.updated_at,
-            sizeBytes: disk.sizeBytes,
+            sizeBytes: externalStat.sizeBytes,
             hasAiEdit: true,
             threadIds: [row.thread_id],
             latestLocationByThreadId: new Map(),
-            source: "file_change",
+            source: "presented",
+            category: presented.category,
+            ...(presented.title ? { title: presented.title } : {}),
+            ...(presented.description ? { description: presented.description } : {}),
             documentUrl: null,
-            isWorkspaceFile: true,
+            isWorkspaceFile: false,
             editCount: 0,
           };
           recordThreadLocation(record, row.thread_id, {
@@ -637,7 +670,7 @@ export const make = Effect.gen(function* () {
             runId: row.run_id,
             entryId: row.turn_item_id,
           });
-          byWorkspacePath.set(disk.relativePath, record);
+          byExternalLocalPath.set(extKey, record);
         }
       }
     }
@@ -903,65 +936,9 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    // 3. Index deliverable workspace files on disk so project files (including newly created
-    // documents and Cowork-style `_v2` copies) show real modification time and file size.
     const workspaceFileEntriesForMatch: Array<{ readonly path: string; readonly kind: "file" }> = [
       ...byWorkspacePath.keys(),
     ].map((entryPath) => ({ path: entryPath, kind: "file" as const }));
-
-    if (Option.isSome(workspaceEntriesOpt)) {
-      const scanned = yield* workspaceEntriesOpt.value
-        .search({
-          cwd: input.cwd,
-          query: "",
-          limit: MAX_WORKSPACE_DELIVERABLE_SCAN,
-          kind: "file",
-        })
-        .pipe(Effect.orElseSucceed(() => null));
-
-      if (scanned !== null) {
-        const unattributedPaths: Array<string> = [];
-        for (const entry of scanned.entries) {
-          if (entry.kind !== "file" || entry.ignored === true) continue;
-          if (
-            !isLikelyDeliverablePath(entry.path) ||
-            classifyDeliverableCategory(entry.path) === null
-          ) {
-            continue;
-          }
-          if (!byWorkspacePath.has(entry.path)) {
-            unattributedPaths.push(entry.path);
-          }
-        }
-
-        const diskStats = yield* Effect.forEach(
-          unattributedPaths,
-          (relPath) => cachedWorkspaceStat(relPath),
-          { concurrency: 16 },
-        );
-
-        for (const disk of diskStats) {
-          if (disk === null || byWorkspacePath.has(disk.relativePath)) continue;
-          byWorkspacePath.set(disk.relativePath, {
-            id: `ws:${disk.relativePath}`,
-            relativePath: disk.relativePath,
-            updatedAt: disk.updatedAt ?? "1970-01-01T00:00:00.000Z",
-            sizeBytes: disk.sizeBytes,
-            hasAiEdit: false,
-            threadIds: [],
-            latestLocationByThreadId: new Map(),
-            source: "workspace",
-            documentUrl: null,
-            isWorkspaceFile: true,
-            editCount: 0,
-          });
-          workspaceFileEntriesForMatch.push({
-            path: disk.relativePath,
-            kind: "file",
-          });
-        }
-      }
-    }
 
     const externalOfficeOutputs: Array<MutableOutputRecord> = [];
 
@@ -999,6 +976,37 @@ export const make = Effect.gen(function* () {
       ) {
         resolvedWorkspace = yield* cachedWorkspaceStat(candidate.title);
       }
+      if (
+        resolvedWorkspace === null &&
+        Option.isSome(workspaceEntriesOpt) &&
+        normalizeLocalDocumentPath(candidate.documentUrl) === null &&
+        !isHttpDocumentUrl(candidate.documentUrl)
+      ) {
+        const lookupQuery = officeWorkspaceLookupQuery({
+          title: candidate.title,
+          hostApp: candidate.hostApp,
+        });
+        if (lookupQuery) {
+          const scanned = yield* workspaceEntriesOpt.value
+            .search({
+              cwd: input.cwd,
+              query: lookupQuery,
+              limit: 20,
+              kind: "file",
+            })
+            .pipe(Effect.orElseSucceed(() => null));
+          if (scanned !== null) {
+            const matched = matchWorkspaceEntryForOfficeDocument(scanned.entries, {
+              title: candidate.title,
+              hostApp: candidate.hostApp,
+              truncated: scanned.truncated,
+            });
+            if (matched !== null) {
+              resolvedWorkspace = yield* cachedWorkspaceStat(matched);
+            }
+          }
+        }
+      }
 
       if (resolvedWorkspace !== null) {
         const existing = byWorkspacePath.get(resolvedWorkspace.relativePath);
@@ -1006,7 +1014,6 @@ export const make = Effect.gen(function* () {
           const isNewer = compareIsoDesc(candidate.updatedAt, existing.updatedAt) < 0;
           if (isNewer) existing.updatedAt = candidate.updatedAt;
           if (candidate.hasAiEdit) existing.hasAiEdit = true;
-          if (existing.source === "workspace") existing.source = "office";
           if (!existing.hostApp) existing.hostApp = candidate.hostApp;
           if (!existing.documentUrl && candidate.documentUrl) {
             existing.documentUrl = candidate.documentUrl;
@@ -1048,7 +1055,37 @@ export const make = Effect.gen(function* () {
         continue;
       }
 
-      // External or cloud Office document (outside `workspaceRoot`): deduplicate by Office identity.
+      // External or cloud Office document (outside `workspaceRoot`): first merge into any
+      // matching `present_files` external local file, else deduplicate by Office identity.
+      const localPath = normalizeLocalDocumentPath(candidate.documentUrl);
+      const externalLocalStat = localPath !== null ? yield* cachedExternalStat(localPath) : null;
+      if (externalLocalStat !== null) {
+        const presentedExternal = byExternalLocalPath.get(
+          normalizeCanonicalPathKey(externalLocalStat.canonicalPath),
+        );
+        if (presentedExternal) {
+          const isNewer = compareIsoDesc(candidate.updatedAt, presentedExternal.updatedAt) < 0;
+          if (isNewer) presentedExternal.updatedAt = candidate.updatedAt;
+          if (candidate.hasAiEdit) presentedExternal.hasAiEdit = true;
+          if (!presentedExternal.hostApp) presentedExternal.hostApp = candidate.hostApp;
+          if (!presentedExternal.documentUrl && candidate.documentUrl) {
+            presentedExternal.documentUrl = candidate.documentUrl;
+          }
+          presentedExternal.editCount += candidate.editCount;
+          recordThreadId(
+            presentedExternal,
+            candidate.threadId,
+            isNewer || presentedExternal.threadIds.length === 0,
+          );
+          recordThreadLocation(presentedExternal, candidate.threadId, {
+            updatedAt: candidate.updatedAt,
+            runId: candidate.runId,
+            entryId: candidate.entryId,
+          });
+          continue;
+        }
+      }
+
       const candidateHost = parseOfficeHostApp(candidate.hostApp);
       const existingExternal = externalOfficeOutputs.find((entry) => {
         const entryHost = parseOfficeHostApp(entry.hostApp);
@@ -1072,7 +1109,6 @@ export const make = Effect.gen(function* () {
         );
       });
 
-      const localPath = normalizeLocalDocumentPath(candidate.documentUrl);
       if (existingExternal) {
         const isNewer = compareIsoDesc(candidate.updatedAt, existingExternal.updatedAt) < 0;
         if (isNewer) existingExternal.updatedAt = candidate.updatedAt;
@@ -1080,8 +1116,8 @@ export const make = Effect.gen(function* () {
         if (!existingExternal.documentUrl && candidate.documentUrl) {
           existingExternal.documentUrl = candidate.documentUrl;
           if (localPath !== null) {
-            existingExternal.relativePath = localPath;
-            existingExternal.sizeBytes = yield* statExternalLocalFile(localPath);
+            existingExternal.relativePath = externalLocalStat?.canonicalPath ?? localPath;
+            existingExternal.sizeBytes = externalLocalStat?.sizeBytes ?? 0;
           }
         }
         if (
@@ -1102,7 +1138,7 @@ export const make = Effect.gen(function* () {
           entryId: candidate.entryId,
         });
       } else {
-        const sizeBytes = localPath !== null ? yield* statExternalLocalFile(localPath) : 0;
+        const sizeBytes = externalLocalStat?.sizeBytes ?? 0;
         const identityKey =
           candidateHost !== null
             ? normalizeDocumentIdentityKey({
@@ -1113,7 +1149,7 @@ export const make = Effect.gen(function* () {
             : `office:${candidate.title.normalize("NFC").trim().toLowerCase()}`;
         const record: MutableOutputRecord = {
           id: `office:${identityKey}`,
-          relativePath: localPath ?? candidate.title,
+          relativePath: externalLocalStat?.canonicalPath ?? localPath ?? candidate.title,
           updatedAt: candidate.updatedAt,
           sizeBytes,
           hasAiEdit: candidate.hasAiEdit,
@@ -1135,67 +1171,33 @@ export const make = Effect.gen(function* () {
       }
     }
 
-    const preparedRecords = [...byWorkspacePath.values(), ...externalOfficeOutputs].map(
-      (record) => {
-        const validThreadIds = hasCompleteThreadSet
-          ? record.threadIds.filter((threadId) => projectThreadIds.has(threadId))
-          : record.threadIds;
-        const latestThreadId = validThreadIds[0] ?? null;
-        const location =
-          latestThreadId !== null
-            ? (record.latestLocationByThreadId.get(latestThreadId) ?? null)
-            : null;
-        return {
-          record,
-          validThreadIds,
-          latestThreadId,
-          location,
-        };
-      },
-    );
-
-    const checkpointOnlyRunIds = [
-      ...new Set(
-        preparedRecords.flatMap((entry) =>
-          entry.location?.runId && entry.location.entryId === null ? [entry.location.runId] : [],
-        ),
-      ),
-    ];
-    const terminalEntryIdByRunId = new Map<string, string>();
-    if (checkpointOnlyRunIds.length > 0) {
-      const terminalRows = yield* sql<RunTerminalEntryRow>`
-        SELECT
-          run_id,
-          turn_item_id,
-          json_extract(payload_json, '$.messageId') AS message_id
-        FROM orchestration_v2_projection_turn_items
-        WHERE run_id IN ${sql.in(checkpointOnlyRunIds)}
-          AND type = 'assistant_message'
-        ORDER BY ordinal DESC
-      `.pipe(
-        NodeSqliteClient.readOnly,
-        Effect.orElseSucceed(() => [] as ReadonlyArray<RunTerminalEntryRow>),
-      );
-      for (const row of terminalRows) {
-        if (terminalEntryIdByRunId.has(row.run_id)) continue;
-        const entryId =
-          typeof row.message_id === "string" && row.message_id.trim().length > 0
-            ? row.message_id.trim()
-            : row.turn_item_id.trim();
-        if (entryId.length > 0) {
-          terminalEntryIdByRunId.set(row.run_id, entryId);
-        }
-      }
-    }
+    const preparedRecords = [
+      ...byWorkspacePath.values(),
+      ...byExternalLocalPath.values(),
+      ...externalOfficeOutputs,
+    ].map((record) => {
+      const validThreadIds = hasCompleteThreadSet
+        ? record.threadIds.filter((threadId) => projectThreadIds.has(threadId))
+        : record.threadIds;
+      const latestThreadId = validThreadIds[0] ?? null;
+      const location =
+        latestThreadId !== null
+          ? (record.latestLocationByThreadId.get(latestThreadId) ?? null)
+          : null;
+      return {
+        record,
+        validThreadIds,
+        latestThreadId,
+        location,
+      };
+    });
 
     const merged: Array<ProjectTrackedOutputEntry> = preparedRecords.map(
       ({ record, validThreadIds, latestThreadId, location }) => {
         const latestThreadTitle =
           latestThreadId !== null ? (threadTitleById.get(latestThreadId) ?? null) : null;
         const latestRunId = location?.runId ?? null;
-        const latestEntryId =
-          location?.entryId ??
-          (latestRunId !== null ? (terminalEntryIdByRunId.get(latestRunId) ?? null) : null);
+        const latestEntryId = location?.entryId ?? null;
         return {
           id: record.id,
           relativePath: record.relativePath,
@@ -1207,7 +1209,9 @@ export const make = Effect.gen(function* () {
           ...(latestRunId !== null ? { latestRunId } : {}),
           ...(latestEntryId !== null ? { latestEntryId } : {}),
           source: record.source,
+          ...(record.category ? { category: record.category } : {}),
           ...(record.title ? { title: record.title } : {}),
+          ...(record.description ? { description: record.description } : {}),
           ...(record.hostApp ? { hostApp: record.hostApp } : {}),
           ...(record.documentUrl !== null ? { documentUrl: record.documentUrl } : {}),
           isWorkspaceFile: record.isWorkspaceFile,

@@ -2,20 +2,15 @@ import {
   resolveOutputPrimaryThread,
   type OutputThreadMeta,
 } from "@t3tools/client-runtime/outputs-grouping";
-import type { EnvironmentId, ProjectEntry, ProjectTrackedOutputEntry } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectTrackedOutputEntry } from "@t3tools/contracts";
 import {
   classifyDeliverableCategory,
   deliverableCategoryForHostApp,
   deliverableExtensionOf,
   deliverableFileNameOf,
-  isLikelyDeliverablePath as isLikelySharedDeliverablePath,
   type DeliverableCategory,
 } from "@t3tools/shared/deliverables";
-import {
-  filePreviewKind,
-  officePreviewKind,
-  type FilePreviewKind,
-} from "@t3tools/shared/filePreview";
+import { filePreviewKind, type FilePreviewKind } from "@t3tools/shared/filePreview";
 import { isHttpDocumentUrl, normalizeLocalDocumentPath } from "@t3tools/shared/officeToolSummary";
 import { isHostPath } from "@t3tools/shared/path";
 
@@ -34,6 +29,7 @@ export interface OutputFileItem {
   readonly extension: string;
   readonly previewKind: FilePreviewKind;
   readonly category: Exclude<OutputCategory, "all">;
+  readonly description?: string | undefined;
   readonly updatedAt?: string | undefined;
   readonly sizeBytes?: number | undefined;
   readonly hasAiEdit?: boolean | undefined;
@@ -84,8 +80,11 @@ export function isScratchSpaceGroup(group: {
   );
 }
 
-export function isLikelyDeliverablePath(relativePath: string): boolean {
-  return isLikelySharedDeliverablePath(relativePath);
+function parentDirOfOutputPath(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/");
+  const slash = normalized.lastIndexOf("/");
+  if (slash <= 0) return "";
+  return normalized.slice(0, slash);
 }
 
 function previewKindForTrackedOutput(
@@ -113,85 +112,37 @@ export function toOutputFileItems(input: {
   readonly projectDisplayName: string;
   readonly environmentId: EnvironmentId;
   readonly workspaceRoot: string;
-  readonly entries: ReadonlyArray<ProjectEntry>;
   readonly trackedOutputs?: ReadonlyArray<ProjectTrackedOutputEntry> | undefined;
 }): OutputFileItem[] {
-  const trackedWorkspaceByPath = new Map<string, ProjectTrackedOutputEntry>();
-  for (const entry of input.trackedOutputs ?? []) {
-    if (entry.isWorkspaceFile === false) continue;
-    trackedWorkspaceByPath.set(entry.relativePath, entry);
-  }
   const seenKeys = new Set<string>();
   const items: OutputFileItem[] = [];
 
-  const pushWorkspaceFile = (filePath: string, ignored: boolean) => {
-    const key = `ws:${filePath}`;
-    if (seenKeys.has(key)) return;
-    const tracked = trackedWorkspaceByPath.get(filePath);
-    if (ignored && !tracked) return;
-    if (!tracked && !isLikelyDeliverablePath(filePath)) return;
-    const previewKind = previewKindForTrackedOutput(filePath, tracked?.hostApp);
-    const category =
-      classifyOutputCategory(filePath, previewKind) ??
-      (tracked?.hostApp ? deliverableCategoryForHostApp(tracked.hostApp) : null);
-    if (category === null) return;
-    seenKeys.add(key);
-    const slash = filePath.lastIndexOf("/");
-    const name = tracked?.title?.trim() || (slash === -1 ? filePath : filePath.slice(slash + 1));
-    const parentDir = slash === -1 ? "" : filePath.slice(0, slash);
-    items.push({
-      projectKey: input.projectKey,
-      projectDisplayName: input.projectDisplayName,
-      environmentId: input.environmentId,
-      workspaceRoot: input.workspaceRoot,
-      path: filePath,
-      name,
-      parentDir,
-      extension: deliverableExtensionOf(filePath).toUpperCase(),
-      previewKind,
-      category,
-      isWorkspaceFile: true,
-      ...(tracked
-        ? {
-            updatedAt: tracked.updatedAt,
-            sizeBytes: tracked.sizeBytes,
-            hasAiEdit: tracked.hasAiEdit,
-            latestThreadId: tracked.latestThreadId,
-            ...(tracked.latestThreadTitle !== undefined
-              ? { latestThreadTitle: tracked.latestThreadTitle }
-              : {}),
-            ...(tracked.latestRunId !== undefined ? { latestRunId: tracked.latestRunId } : {}),
-            ...(tracked.latestEntryId !== undefined
-              ? { latestEntryId: tracked.latestEntryId }
-              : {}),
-            ...(tracked.source !== undefined ? { source: tracked.source } : {}),
-            ...(tracked.hostApp !== undefined ? { hostApp: tracked.hostApp } : {}),
-            ...(tracked.documentUrl !== undefined ? { documentUrl: tracked.documentUrl } : {}),
-            ...(tracked.editCount !== undefined ? { editCount: tracked.editCount } : {}),
-            ...(tracked.threadIds !== undefined ? { threadIds: tracked.threadIds } : {}),
-          }
-        : {}),
-    });
-  };
-
-  for (const entry of input.entries) {
-    if (entry.kind !== "file") continue;
-    pushWorkspaceFile(entry.path, entry.ignored === true);
-  }
   for (const tracked of input.trackedOutputs ?? []) {
-    if (tracked.isWorkspaceFile !== false) {
-      pushWorkspaceFile(tracked.relativePath, false);
-      continue;
-    }
-    const externalKey = `ext:${tracked.id || tracked.relativePath}`;
-    if (seenKeys.has(externalKey)) continue;
-    const name = tracked.title?.trim() || deliverableFileNameOf(tracked.relativePath);
-    const extSource = tracked.title?.trim() || tracked.relativePath;
+    const isWorkspaceFile = tracked.isWorkspaceFile !== false;
+    const key = isWorkspaceFile
+      ? `ws:${tracked.relativePath}`
+      : `ext:${tracked.id || tracked.relativePath}`;
+    if (seenKeys.has(key)) continue;
+
+    const extSource = isWorkspaceFile
+      ? tracked.relativePath
+      : tracked.title?.trim() || tracked.relativePath;
     const previewKind = previewKindForTrackedOutput(extSource, tracked.hostApp);
     const category =
+      tracked.category ??
       classifyOutputCategory(extSource, previewKind) ??
-      deliverableCategoryForHostApp(tracked.hostApp);
-    seenKeys.add(externalKey);
+      (tracked.hostApp ? deliverableCategoryForHostApp(tracked.hostApp) : null) ??
+      (tracked.source === "presented" ? "documents" : null);
+    if (category === null) continue;
+
+    seenKeys.add(key);
+    const name = tracked.title?.trim() || deliverableFileNameOf(tracked.relativePath);
+    const parentDir = isWorkspaceFile
+      ? parentDirOfOutputPath(tracked.relativePath)
+      : isHostPath(tracked.relativePath)
+        ? parentDirOfOutputPath(tracked.relativePath)
+        : "";
+
     items.push({
       projectKey: input.projectKey,
       projectDisplayName: input.projectDisplayName,
@@ -199,10 +150,11 @@ export function toOutputFileItems(input: {
       workspaceRoot: input.workspaceRoot,
       path: tracked.relativePath,
       name,
-      parentDir: "",
+      parentDir,
       extension: deliverableExtensionOf(extSource).toUpperCase(),
       previewKind,
       category,
+      ...(tracked.description !== undefined ? { description: tracked.description } : {}),
       updatedAt: tracked.updatedAt,
       sizeBytes: tracked.sizeBytes,
       hasAiEdit: tracked.hasAiEdit,
@@ -215,7 +167,7 @@ export function toOutputFileItems(input: {
       ...(tracked.source !== undefined ? { source: tracked.source } : {}),
       ...(tracked.hostApp !== undefined ? { hostApp: tracked.hostApp } : {}),
       ...(tracked.documentUrl !== undefined ? { documentUrl: tracked.documentUrl } : {}),
-      isWorkspaceFile: false,
+      isWorkspaceFile,
       ...(tracked.editCount !== undefined ? { editCount: tracked.editCount } : {}),
       ...(tracked.threadIds !== undefined ? { threadIds: tracked.threadIds } : {}),
     });
@@ -303,7 +255,7 @@ export function resolveOutputPreviewPath(
   }
   const localPath =
     normalizeLocalDocumentPath(item.documentUrl) ?? (isHostPath(item.path) ? item.path : null);
-  if (localPath && officePreviewKind({ name: localPath }) !== null) {
+  if (localPath && filePreviewKind({ name: localPath }) !== "unsupported") {
     return localPath;
   }
   return null;

@@ -35,6 +35,7 @@ import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import { assetFileResponse } from "../http.ts";
 import { ASSET_ROUTE_PREFIX, issueAssetUrl, readMcpAppHtml, resolveAsset } from "./AssetAccess.ts";
 import * as NativeAppIconResolver from "./NativeAppIconResolver.ts";
+import * as OfficeFontService from "../office/OfficeFontService.ts";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
@@ -116,6 +117,7 @@ const layerTest = Layer.mergeAll(
     Layer.provide(T3ProjectFileLoader.layer),
   ),
   NativeAppIconResolver.layer.pipe(Layer.provide(layerConfig)),
+  OfficeFontService.layer.pipe(Layer.provide(Layer.succeed(OfficeFontService.OfficeFontRoots, []))),
   AssetSigner.layer.pipe(
     Layer.provideMerge(ServerSecretStore.layer.pipe(Layer.provide(layerConfig))),
   ),
@@ -1787,6 +1789,44 @@ describe("AssetAccess", () => {
         resource: { _tag: "skill-icon", skillPath: path.join(skillDir, "SKILL.md") },
       }).pipe(Effect.flip);
       expect(missingError._tag).toBe("AssetWorkspaceAssetNotFoundError");
+    }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect("issues and resolves immutable office-system-font capability URLs", () =>
+    Effect.gen(function* () {
+      const fontId = "a".repeat(24);
+      const fontBytes = new Uint8Array([0x00, 0x01, 0x00, 0x00]);
+      const mockFonts = Layer.succeed(OfficeFontService.OfficeFontService, {
+        listFaces: Effect.succeed({ faces: [] }),
+        getFaceFormat: (id) => Effect.succeed(id === fontId ? "ttf" : null),
+        resolveFontAsset: (id) =>
+          Effect.succeed(
+            id === fontId ? { kind: "bytes", bytes: fontBytes, mimeType: "font/ttf" } : null,
+          ),
+      });
+
+      const issued = yield* issueAssetUrl({
+        resource: { _tag: "office-system-font", fontId },
+      }).pipe(Effect.provide(mockFonts));
+      expect(issued.relativeUrl).toMatch(new RegExp(`/${fontId}\\.ttf$`));
+
+      const suffix = issued.relativeUrl.slice(`${ASSET_ROUTE_PREFIX}/`.length);
+      const separatorIndex = suffix.indexOf("/");
+      const resolved = yield* resolveAsset(
+        suffix.slice(0, separatorIndex),
+        suffix.slice(separatorIndex + 1),
+      ).pipe(Effect.provide(mockFonts));
+      expect(resolved).toEqual({
+        kind: "bytes",
+        bytes: fontBytes,
+        mimeType: "font/ttf",
+        immutable: true,
+      });
+
+      const unknownError = yield* issueAssetUrl({
+        resource: { _tag: "office-system-font", fontId: "b".repeat(24) },
+      }).pipe(Effect.provide(mockFonts), Effect.flip);
+      expect(unknownError._tag).toBe("AssetWorkspaceAssetNotFoundError");
     }).pipe(Effect.provide(layerTest)),
   );
 });

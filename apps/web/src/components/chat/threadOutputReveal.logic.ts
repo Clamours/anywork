@@ -264,6 +264,7 @@ function entryRunId(entry: TimelineEntry): RunId | null {
       return entry.entry.runId ?? entry.entry.projectedItem?.item.runId ?? null;
     case "html-render":
     case "sent-message":
+    case "scheduled-task-proposal":
     case "mcp-app":
       return entry.runId;
     case "event":
@@ -341,6 +342,7 @@ function findDeliverableOrChangedFileRow(
 
     const { deliverables, remainingFiles } = deriveRunDeliverables({
       officeChanges: row.assistantOfficeChanges,
+      presentedFiles: row.assistantPresentedFiles,
       files: row.assistantTurnDiffSummary?.files,
       workspaceRoot,
     });

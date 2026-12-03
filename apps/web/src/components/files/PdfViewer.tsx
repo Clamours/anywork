@@ -17,14 +17,23 @@ import {
   CropIcon,
   MinusIcon,
   PlusIcon,
-  ScanIcon,
+  SearchIcon,
+  XIcon,
 } from "lucide-react";
-import { Input } from "~/components/ui/input";
+import { Button } from "~/components/ui/button";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/input-group";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
 import { cn } from "~/lib/utils";
 import { observeResize } from "~/lib/observeResize";
-import { FileSurfaceAction, FileSurfaceFailure, FileSurfaceLoading } from "./fileSurfaceChrome";
+import {
+  FileSurfaceAction,
+  FileSurfaceFailure,
+  FileSurfaceLoading,
+  FileSurfaceNotice,
+} from "./fileSurfaceChrome";
 import type { OfficeSelectionPayload } from "./office/officeEditBridge";
 import { RegionSelectOverlay } from "./office/RegionSelectOverlay";
+import { formatOfficeEditRequestSnippet } from "./office/officeSelectionAnchor.logic";
 import { readBoundedDocument } from "./readBoundedDocument";
 import { previewErrorText } from "./previewFailureMessages";
 import { openPdf } from "./pdfDocument";
@@ -391,111 +400,216 @@ export default function PdfViewer(props: {
   }, [pdf, query]);
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-1 border-b border-border/60 px-2 py-1 text-xs">
-        <span className="mr-auto px-1 tabular-nums" aria-live="polite">
-          {pdf
-            ? gt(
-                "{count, plural, one {{current} / {count} page} other {{current} / {count} pages}}",
-                {
-                  count: pdf.numPages,
-                  current: String(current + 1),
-                },
-              )
-            : "PDF"}
-        </span>
-        <FileSurfaceAction
-          label={gt("Previous page")}
-          disabled={!pdf || current === 0}
-          onPress={() => showPage(current - 1)}
-        >
-          <ChevronUpIcon className="size-3.5" />
-        </FileSurfaceAction>
-        <FileSurfaceAction
-          label={gt("Next page")}
-          disabled={!pdf || current + 1 >= pdf.numPages}
-          onPress={() => showPage(current + 1)}
-        >
-          <ChevronDownIcon className="size-3.5" />
-        </FileSurfaceAction>
-        <FileSurfaceAction
-          label={gt("Zoom out")}
-          disabled={scale <= PDF_MIN_ZOOM}
-          onPress={() => changeZoom(stepPdfZoom(scale, -1))}
-        >
-          <MinusIcon className="size-3.5" />
-        </FileSurfaceAction>
-        <span className="min-w-14 text-center tabular-nums">
-          {zoom === null ? gt("Fit width") : `${Math.round(scale * 100)}%`}
-        </span>
-        <FileSurfaceAction
-          label={gt("Zoom in")}
-          disabled={scale >= PDF_MAX_ZOOM}
-          onPress={() => changeZoom(stepPdfZoom(scale, 1))}
-        >
-          <PlusIcon className="size-3.5" />
-        </FileSurfaceAction>
-        <FileSurfaceAction
-          label={gt("Fit width")}
-          onPress={() => {
-            changeZoom(null);
-            scroll.current?.scrollTo({ left: 0 });
-          }}
-        >
-          <ScanIcon className="size-3.5" />
-        </FileSurfaceAction>
-        <div className="w-28">
-          <Input
-            ref={find}
-            size="compact"
-            type="search"
-            aria-label={gt("Find in PDF")}
-            placeholder={gt("Find in PDF")}
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setMatches([]);
-              setFindError(null);
-            }}
-          />
-        </div>
-        {query ? (
-          <>
-            <span role="status">
-              {finding
-                ? gt("Searching…")
-                : (findError ?? `${matches.length ? match + 1 : 0}/${matches.length}`)}
-            </span>
-            <FileSurfaceAction
-              label={gt("Next matching page")}
-              disabled={!matches.length}
-              onPress={() => {
-                const next = (match + 1) % matches.length;
-                setMatch(next);
-                showPage(matches[next]!);
-              }}
-            >
-              <ChevronDownIcon className="size-3.5" />
-            </FileSurfaceAction>
-          </>
-        ) : null}
-        {props.onSendSelectionToChat ? (
-          <button
-            type="button"
-            aria-pressed={freeSelectMode}
-            onClick={() => setFreeSelectMode((v) => !v)}
-            className={cn(
-              "inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs font-medium transition-colors",
-              freeSelectMode
-                ? "border-primary bg-primary/15 text-primary"
-                : "border-border bg-card text-muted-foreground hover:text-foreground",
-            )}
+      <div className="@container flex min-h-10 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1.5 border-b border-border/60 bg-background px-2.5 py-1 text-xs">
+        <div className="flex shrink-0 items-center gap-0.5">
+          <FileSurfaceAction
+            size="xs"
+            label={gt("Previous page")}
+            disabled={!pdf || current === 0}
+            onPress={() => showPage(current - 1)}
           >
-            <CropIcon className="size-3.5" />
-            <span>{gt("Free region select")}</span>
-          </button>
-        ) : null}
-        {props.actions}
+            <ChevronUpIcon className="size-3.5" />
+          </FileSurfaceAction>
+          <span
+            className="px-1 text-xs font-medium text-muted-foreground tabular-nums"
+            aria-live="polite"
+          >
+            {pdf
+              ? gt(
+                  "{count, plural, one {{current} / {count} page} other {{current} / {count} pages}}",
+                  {
+                    count: pdf.numPages,
+                    current: String(current + 1),
+                  },
+                )
+              : "PDF"}
+          </span>
+          <FileSurfaceAction
+            size="xs"
+            label={gt("Next page")}
+            disabled={!pdf || current + 1 >= pdf.numPages}
+            onPress={() => showPage(current + 1)}
+          >
+            <ChevronDownIcon className="size-3.5" />
+          </FileSurfaceAction>
+        </div>
+
+        <span aria-hidden className="mx-0.5 h-3.5 w-px shrink-0 bg-border/60" />
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          <FileSurfaceAction
+            size="xs"
+            label={gt("Zoom out")}
+            disabled={scale <= PDF_MIN_ZOOM}
+            onPress={() => changeZoom(stepPdfZoom(scale, -1))}
+          >
+            <MinusIcon className="size-3.5" />
+          </FileSurfaceAction>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="compact"
+                  aria-label={gt("Fit width")}
+                  onClick={() => {
+                    changeZoom(null);
+                    scroll.current?.scrollTo({ left: 0 });
+                  }}
+                >
+                  <span className="min-w-11 text-center font-normal text-foreground/90 tabular-nums">
+                    {zoom === null ? gt("Fit width") : `${Math.round(scale * 100)}%`}
+                  </span>
+                </Button>
+              }
+            />
+            <TooltipPopup>{gt("Fit width")}</TooltipPopup>
+          </Tooltip>
+          <FileSurfaceAction
+            size="xs"
+            label={gt("Zoom in")}
+            disabled={scale >= PDF_MAX_ZOOM}
+            onPress={() => changeZoom(stepPdfZoom(scale, 1))}
+          >
+            <PlusIcon className="size-3.5" />
+          </FileSurfaceAction>
+        </div>
+
+        <div className="ml-auto flex max-w-full items-center gap-1.5">
+          <div className={cn("min-w-0 max-w-full", query ? "w-48" : "w-32 @md:w-48")}>
+            <InputGroup className="w-full">
+              <InputGroupAddon align="inline-start">
+                <SearchIcon className="size-3.5" aria-hidden />
+              </InputGroupAddon>
+              <InputGroupInput
+                ref={find}
+                size="compact"
+                type="search"
+                aria-label={gt("Find in PDF")}
+                placeholder={gt("Find in PDF")}
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setMatches([]);
+                  setFindError(null);
+                }}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  if (event.key === "Enter" && matches.length > 0) {
+                    event.preventDefault();
+                    const delta = event.shiftKey ? -1 : 1;
+                    const next = (match + delta + matches.length) % matches.length;
+                    setMatch(next);
+                    showPage(matches[next]!);
+                  } else if (event.key === "Escape" && query) {
+                    event.preventDefault();
+                    setQuery("");
+                    setMatches([]);
+                    setFindError(null);
+                  }
+                }}
+              />
+              {query ? (
+                <InputGroupAddon align="inline-end">
+                  {!findError ? (
+                    <span
+                      role="status"
+                      className={cn(
+                        "px-1 text-2xs tabular-nums",
+                        !finding && matches.length === 0
+                          ? "text-destructive"
+                          : "text-muted-foreground",
+                      )}
+                    >
+                      {finding
+                        ? gt("Searching…")
+                        : `${matches.length ? match + 1 : 0}/${matches.length}`}
+                    </span>
+                  ) : null}
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          size="icon-micro"
+                          variant="ghost-muted"
+                          aria-label={gt("Previous match")}
+                          disabled={!matches.length}
+                          onClick={() => {
+                            const prev = (match - 1 + matches.length) % matches.length;
+                            setMatch(prev);
+                            showPage(matches[prev]!);
+                          }}
+                        >
+                          <ChevronUpIcon />
+                        </Button>
+                      }
+                    />
+                    <TooltipPopup>{gt("Previous match")}</TooltipPopup>
+                  </Tooltip>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          size="icon-micro"
+                          variant="ghost-muted"
+                          aria-label={gt("Next matching page")}
+                          disabled={!matches.length}
+                          onClick={() => {
+                            const next = (match + 1) % matches.length;
+                            setMatch(next);
+                            showPage(matches[next]!);
+                          }}
+                        >
+                          <ChevronDownIcon />
+                        </Button>
+                      }
+                    />
+                    <TooltipPopup>{gt("Next matching page")}</TooltipPopup>
+                  </Tooltip>
+                  <Tooltip>
+                    <TooltipTrigger
+                      render={
+                        <Button
+                          type="button"
+                          size="icon-micro"
+                          variant="ghost-muted"
+                          aria-label={gt("Clear search")}
+                          onClick={() => {
+                            setQuery("");
+                            setMatches([]);
+                            setFindError(null);
+                            find.current?.focus();
+                          }}
+                        >
+                          <XIcon />
+                        </Button>
+                      }
+                    />
+                    <TooltipPopup>{gt("Clear search")}</TooltipPopup>
+                  </Tooltip>
+                </InputGroupAddon>
+              ) : null}
+            </InputGroup>
+          </div>
+          {props.onSendSelectionToChat ? (
+            <Button
+              type="button"
+              size="compact"
+              variant={freeSelectMode ? "secondary" : "ghost-muted"}
+              aria-pressed={freeSelectMode}
+              onClick={() => setFreeSelectMode((v) => !v)}
+            >
+              <CropIcon className={cn("size-3.5", freeSelectMode && "text-primary")} />
+              <span>{gt("Free region select")}</span>
+            </Button>
+          ) : null}
+          {props.actions}
+        </div>
       </div>
+      {query && findError ? <FileSurfaceNotice>{findError}</FileSurfaceNotice> : null}
       <div
         ref={scroll}
         role="region"
@@ -558,14 +672,15 @@ export default function PdfViewer(props: {
                 />
                 {freeSelectMode && props.onSendSelectionToChat ? (
                   <RegionSelectOverlay
-                    onCapture={({ imageBlob }) => {
+                    onCapture={({ imageBlob, instruction }) => {
                       const baseName = props.title.split(/[\\/]/).at(-1) || props.title;
                       const label = `${baseName} · P.${index + 1}`;
                       props.onSendSelectionToChat?.({
                         label,
-                        promptSnippet: `[${label}]`,
+                        promptSnippet: formatOfficeEditRequestSnippet({ label, instruction }),
                         imageBlob,
                         imageFileName: `${baseName.replace(/\.pdf$/i, "")}-p${index + 1}-region.png`,
+                        autoSend: true,
                       });
                     }}
                   />

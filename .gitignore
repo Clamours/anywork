@@ -15,6 +15,7 @@ build/
 .logs/
 release/
 release-mock/
+release-office-runtime/
 .t3
 .t3work
 .anywork

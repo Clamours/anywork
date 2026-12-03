@@ -4,6 +4,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -16,6 +17,7 @@ import type * as Types from "effect/Types";
 import { AiError, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
+  type EnvironmentId,
   OrchestratorMcpFailure,
   PreviewAutomationError,
   ProviderInteractionMode,
@@ -45,8 +47,12 @@ import { advertisedJsonSchema } from "./advertisedJsonSchema.ts";
 import * as McpInvocationContext from "./McpInvocationContext.ts";
 import * as McpToolAccess from "./McpToolAccess.ts";
 import * as McpToolExposure from "./McpToolExposure.ts";
-import { MCP_TOOL_EXPOSURE_HEADER } from "@t3tools/provider-core/server/mcpSession";
+import {
+  MCP_TOOL_EXPOSURE_HEADER,
+  parseMcpToolExposureMode,
+} from "@t3tools/provider-core/server/mcpSession";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
+import { isMcpHubProxyToolName } from "@t3tools/shared/mcpHub";
 import * as McpHubService from "../plugins/McpHubService.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
@@ -62,9 +68,12 @@ import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
+import * as OfficeAutomationBroker from "./OfficeAutomationBroker.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
 import * as OfficeHandlers from "./toolkits/office/handlers.ts";
 import { OfficeToolkit } from "./toolkits/office/tools.ts";
+import * as OfficeDocumentHandlers from "./toolkits/officeDocument/handlers.ts";
+import { OfficeDocumentToolkit } from "./toolkits/officeDocument/tools.ts";
 import * as OrchestratorHandlers from "./toolkits/orchestrator/handlers.ts";
 import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import * as PreviewHandlers from "./toolkits/preview/handlers.ts";
@@ -76,8 +85,12 @@ import {
 import * as ToolSearchHandlers from "./toolkits/toolSearch/handlers.ts";
 import { ToolSearchToolkit } from "./toolkits/toolSearch/tools.ts";
 import * as HtmlHandlers from "./toolkits/html/handlers.ts";
+import { DeliverableToolkit } from "./toolkits/deliverable/tools.ts";
+import * as DeliverableHandlers from "./toolkits/deliverable/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
+import { BotToolkit } from "./toolkits/bot/tools.ts";
+import * as BotHandlers from "./toolkits/bot/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -298,7 +311,13 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     const linkedEnvironments = yield* linksEnabled;
     if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
-    return { ...limited, linkedEnvironments, origin };
+    const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
+    return {
+      ...limited,
+      linkedEnvironments,
+      origin,
+      ...(toolExposure === undefined ? {} : { toolExposure }),
+    };
   });
   // Untraced: a span here would wrap the tool call; the HTTP server span already covers it.
   return Effect.fnUntraced(function* (httpEffect) {
@@ -1265,6 +1284,8 @@ export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandl
 
 const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
+export const layerBotToolkit = toolkitRegistration(BotToolkit, BotHandlers.layer);
+
 const layerPreviewControlsRegistration = toolkitRegistration(
   PreviewControlsToolkit,
   PreviewControlsHandlers.layer,
@@ -1287,6 +1308,16 @@ export const layerAttachmentToolkit = toolkitRegistration(
 );
 
 export const layerOfficeToolkit = toolkitRegistration(OfficeToolkit, OfficeHandlers.layer);
+
+export const layerOfficeDocumentToolkit = toolkitRegistration(
+  OfficeDocumentToolkit,
+  OfficeDocumentHandlers.layer,
+);
+
+export const layerDeliverableToolkit = toolkitRegistration(
+  DeliverableToolkit,
+  DeliverableHandlers.layer,
+);
 
 /**
  * `McpServer` for in-process calls, which provide `McpInvocationContext`
@@ -1321,6 +1352,8 @@ export const layerMcpTransport = <RA, RE, RR>(registrations: Layer.Layer<RA, RE,
 export const layerTools = Layer.mergeAll(
   layerPreviewToolkit,
   layerOfficeToolkit,
+  layerOfficeDocumentToolkit,
+  layerDeliverableToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,
   layerAttachmentToolkit,
@@ -1350,11 +1383,18 @@ const layerMcpHubRegistration = Layer.effectDiscard(
           }),
           annotations: Context.make(
             McpSchema.EnabledWhen,
-            () => registration.isEnabled() && McpInvocationContext.hiddenFromOutsideClients(),
+            () =>
+              registration.isEnabled() &&
+              McpInvocationContext.hiddenFromOutsideClients() &&
+              McpInvocationContext.allowsConnector(registration.connectorId),
           ),
           handle: (payload: unknown) =>
             Effect.withFiber((fiber) => {
-              if (!registration.isEnabled() || !McpInvocationContext.hiddenFromOutsideClients()) {
+              if (
+                !registration.isEnabled() ||
+                !McpInvocationContext.hiddenFromOutsideClients() ||
+                !McpInvocationContext.allowsConnector(registration.connectorId)
+              ) {
                 return Effect.succeed(
                   new McpSchema.CallToolResult({
                     isError: true,
@@ -1396,55 +1436,316 @@ const layerMcpHubRegistration = Layer.effectDiscard(
   }),
 );
 
+const OFFICE_TOOL_NAMES: ReadonlySet<string> = new Set(Object.keys(OfficeToolkit.tools));
+
+const PREVIEW_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...Object.keys(PreviewStandardToolkit.tools),
+  ...Object.keys(PreviewSnapshotToolkit.tools),
+  ...Object.keys(PreviewControlsToolkit.tools),
+]);
+
+const hasConnectedOfficeHost = (
+  officeBroker: Option.Option<OfficeAutomationBroker.OfficeAutomationBroker["Service"]>,
+  environmentId: EnvironmentId | undefined,
+): Effect.Effect<boolean> =>
+  Option.isNone(officeBroker) || typeof officeBroker.value.listHosts !== "function"
+    ? Effect.succeed(false)
+    : officeBroker.value.listHosts(environmentId).pipe(
+        Effect.map((hosts) => hosts.length > 0),
+        Effect.orElseSucceed(() => false),
+      );
+
+const enabledWhenFallbackClient = {
+  protocolVersion: "2025-06-18",
+  capabilities: {},
+  clientInfo: { name: "t3-code", version: packageJson.version },
+} as const;
+
+const isToolRegistrationEnabled = (
+  annotations: Context.Context<never>,
+  initializePayload?: (typeof McpSchema.Initialize.payloadSchema)["Type"],
+): boolean => {
+  const enabledWhen = Context.getOrUndefined(annotations, McpSchema.EnabledWhen);
+  if (enabledWhen === undefined) return true;
+  if (initializePayload !== undefined) return enabledWhen(initializePayload);
+  const fiber = Fiber.getCurrent();
+  const client = fiber
+    ? Context.getOrUndefined(fiber.context, McpSchema.McpServerClient)
+    : undefined;
+  return enabledWhen(client?.initializePayload ?? enabledWhenFallbackClient);
+};
+
 const layerToolExposure = Layer.effect(
   McpToolExposure.McpToolExposure,
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
+    const officeBroker = yield* Effect.serviceOption(OfficeAutomationBroker.OfficeAutomationBroker);
     return McpToolExposure.make(
       () =>
-        server.tools
-          .filter(({ annotations }) => {
-            const enabledWhen = Context.getOption(annotations, McpSchema.EnabledWhen);
-            if (Option.isNone(enabledWhen)) return true;
-            try {
-              return enabledWhen.value({ protocolVersion: "2025-11-25", capabilities: {} });
-            } catch {
-              return true;
-            }
-          })
-          .map(({ tool }) => ({ name: tool.name, description: tool.description ?? "" })),
+        server.tools.map(({ tool, annotations }) => ({
+          name: tool.name,
+          description: tool.description ?? "",
+          inputSchema: tool.inputSchema,
+          isEnabled: () => isToolRegistrationEnabled(annotations),
+        })),
       () => server.notifications["notifications/tools/list_changed"]({}),
+      (tool) => {
+        const isOfficeTool = OFFICE_TOOL_NAMES.has(tool.name);
+        const isPreviewTool = PREVIEW_TOOL_NAMES.has(tool.name);
+        if (!isOfficeTool && !isPreviewTool) {
+          return Effect.succeed(true);
+        }
+        return Effect.serviceOption(McpInvocationContext.McpInvocationContext).pipe(
+          Effect.flatMap((scope) => {
+            const resolvedScope = Option.getOrUndefined(scope);
+            if (isPreviewTool) {
+              return Effect.succeed(
+                resolvedScope === undefined || resolvedScope.capabilities.has("preview"),
+              );
+            }
+            if (resolvedScope !== undefined && !resolvedScope.capabilities.has("office")) {
+              return Effect.succeed(false);
+            }
+            return hasConnectedOfficeHost(officeBroker, resolvedScope?.environmentId);
+          }),
+        );
+      },
     );
   }),
 );
 
+const isMcpInvalidParams = Schema.is(McpSchema.InvalidParams);
+const isMcpInternalError = Schema.is(McpSchema.InternalError);
+
 /**
- * A provider session that sends `MCP_TOOL_EXPOSURE_HEADER: deferred` lists only
- * the direct tools and what its `tool_search` calls loaded. Calls are never
- * gated, and every other client lists everything but `tool_search`.
+ * Runs a deferred AnyWork MCP tool by name for ACP harnesses that freeze their tool list
+ * per turn or truncate large `tools/list` responses. Registered directly on `McpServer`
+ * so image results pass through intact.
+ */
+const registerToolCall = Effect.fn("McpHttpServer.registerToolCall")(function* () {
+  const server = yield* McpServer.McpServer;
+  const annotations = Context.make(
+    McpSchema.EnabledWhen,
+    McpInvocationContext.hiddenFromOutsideClients,
+  );
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: McpToolExposure.TOOL_CALL,
+      description:
+        "Invoke any AnyWork or connected external connector MCP tool by exact name (find schemas with tool_search first).",
+      inputSchema: {
+        type: "object",
+        properties: {
+          name: { type: "string", description: "Exact AnyWork MCP tool name." },
+          arguments: { type: "object", description: "Arguments object for that tool." },
+        },
+        required: ["name"],
+      },
+      annotations: {
+        readOnlyHint: false,
+        openWorldHint: false,
+      },
+    }),
+    annotations,
+    handle: (payload) =>
+      Effect.withFiber((fiber) => {
+        const invocation = Context.getOrUndefined(
+          fiber.context,
+          McpInvocationContext.McpInvocationContext,
+        );
+        if (invocation?.thread === undefined) {
+          return Effect.fail(
+            new McpSchema.InvalidParams({
+              message: "tool_call requires an active AnyWork thread session.",
+            }),
+          );
+        }
+        const record =
+          typeof payload === "object" && payload !== null && !Array.isArray(payload)
+            ? (payload as Record<string, unknown>)
+            : undefined;
+        const name = typeof record?.name === "string" ? record.name.trim() : "";
+        if (name.length === 0) {
+          return Effect.fail(new McpSchema.InvalidParams({ message: "name is required." }));
+        }
+        if (name === McpToolExposure.TOOL_CALL || name === McpToolExposure.TOOL_SEARCH) {
+          return Effect.fail(
+            new McpSchema.InvalidParams({ message: `Cannot invoke '${name}' via tool_call.` }),
+          );
+        }
+        const rawArgs = record?.arguments;
+        if (
+          rawArgs !== undefined &&
+          (typeof rawArgs !== "object" || rawArgs === null || Array.isArray(rawArgs))
+        ) {
+          return Effect.fail(
+            new McpSchema.InvalidParams({ message: "arguments must be a JSON object." }),
+          );
+        }
+        const requestContext = Context.getOrUndefined(fiber.context, McpSchema.McpRequestContext);
+        const client =
+          Context.getOrUndefined(fiber.context, McpSchema.McpServerClient) ??
+          McpSchema.McpServerClient.of({
+            clientId: 0,
+            clientCapabilities: requestContext?.clientCapabilities ?? {},
+            clientInfo: requestContext?.clientInfo ?? enabledWhenFallbackClient.clientInfo,
+            protocolVersion: enabledWhenFallbackClient.protocolVersion,
+            initializePayload: {
+              protocolVersion: enabledWhenFallbackClient.protocolVersion,
+              capabilities: requestContext?.clientCapabilities ?? {},
+              clientInfo: requestContext?.clientInfo ?? enabledWhenFallbackClient.clientInfo,
+            },
+            getClient: Effect.die("Stateless MCP requests do not expose a client RPC handle."),
+          });
+        return server
+          .callTool({
+            name,
+            arguments: (rawArgs as Record<string, unknown> | undefined) ?? {},
+          })
+          .pipe(
+            Effect.provideService(McpSchema.McpServerClient, client),
+            Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+            Effect.catch(
+              (
+                error,
+              ): Effect.Effect<
+                McpSchema.CallToolResult,
+                McpSchema.InternalError | McpSchema.InvalidParams
+              > => {
+                if (isMcpInvalidParams(error)) {
+                  const entry = server.tools.find(
+                    (candidate) =>
+                      candidate.tool.name === name &&
+                      isToolRegistrationEnabled(candidate.annotations, client.initializePayload),
+                  );
+                  if (entry !== undefined) {
+                    return Effect.succeed(
+                      new McpSchema.CallToolResult({
+                        isError: true,
+                        content: [
+                          {
+                            type: "text",
+                            text: `${error.message}\nExpected inputSchema: ${encodeJsonText(entry.tool.inputSchema)}`,
+                          },
+                        ],
+                      }),
+                    );
+                  }
+                  return Effect.fail(error);
+                }
+                return Effect.fail(
+                  isMcpInternalError(error)
+                    ? error
+                    : new McpSchema.InternalError({ message: error.message }),
+                );
+              },
+            ),
+          );
+      }),
+  });
+});
+
+/**
+ * Gates `tools/list` by `preview` capability, live Office hosts, and deferred
+ * `tool_search` / `tool_call` exposure. Calls stay ungated so mid-session connections work.
  */
 const layerDeferredListing = McpServer.visibility(
   Effect.gen(function* () {
     const exposure = yield* McpToolExposure.McpToolExposure;
+    const officeBroker = yield* Effect.serviceOption(OfficeAutomationBroker.OfficeAutomationBroker);
+    const mcpHub = yield* Effect.serviceOption(McpHubService.McpHubService);
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
       const scope = yield* Effect.serviceOption(McpInvocationContext.McpInvocationContext);
-      const providerSessionId = Option.getOrUndefined(scope)?.thread?.providerSessionId;
-      if (headers[MCP_TOOL_EXPOSURE_HEADER] !== "deferred" || providerSessionId === undefined) {
-        return target !== McpToolExposure.TOOL_SEARCH;
+      const resolvedScope = Option.getOrUndefined(scope);
+      if (
+        PREVIEW_TOOL_NAMES.has(target) &&
+        resolvedScope !== undefined &&
+        !resolvedScope.capabilities.has("preview")
+      ) {
+        return false;
       }
-      return exposure.isListed(providerSessionId, target);
+      let officeHostConnected = false;
+      if (OFFICE_TOOL_NAMES.has(target)) {
+        if (resolvedScope !== undefined && !resolvedScope.capabilities.has("office")) {
+          return false;
+        }
+        officeHostConnected = yield* hasConnectedOfficeHost(
+          officeBroker,
+          resolvedScope?.environmentId,
+        );
+        if (!officeHostConnected) {
+          return false;
+        }
+      }
+      const providerSessionId = resolvedScope?.thread?.providerSessionId;
+      const mode = parseMcpToolExposureMode(headers[MCP_TOOL_EXPOSURE_HEADER]);
+      if (mode === undefined || providerSessionId === undefined) {
+        return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
+      }
+      const botSession = McpInvocationContext.isBotSession(resolvedScope);
+      let directToolNames: ReadonlySet<string> | undefined;
+      if (
+        botSession &&
+        resolvedScope?.exposeReadOnlyConnectorToolsDirectly === true &&
+        Option.isSome(mcpHub) &&
+        isMcpHubProxyToolName(target)
+      ) {
+        const activeProxyTools = yield* mcpHub.value.listActiveProxyTools();
+        directToolNames = McpToolExposure.selectDirectReadOnlyConnectorTools(
+          activeProxyTools.map((descriptor) => ({
+            connectorId: descriptor.connectorId,
+            proxyToolName: descriptor.proxyToolName,
+            readOnlyHint: descriptor.upstreamTool.annotations?.readOnlyHint === true,
+          })),
+          resolvedScope.allowedConnectorIds,
+        );
+      }
+      return exposure.isListed(providerSessionId, target, {
+        mode,
+        isBotSession: botSession,
+        officeHostConnected,
+        ...(directToolNames !== undefined ? { directToolNames } : {}),
+      });
     });
   }),
   { global: true },
 );
 
-/** Outside layerTools: the clients its budget measures never list `tool_search`. */
+/** Notify MCP clients when live Office hosts connect or disconnect so tools/list updates on demand. */
+const layerOfficeToolsListChanged = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const officeBroker = yield* Effect.serviceOption(OfficeAutomationBroker.OfficeAutomationBroker);
+    if (Option.isNone(officeBroker) || typeof officeBroker.value.subscribeHosts !== "function") {
+      return;
+    }
+    const server = yield* McpServer.McpServer;
+    const hostStream = yield* officeBroker.value.subscribeHosts();
+    let connectedEnvironments: ReadonlySet<string> | undefined;
+    yield* Stream.runForEach(hostStream, (hosts) => {
+      const next = new Set(hosts.map((host) => host.environmentId));
+      const changed =
+        connectedEnvironments !== undefined &&
+        (next.size !== connectedEnvironments.size ||
+          [...next].some((envId) => !connectedEnvironments!.has(envId)));
+      connectedEnvironments = next;
+      return changed
+        ? server.notifications["notifications/tools/list_changed"]({}).pipe(Effect.ignoreCause)
+        : Effect.void;
+    }).pipe(Effect.forkScoped);
+  }),
+);
+
+/** Outside layerTools: the clients its budget measures never list `tool_search` or `tool_call`. */
 export const layerToolSearch = Layer.mergeAll(
   toolkitRegistration(ToolSearchToolkit, ToolSearchHandlers.layer),
+  Layer.effectDiscard(registerToolCall()),
   layerDeferredListing,
+  layerOfficeToolsListChanged,
   layerMcpHubRegistration,
 ).pipe(Layer.provide(layerToolExposure));
 
-export const layer = layerMcpTransport(Layer.mergeAll(layerTools, layerToolSearch));
+export const layer = layerMcpTransport(
+  Layer.mergeAll(layerTools, layerBotToolkit, layerToolSearch),
+);

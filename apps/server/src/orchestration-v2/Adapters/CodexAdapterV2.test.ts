@@ -49,6 +49,7 @@ import { toolOutputImages } from "@t3tools/shared/toolOutput";
 import { resolveAttachmentPathById } from "../../attachmentStore.ts";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -608,8 +609,6 @@ function makeCodexTestAppThread(input: {
     createdAt: input.now,
     updatedAt: input.now,
     archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
     lastVisitedAt: null,
     deletedAt: null,
   };
@@ -2519,7 +2518,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
     ),
   );
 
-  it("isolates native Codex MCP servers and hosted apps/connectors while preserving plugins", () => {
+  it("isolates native Codex MCP servers, MCP-bearing plugins, and hosted apps/connectors while preserving skill-only plugins", () => {
     const params = CodexAdapterV2.codexThreadRuntimeParams({
       threadId: ThreadId.make("thread-codex-isolated"),
       modelSelection: { model: "gpt-5.4" },
@@ -2530,24 +2529,264 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         providerInstanceId: ProviderInstanceId.make("codex"),
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer secret-codex-token",
+        browserToolsAvailable: false,
         isolateNativeMcp: true,
       },
       stdioMcpServers: ["aws-mcp"],
       nativeMcpServers: ["notion", "aws-mcp", "dotted.name", "t3-code", "t3-code-direct"],
+      nativeMcpPlugins: ["notion@openai-api-curated", "unified-computer-use@openai-bundled"],
+      disableRemotePlugins: true,
     });
     const config = params.config as Record<string, unknown>;
     assert.equal(config["mcp_servers.notion.enabled"], false);
     assert.equal(config["mcp_servers.aws-mcp.enabled"], false);
     assert.deepEqual(config.mcp_servers, { "dotted.name": { enabled: false } });
+    assert.deepEqual(config.plugins, {
+      "notion@openai-api-curated": { enabled: false },
+      "unified-computer-use@openai-bundled": { enabled: false },
+    });
     assert.equal(config["mcp_servers.t3-code.enabled"], undefined);
     assert.equal(config["mcp_servers.t3-code-direct.enabled"], undefined);
     assert.equal(config["mcp_servers.aws-mcp.env.ANYWORK_THREAD_ID"], undefined);
     assert.equal(config["features.apps"], false);
     assert.equal(config["features.connectors"], false);
+    assert.equal(config["features.remote_plugin"], false);
     assert.equal(config["features.plugins"], undefined);
     assert.isObject(config["mcp_servers.t3-code"]);
     assert.isObject(config["mcp_servers.t3-code-direct"]);
+
+    const nonIsolated = CodexAdapterV2.codexThreadRuntimeParams({
+      threadId: ThreadId.make("thread-codex-open"),
+      modelSelection: { model: "gpt-5.4" },
+      mcpSession: {
+        environmentId: EnvironmentId.make("environment-codex-open"),
+        threadId: ThreadId.make("thread-codex-open"),
+        providerSessionId: "provider-session-open",
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer secret-codex-token",
+        browserToolsAvailable: false,
+        isolateNativeMcp: false,
+      },
+      nativeMcpPlugins: ["notion@openai-api-curated"],
+      disableRemotePlugins: true,
+    });
+    const openConfig = nonIsolated.config as Record<string, unknown>;
+    assert.equal(openConfig.plugins, undefined);
+    assert.equal(openConfig["features.remote_plugin"], undefined);
+
+    const nonGitParams = CodexAdapterV2.codexThreadRuntimeParams({
+      threadId: ThreadId.make("thread-codex-nongit"),
+      mcpSession: undefined,
+      runtimePolicy: {
+        cwd: "/tmp/doc-folder",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        isGitRepository: false,
+        officeRuntimeEnv: {
+          ANYWORK_OFFICE_PYTHON: "/opt/office/bin/python",
+          ANYWORK_OFFICE_SCRIPTS_DIR: "/opt/office/scripts",
+          "dotted.key": "ignored",
+        },
+      },
+    });
+    const nonGitConfig = nonGitParams.config as Record<string, unknown>;
+    assert.equal(
+      nonGitConfig["shell_environment_policy.set.ANYWORK_SCRATCH_TMP_DIR"],
+      "/tmp/doc-folder/.anywork/tmp",
+    );
+    assert.equal(
+      nonGitConfig["shell_environment_policy.set.ANYWORK_OFFICE_PYTHON"],
+      "/opt/office/bin/python",
+    );
+    assert.equal(
+      nonGitConfig["shell_environment_policy.set.ANYWORK_OFFICE_SCRIPTS_DIR"],
+      "/opt/office/scripts",
+    );
+    assert.equal(nonGitConfig["shell_environment_policy.set.dotted.key"], undefined);
+
+    const gitParams = CodexAdapterV2.codexThreadRuntimeParams({
+      threadId: ThreadId.make("thread-codex-git"),
+      mcpSession: undefined,
+      runtimePolicy: {
+        cwd: "/tmp/git-repo",
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        isGitRepository: true,
+        officeRuntimeEnv: {
+          ANYWORK_OFFICE_PYTHON: "/opt/office/bin/python",
+        },
+      },
+    });
+    const gitConfig = gitParams.config as Record<string, unknown>;
+    assert.equal(gitConfig["shell_environment_policy.set.ANYWORK_SCRATCH_TMP_DIR"], undefined);
+    assert.equal(
+      gitConfig["shell_environment_policy.set.ANYWORK_OFFICE_PYTHON"],
+      "/opt/office/bin/python",
+    );
   });
+
+  it.effect(
+    "suppresses only MCP-bearing local and remote Codex plugins during isolated thread startup",
+    () =>
+      Effect.gen(function* () {
+        const scenario = "launch-mcp-plugin-isolation";
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const codexHome = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-codex-adapter-plugin-isolation-",
+        });
+        const cache = path.join(codexHome, "plugins", "cache");
+
+        yield* fs.makeDirectory(
+          path.join(cache, "openai-primary-runtime", "pdf", "1.0.0", ".codex-plugin"),
+          { recursive: true },
+        );
+        yield* fs.writeFileString(
+          path.join(
+            cache,
+            "openai-primary-runtime",
+            "pdf",
+            "1.0.0",
+            ".codex-plugin",
+            "plugin.json",
+          ),
+          JSON.stringify({ name: "pdf", skills: "./skills/" }),
+        );
+        yield* fs.makeDirectory(path.join(cache, "openai-api-curated", "notion", "0722921d"), {
+          recursive: true,
+        });
+        yield* fs.writeFileString(
+          path.join(cache, "openai-api-curated", "notion", "0722921d", ".mcp.json"),
+          JSON.stringify({
+            mcpServers: { notion: { type: "http", url: "https://mcp.notion.com/mcp" } },
+          }),
+        );
+        yield* fs.makeDirectory(path.join(cache, "openai-curated-remote", "notion", "3.0.9"), {
+          recursive: true,
+        });
+        yield* fs.writeFileString(
+          path.join(cache, "openai-curated-remote", "notion", ".codex-remote-plugin-install.json"),
+          JSON.stringify({ schema_version: 1, remote_plugin_id: "plugin_notion" }),
+        );
+        yield* fs.writeFileString(
+          path.join(cache, "openai-curated-remote", "notion", "3.0.9", ".mcp.json"),
+          JSON.stringify({
+            mcpServers: { notion: { type: "http", url: "https://mcp.notion.com/mcp" } },
+          }),
+        );
+
+        yield* (yield* McpProviderSessions.McpProviderSessions).set({
+          environmentId: EnvironmentId.make("environment-codex-plugin-iso"),
+          threadId: ThreadId.make(`thread-${scenario}`),
+          providerSessionId: `provider-session-${scenario}`,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer secret-codex-token",
+          browserToolsAvailable: false,
+          isolateNativeMcp: true,
+        });
+
+        const requests: Array<unknown> = [];
+        const preamble = codexReplayPreamble({
+          nativeThreadId: "launch-mcp-plugin-iso-thread",
+          nativeTurnId: "unused",
+          prompt: "unused",
+        });
+        const initInbound = {
+          type: "emit_inbound" as const,
+          label: "initialize",
+          frame: {
+            id: 1,
+            result: {
+              userAgent: "AnyWork/0.160.1",
+              codexHome,
+              platformFamily: "unix",
+              platformOs: "macos",
+            },
+          },
+        };
+        const threadStartOutbound = {
+          type: "expect_outbound" as const,
+          label: "thread/start",
+          frame: {
+            id: 3,
+            method: "thread/start",
+            params: {
+              config: {
+                ...CodexAdapterV2.CODEX_THREAD_CONFIG,
+                "features.apps": false,
+                "features.connectors": false,
+                "features.remote_plugin": false,
+                plugins: {
+                  "notion@openai-api-curated": { enabled: false },
+                },
+              },
+            },
+          },
+        };
+        yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              preamble[0]!,
+              initInbound,
+              preamble[2]!,
+              {
+                type: "expect_outbound",
+                label: "config/read",
+                frame: { id: 2, method: "config/read", params: { includeLayers: false } },
+              },
+              {
+                type: "emit_inbound",
+                label: "config/read",
+                frame: {
+                  id: 2,
+                  result: {
+                    config: {
+                      mcp_servers: {
+                        "aws-mcp": { command: "uvx" },
+                      },
+                      plugins: {
+                        "pdf@openai-primary-runtime": { enabled: true },
+                        "notion@openai-api-curated": { enabled: true },
+                      },
+                    },
+                    origins: {},
+                  },
+                },
+              },
+              threadStartOutbound,
+              withReplayRequestId(preamble[4]!, 3),
+            ],
+          }),
+          () => Effect.void,
+          (method, params) =>
+            Effect.sync(() => {
+              if (method === "thread/start") requests.push(params);
+            }),
+        );
+        const startParams = requests[0] as
+          | { readonly config?: Record<string, unknown> }
+          | undefined;
+        assert.deepEqual(startParams?.config?.plugins, {
+          "notion@openai-api-curated": { enabled: false },
+        });
+        assert.equal(startParams?.config?.["features.remote_plugin"], false);
+        assert.equal(startParams?.config?.["features.plugins"], undefined);
+        assert.equal(startParams?.config?.["mcp_servers.aws-mcp.enabled"], false);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
 
   it.effect("routes Office MCP tools through t3-code-direct when the session enables office", () =>
     Effect.gen(function* () {

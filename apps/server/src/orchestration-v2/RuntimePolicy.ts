@@ -14,6 +14,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as OfficeRuntimeService from "../office/OfficeRuntimeService.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
@@ -148,6 +150,8 @@ export const layerFromProjectStore: Layer.Layer<
   Effect.gen(function* () {
     const projects = yield* ProjectStore.ProjectStoreV2;
     const providerInstances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
+    const vcsRegistry = yield* Effect.serviceOption(VcsDriverRegistry.VcsDriverRegistry);
+    const officeRuntime = yield* Effect.serviceOption(OfficeRuntimeService.OfficeRuntimeService);
     // The same ceiling the orchestrator enforces, fixed for the server's life.
     const { managedPolicy } = yield* ServerSettings.ServerSettingsService;
     const maxRuntimeMode = managedPolicy?.limits?.maxRuntimeMode;
@@ -184,11 +188,30 @@ export const layerFromProjectStore: Layer.Layer<
               }),
             ),
           ));
+        const isGitRepository =
+          cwd === null ||
+          Option.isNone(vcsRegistry) ||
+          typeof vcsRegistry.value.isGitRepository !== "function"
+            ? undefined
+            : yield* vcsRegistry.value
+                .isGitRepository(cwd)
+                .pipe(Effect.orElseSucceed(() => undefined));
+        const officeRuntimeEnv =
+          Option.isNone(officeRuntime) ||
+          typeof officeRuntime.value.getRuntimeEnvironment !== "function"
+            ? undefined
+            : yield* officeRuntime.value
+                .getRuntimeEnvironment()
+                .pipe(Effect.orElseSucceed(() => undefined));
         return ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: providerRuntimeMode(input.thread.runtimeMode, supportedRuntimeModes),
           interactionMode: input.thread.interactionMode,
           cwd,
           ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
+          ...(isGitRepository === undefined ? {} : { isGitRepository }),
+          ...(officeRuntimeEnv !== undefined && Object.keys(officeRuntimeEnv).length > 0
+            ? { officeRuntimeEnv }
+            : {}),
         });
       }),
     });

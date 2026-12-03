@@ -1,5 +1,4 @@
 import {
-  CheckpointRef,
   EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
@@ -14,14 +13,13 @@ import {
 import { summarizeOfficeToolCall } from "@t3tools/shared/officeToolSummary";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { TurnDiffSummary } from "~/types";
 import {
   buildUnifiedContentChanges,
   partitionContentChanges,
 } from "./ThreadContentChangesSection.logic";
 
 describe("buildUnifiedContentChanges", () => {
-  it("deduplicates workspace Office docs across officeChanges, threadContentChanges, and turnDiffSummaries and reflects live connection state", () => {
+  it("deduplicates workspace Office docs across officeChanges and threadContentChanges and reflects live connection state", () => {
     const wordSummary = summarizeOfficeToolCall({
       toolName: "t3-work.word_edit",
       input: { operations: [{ op: "replace_paragraph", paragraphIndex: 0, text: "Updated" }] },
@@ -82,7 +80,7 @@ describe("buildUnifiedContentChanges", () => {
       {
         id: "ws:/workspace/reports/Q4 Memo.docx",
         scope: "workspace",
-        source: "checkpoint",
+        source: "file_change",
         title: "Q4 Memo.docx",
         workspaceRelativePath: "reports/Q4 Memo.docx",
         localPath: "/workspace/reports/Q4 Memo.docx",
@@ -91,14 +89,14 @@ describe("buildUnifiedContentChanges", () => {
         sizeBytes: NonNegativeInt.make(4096),
         updatedAt: IsoDateTime.make("2026-11-27T04:01:00.000Z"),
         latestRunId: RunId.make("run-1"),
-        latestEntryId: null,
+        latestEntryId: "fc-memo",
         sourceThreadId: ThreadId.make("thread-1"),
         runIds: [RunId.make("run-1")],
       },
       {
         id: "ws:/workspace/notes/summary.md",
         scope: "workspace",
-        source: "checkpoint",
+        source: "file_change",
         title: "summary.md",
         workspaceRelativePath: "notes/summary.md",
         localPath: "/workspace/notes/summary.md",
@@ -107,7 +105,23 @@ describe("buildUnifiedContentChanges", () => {
         sizeBytes: NonNegativeInt.make(1024),
         updatedAt: IsoDateTime.make("2026-11-27T04:02:00.000Z"),
         latestRunId: RunId.make("run-1"),
-        latestEntryId: null,
+        latestEntryId: "fc-summary",
+        sourceThreadId: ThreadId.make("thread-1"),
+        runIds: [RunId.make("run-1")],
+      },
+      {
+        id: "ws:/workspace/scripts/export.py",
+        scope: "workspace",
+        source: "file_change",
+        title: "export.py",
+        workspaceRelativePath: "scripts/export.py",
+        localPath: "/workspace/scripts/export.py",
+        additions: NonNegativeInt.make(20),
+        deletions: NonNegativeInt.make(0),
+        sizeBytes: NonNegativeInt.make(512),
+        updatedAt: IsoDateTime.make("2026-11-27T04:03:00.000Z"),
+        latestRunId: RunId.make("run-1"),
+        latestEntryId: "fc-export",
         sourceThreadId: ThreadId.make("thread-1"),
         runIds: [RunId.make("run-1")],
       },
@@ -126,22 +140,6 @@ describe("buildUnifiedContentChanges", () => {
         latestEntryId: "fc-ext-doc",
         sourceThreadId: ThreadId.make("thread-1"),
         runIds: [RunId.make("run-2")],
-      },
-    ];
-
-    const turnDiffSummaries: ReadonlyArray<TurnDiffSummary> = [
-      {
-        runId: RunId.make("run-1"),
-        checkpointTurnCount: 1,
-        checkpointRef: CheckpointRef.make("refs/t3/checkpoints/1"),
-        status: "ready",
-        assistantMessageId: null,
-        completedAt: "2026-11-27T04:03:00.000Z",
-        files: [
-          { path: "reports/Q4 Memo.docx", kind: "modified", additions: 5, deletions: 1 },
-          { path: "notes/summary.md", kind: "modified", additions: 14, deletions: 2 },
-          { path: "scripts/export.py", kind: "added", additions: 20, deletions: 0 },
-        ],
       },
     ];
 
@@ -167,7 +165,6 @@ describe("buildUnifiedContentChanges", () => {
       ],
       officeDocuments,
       connectedHosts: [liveHost],
-      turnDiffSummaries,
       threadContentChanges,
     });
 
@@ -247,7 +244,6 @@ describe("buildUnifiedContentChanges", () => {
       ],
       officeDocuments: [],
       connectedHosts: [],
-      turnDiffSummaries: [],
       threadContentChanges: [],
     });
 
@@ -276,7 +272,6 @@ describe("buildUnifiedContentChanges", () => {
         },
       ],
       connectedHosts: [],
-      turnDiffSummaries: [],
       threadContentChanges: [],
     });
     expect(nfdItems[0]?.workspaceRelativePath).toBe("Résumé.docx");
@@ -321,7 +316,6 @@ describe("buildUnifiedContentChanges", () => {
       ],
       officeDocuments: [],
       connectedHosts: [],
-      turnDiffSummaries: [],
       threadContentChanges: [],
     });
     expect(punctuationItems).toHaveLength(1);
@@ -347,7 +341,6 @@ describe("buildUnifiedContentChanges", () => {
         },
       ],
       connectedHosts: [],
-      turnDiffSummaries: [],
       threadContentChanges: [
         {
           id: "ext:/Users/alice/Coding/repo/prompts/01-core/README.zh-CN.md",

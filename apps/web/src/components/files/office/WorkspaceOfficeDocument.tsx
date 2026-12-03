@@ -72,8 +72,6 @@ const OfficeFilePreview = lazy(() =>
   import("../OfficeFilePreview").then((module) => ({ default: module.OfficeFilePreview })),
 );
 
-const OFFICE_HOT_RELOAD_POLL_MS = 2_500;
-
 function officeHostDisplayName(hostApp: OfficeHostApp, gt: ReturnType<typeof useGT>): string {
   switch (hostApp) {
     case "word":
@@ -111,6 +109,7 @@ export interface WorkspaceOfficeDocumentProps {
   readonly refreshRevision: number;
   readonly headerSlot: HTMLDivElement | null;
   readonly onPendingChange?: ((relativePath: string, pending: boolean) => void) | undefined;
+  readonly onSendOfficeSelection?: ((payload: OfficeSelectionPayload) => void) | undefined;
 }
 
 export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
@@ -143,6 +142,9 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
     props.workspaceMutationId ?? undefined,
   );
   const refreshAssetUrl = useAssetUrlRefresh(props.environmentId, resource);
+  const triggerAssetRefresh = useStableCallback(() => {
+    void refreshAssetUrl().catch(() => undefined);
+  });
 
   const hostsQuery = useEnvironmentQuery(
     officeEnvironment.hosts({ environmentId: props.environmentId, input: {} }),
@@ -271,7 +273,7 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
   }
 
   // Only advance activeSrc when viewerRevision advances (and after any in-flight refresh settles),
-  // so periodic fstat polls never trigger reloads and atomic version restores never fetch a stale
+  // so focus checks never trigger redundant reloads and atomic version restores never fetch a stale
   // pre-restore inode-signed URL before refreshAssetUrl returns the fresh URL.
   const loadKey = reconciledHotReload.viewerRevision ?? props.workspaceMutationId ?? "0";
   if (assetUrl._tag === "Failure" && activeSrcState !== null) {
@@ -287,36 +289,33 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
     });
   }
 
-  // Reset dirty state whenever an explicit version restore / manual refresh revision lands.
+  // Refresh metadata on explicit version restore / manual refresh, or when a live Office host
+  // disconnects (e.g. user saved and closed Microsoft Word/Excel/PowerPoint).
+  const hasLiveOfficeHost = liveOfficeHost !== null;
   const lastRefreshRevisionRef = useRef(props.refreshRevision);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clear dirty state after an explicit version restore or external refresh.
+  const hadLiveOfficeHostRef = useRef(hasLiveOfficeHost);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clear dirty state on explicit refresh and re-sync disk revision after a live Office host closes.
   useEffect(() => {
-    if (lastRefreshRevisionRef.current !== props.refreshRevision) {
-      lastRefreshRevisionRef.current = props.refreshRevision;
+    const refreshChanged = lastRefreshRevisionRef.current !== props.refreshRevision;
+    const hostDisconnected = hadLiveOfficeHostRef.current && !hasLiveOfficeHost;
+    lastRefreshRevisionRef.current = props.refreshRevision;
+    hadLiveOfficeHostRef.current = hasLiveOfficeHost;
+    if (refreshChanged) {
       controller.resetClean();
-      void refreshAssetUrl().catch(() => undefined);
     }
-  }, [controller, props.refreshRevision, refreshAssetUrl]);
+    if (refreshChanged || hostDisconnected) {
+      triggerAssetRefresh();
+    }
+  }, [controller, props.refreshRevision, hasLiveOfficeHost, triggerAssetRefresh]);
 
-  // Surface pending/unsaved indicator on the Right Panel tab bar.
+  // Surface pending/unsaved status on the Right Panel tab bar and guard window close/reload.
   const pending = isEditable && (saveSnapshot.dirty || saveSnapshot.saving);
   const notifyPendingChange = useStableCallback((nextPending: boolean) => {
     props.onPendingChange?.(props.relativePath, nextPending);
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Sync unsaved/saving status to the right-panel tab indicator.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Sync unsaved tab indicator and browser beforeunload guard for dirty Office edits.
   useEffect(() => {
     notifyPendingChange(pending);
-  }, [pending, notifyPendingChange]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clear pending tab indicator when the document unmounts.
-  useEffect(() => {
-    return () => {
-      notifyPendingChange(false);
-    };
-  }, [notifyPendingChange]);
-
-  // Warn before closing or refreshing the window while edits are unsaved or saving.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Guard browser close/reload when Office edits are unsaved.
-  useEffect(() => {
     if (!pending) return;
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
@@ -325,8 +324,9 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
     window.addEventListener("beforeunload", handleBeforeUnload);
     return () => {
       window.removeEventListener("beforeunload", handleBeforeUnload);
+      notifyPendingChange(false);
     };
-  }, [pending]);
+  }, [pending, notifyPendingChange]);
 
   // Toast whenever an external/AI disk update is hot-reloaded into a clean viewer.
   const lastToastedSyncRef = useRef(0);
@@ -340,26 +340,6 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
       });
     }
   }, [hotReload.syncCount, props.name, gt]);
-
-  // Lightweight fstat revision poll while visible so AI/Office saves hot-reload automatically.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Poll fileRevision via asset metadata check while visible for live hot-reload.
-  useEffect(() => {
-    const checkDiskRevision = () => {
-      if (document.visibilityState !== "visible") return;
-      void refreshAssetUrl().catch(() => undefined);
-    };
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") checkDiskRevision();
-    };
-    window.addEventListener("focus", checkDiskRevision);
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    const interval = setInterval(checkDiskRevision, OFFICE_HOT_RELOAD_POLL_MS);
-    return () => {
-      window.removeEventListener("focus", checkDiskRevision);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-      clearInterval(interval);
-    };
-  }, [refreshAssetUrl]);
 
   const handleSaveNow = useStableCallback(() => {
     if (!isEditable) return;
@@ -393,11 +373,11 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
       type: "success",
       title: gt("Saved in {app}", { app: officeHostShortName(mode.host.hostApp, gt) }),
     });
-    void refreshAssetUrl().catch(() => undefined);
+    triggerAssetRefresh();
   });
 
   const handleManualRefresh = useStableCallback(() => {
-    void refreshAssetUrl().catch(() => undefined);
+    triggerAssetRefresh();
   });
 
   const handleKeyDownShortcut = useStableCallback((event: KeyboardEvent) => {
@@ -431,14 +411,26 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
     }
   });
 
-  // Capture Mod+S inside this Office surface before browser Save Page or duplicate editor bindings fire.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Bind capture-phase Mod+S saving when focus is inside this Office surface.
+  // Re-check disk revision on window return (AI/workspace edits arrive via workspaceMutationId)
+  // and capture Mod+S inside this Office surface before browser Save Page fires.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe window/document focus, visibility, and capture-phase Mod+S listeners for this Office surface.
   useEffect(() => {
+    const checkDiskRevision = () => {
+      if (document.visibilityState !== "visible") return;
+      triggerAssetRefresh();
+    };
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") checkDiskRevision();
+    };
+    window.addEventListener("focus", checkDiskRevision);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
     window.addEventListener("keydown", handleKeyDownShortcut, true);
     return () => {
+      window.removeEventListener("focus", checkDiskRevision);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("keydown", handleKeyDownShortcut, true);
     };
-  }, [handleKeyDownShortcut]);
+  }, [triggerAssetRefresh, handleKeyDownShortcut]);
 
   const handleDocumentChange = useStableCallback(() => {
     controller.markDirty();
@@ -527,13 +519,13 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
           <TooltipTrigger
             render={
               <Button
-                size="xs"
+                size="sm"
                 variant={
                   saveSnapshot.phase === "error"
                     ? "destructive-outline"
                     : saveSnapshot.dirty
                       ? "default"
-                      : "ghost"
+                      : "ghost-muted"
                 }
                 disabled={saveSnapshot.saving}
                 onClick={handleSaveNow}
@@ -541,36 +533,36 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
               >
                 {saveSnapshot.saving ? (
                   <>
-                    <Spinner className="size-3" />
+                    <Spinner className="size-4" />
                     <span>
                       <T>Saving…</T>
                     </span>
                   </>
                 ) : saveSnapshot.phase === "error" ? (
                   <>
-                    <AlertCircleIcon className="size-3" />
+                    <AlertCircleIcon className="size-4" />
                     <span>
                       <T>Retry save</T>
                     </span>
                   </>
                 ) : saveSnapshot.dirty ? (
                   <>
-                    <SaveIcon className="size-3" />
+                    <SaveIcon className="size-4" />
                     <span>
                       <T>Save</T>
                     </span>
                   </>
                 ) : saveSnapshot.phase === "saved" ? (
                   <>
-                    <CheckIcon className="size-3 text-success" />
-                    <span className="text-muted-foreground">
+                    <CheckIcon className="size-4 text-success" />
+                    <span>
                       <T>Saved</T>
                     </span>
                   </>
                 ) : (
                   <>
-                    <SaveIcon className="size-3 text-muted-foreground" />
-                    <span className="text-muted-foreground">
+                    <SaveIcon className="size-4" />
+                    <span>
                       <T>Save</T>
                     </span>
                   </>
@@ -586,7 +578,7 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
         disabled={downloadingCopy || activeSrc === null}
         onPress={() => void handleDownloadCopy()}
       >
-        <DownloadIcon className="size-3.5" />
+        <DownloadIcon className="size-4" />
       </FileSurfaceAction>
     </>
   );
@@ -606,10 +598,10 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
         <div
           role="status"
           data-testid="office-live-host-banner"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-info/30 bg-info/10 px-3 py-1.5 text-xs text-foreground"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-info/20 bg-info/8 px-3 py-1.5 text-2xs text-foreground"
         >
           <span className="flex min-w-0 items-center gap-1.5">
-            <LockIcon className="size-3.5 shrink-0 text-info" />
+            <LockIcon className="size-3.5 shrink-0 text-info-foreground" />
             <span className="truncate">
               {liveOfficeHostSupportsSave(mode.host)
                 ? gt("Open in {app}. Edit there to avoid conflicts, then save to sync preview.", {
@@ -630,14 +622,14 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
                 onClick={() => void handleSaveInLiveOffice()}
                 data-testid="office-save-live-host-button"
               >
-                {savingLiveHost ? <Spinner className="size-3" /> : <SaveIcon className="size-3" />}
+                {savingLiveHost ? <Spinner /> : <SaveIcon />}
                 <span>
                   {gt("Save in {app}", { app: officeHostShortName(mode.host.hostApp, gt) })}
                 </span>
               </Button>
             ) : null}
             <Button size="xs" variant="outline" onClick={handleManualRefresh}>
-              <RefreshCwIcon className="size-3" />
+              <RefreshCwIcon />
               <span>
                 <T>Refresh</T>
               </span>
@@ -653,10 +645,10 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
       {hotReload.pendingExternalRevision !== null ? (
         <div
           role="status"
-          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/30 bg-warning/10 px-3 py-1.5 text-xs text-foreground"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-warning/20 bg-warning-surface px-3 py-1.5 text-2xs text-warning-foreground"
         >
           <span className="flex items-center gap-1.5">
-            <RefreshCwIcon className="size-3.5 shrink-0 text-warning" />
+            <RefreshCwIcon className="size-3.5 shrink-0 text-warning-foreground" />
             <span>
               <T>This document was updated on disk. Reload the latest version?</T>
             </span>
@@ -692,19 +684,23 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
       ) : (
         <Suspense fallback={<FileSurfaceLoading />}>
           <OfficeFilePreview
+            environmentId={props.environmentId}
             src={activeSrc}
             name={props.name}
+            filePath={props.relativePath}
             kind={props.kind}
+            documentKey={`${props.environmentId}:${props.absolutePath}`}
             readOnly={!isEditable}
             onSaveBytes={isEditable ? handleEditorSaveCallback : undefined}
             onDocumentChange={isEditable ? handleDocumentChange : undefined}
             onEditorHandleChange={handleEditorHandleChange}
             onLoadedMeta={handleLoadedMeta}
             onSendSelectionToChat={
-              props.threadRef
+              props.onSendOfficeSelection ??
+              (props.threadRef
                 ? (payload: OfficeSelectionPayload) =>
                     sendOfficeSelectionToComposer(props.threadRef!, payload)
-                : undefined
+                : undefined)
             }
           />
         </Suspense>

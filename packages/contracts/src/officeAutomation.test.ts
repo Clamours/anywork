@@ -2,8 +2,10 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  AuthFilesystemWriteScope,
   AuthOfficeOperateScope,
   AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
   CLIENT_GUARDED_RPC_SCOPES,
   DesktopOfficeAddinStateSchema,
   EnvironmentId,
@@ -233,6 +235,16 @@ describe("officeAutomation contracts", () => {
       AuthOfficeOperateScope,
     );
     expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.officeAutomationSave]).toBe(AuthOfficeOperateScope);
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.officeRuntimePrepare]).toBe(AuthSettingsWriteScope);
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.officeRuntimeInstallSkills]).toBe(
+      AuthFilesystemWriteScope,
+    );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.officeRuntimeRemoveSkills]).toBe(
+      AuthFilesystemWriteScope,
+    );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.officeRuntimeSetupSandbox]).toBe(
+      AuthSettingsWriteScope,
+    );
     expect(
       sessionGrantsScope(
         { authenticated: true, permissions: [AuthOfficeOperateScope] },

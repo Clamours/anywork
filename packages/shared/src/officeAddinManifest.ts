@@ -1,6 +1,6 @@
 export const OFFICE_ADDIN_ID = "9e273ce5-7358-4733-bf62-e05bdb9983ea";
-export const OFFICE_ADDIN_VERSION = "1.0.0.0";
-export const OFFICE_ADDIN_DISPLAY_NAME = "AnyWork";
+const OFFICE_ADDIN_VERSION = "1.0.0.0";
+const OFFICE_ADDIN_DISPLAY_NAME = "AnyWork";
 export const OFFICE_ADDIN_MANIFEST_FILENAME = "anywork-office.xml";
 export const OFFICE_ADDIN_DEFAULT_LOCAL_HTTPS_PORT = 3775;
 

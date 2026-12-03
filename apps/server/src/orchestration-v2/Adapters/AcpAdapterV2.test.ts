@@ -938,12 +938,13 @@ function assertReinjectedInstructions(
   blocks: Array<{ type: "text"; text: string }>,
   request: string,
 ) {
-  const text = blocks[0]?.text ?? "";
-  assert.include(text, "AnyWork interaction mode: Default");
-  assert.include(text, "## AnyWork browser");
-  assert.include(text, "AnyWork orchestration");
-  assert.include(text, `<user_request>\n${request}\n</user_request>`);
-  assert.include(blocks[1]?.text ?? "", "<runtime_info>");
+  assert.equal(blocks[0]?.text, request);
+  const instructions = blocks[1]?.text ?? "";
+  assert.include(instructions, "<t3_code_instructions>");
+  assert.include(instructions, "AnyWork interaction mode: Default");
+  assert.include(instructions, "## AnyWork browser");
+  assert.include(instructions, "AnyWork orchestration");
+  assert.include(blocks[2]?.text ?? "", "<runtime_info>");
 }
 
 const makeAdvertisedCompactionHarness = Effect.fnUntraced(function* (
@@ -2465,7 +2466,8 @@ describe("AcpAdapterV2", () => {
         const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
         const instanceId = ProviderInstanceId.make("acp-test-instruction-transitions");
         const threadId = ThreadId.make("thread-acp-instruction-transitions");
-        yield* (yield* McpProviderSessions.McpProviderSessions).set({
+        let officeHostConnected = false;
+        const mcpSessionConfig = {
           environmentId: EnvironmentId.make("environment-acp-instruction-transitions"),
           threadId,
           providerSessionId: "mcp-session-acp-instruction-transitions",
@@ -2473,7 +2475,10 @@ describe("AcpAdapterV2", () => {
           endpoint: "http://127.0.0.1:43123/mcp",
           authorizationHeader: "Bearer instruction-transition-token",
           browserToolsAvailable: false,
-        });
+          capabilities: new Set(["office"] as const),
+          hasConnectedOfficeHost: Effect.sync(() => officeHostConnected),
+        };
+        yield* (yield* McpProviderSessions.McpProviderSessions).set(mcpSessionConfig);
         const adapter = yield* makeAcpAdapterV2({
           instanceId,
           flavor: {
@@ -2565,11 +2570,14 @@ describe("AcpAdapterV2", () => {
         assert.equal(whitespaceCommand.textBlockCount, 1);
         assert.notInclude(whitespaceCommand.prompt, "<t3_code_instructions>");
         const firstDefault = yield* runTurn(2, defaultPolicy, "First default request.");
-        assert.equal(firstDefault.textBlockCount, 2);
+        assert.equal(firstDefault.textBlockCount, 3);
+        assert.isTrue(firstDefault.prompt.startsWith("First default request.\n"));
         assert.include(firstDefault.prompt, "AnyWork interaction mode: Default");
-        assert.include(firstDefault.prompt, "## AnyWork browser");
+        assert.notInclude(firstDefault.prompt, "## AnyWork browser");
+        assert.notInclude(firstDefault.prompt, "## AnyWork for Microsoft Office");
         assert.include(firstDefault.prompt, "AnyWork orchestration");
         assert.include(firstDefault.prompt, "<runtime_info>");
+        assert.include(firstDefault.prompt, "<pull_request_linking>");
         assert.notInclude(
           firstDefault.methods,
           "session/set_config_option",
@@ -2579,22 +2587,43 @@ describe("AcpAdapterV2", () => {
         assert.equal(secondDefault.prompt, "Second default request.");
         assert.equal(secondDefault.textBlockCount, 1);
 
+        // Enabling browser access and connecting a live Office host mid-session re-injects both.
+        officeHostConnected = true;
+        yield* (yield* McpProviderSessions.McpProviderSessions).set({
+          ...mcpSessionConfig,
+          browserToolsAvailable: true,
+        });
+        const nonGitPolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: process.cwd(),
+          isGitRepository: false,
+        });
+        const withDynamicTools = yield* runTurn(4, nonGitPolicy, "Dynamic tools request.");
+        assert.equal(withDynamicTools.textBlockCount, 3);
+        assert.isTrue(withDynamicTools.prompt.startsWith("Dynamic tools request.\n"));
+        assert.include(withDynamicTools.prompt, "## AnyWork browser");
+        assert.include(withDynamicTools.prompt, "## AnyWork for Microsoft Office");
+        assert.include(withDynamicTools.prompt, "<runtime_info>");
+        assert.include(withDynamicTools.prompt, "<workspace_scratchpad>");
+        assert.notInclude(withDynamicTools.prompt, "<pull_request_linking>");
+
         const planPolicy = policy("plan");
-        const firstPlan = yield* runTurn(4, planPolicy, "Plan this change.");
+        const firstPlan = yield* runTurn(5, planPolicy, "Plan this change.");
         assert.include(firstPlan.prompt, "AnyWork interaction mode: Plan");
         assert.deepEqual(firstPlan.modeSets, [planModeId]);
         assert.include(
-          (yield* runTurn(5, planPolicy, "Continue planning.")).prompt,
+          (yield* runTurn(6, planPolicy, "Continue planning.")).prompt,
           "Continue planning.",
         );
-        const restoredBuild = yield* runTurn(6, defaultPolicy, "Implement the change.");
+        const restoredBuild = yield* runTurn(7, defaultPolicy, "Implement the change.");
         assert.include(restoredBuild.prompt, "AnyWork interaction mode: Default");
         assert.deepEqual(
           restoredBuild.modeSets,
           [buildModeId],
           "Build should restore the native mode that T3 temporarily replaced for Plan",
         );
-        const switchedModel = yield* runTurn(7, defaultPolicy, "Switch models.", {
+        const switchedModel = yield* runTurn(8, defaultPolicy, "Switch models.", {
           instanceId,
           model: "composer-2",
         });

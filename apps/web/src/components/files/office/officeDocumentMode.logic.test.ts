@@ -14,6 +14,7 @@ import {
   liveOfficeHostSupportsSave,
   OFFICE_AUTO_SAVE_MAX_BYTES,
   resolveOfficeDocumentMode,
+  resolveOfficeViewerKey,
 } from "./officeDocumentMode.logic";
 
 function makeHost(
@@ -134,5 +135,49 @@ describe("officeDocumentMode.logic", () => {
         liveOfficeHost: null,
       }),
     ).toEqual({ kind: "editable", autoSave: false });
+  });
+
+  it("keeps viewerKey stable across file-revision reloads while isolating distinct files with the same name", () => {
+    const rev1 = resolveOfficeViewerKey({
+      kind: "docx",
+      name: "report.docx",
+      src: "/api/assets/abc?token=1&file-revision=r1",
+      documentKey: "env-1:/workspace/a/report.docx",
+    });
+    const rev2 = resolveOfficeViewerKey({
+      kind: "docx",
+      name: "report.docx",
+      src: "/api/assets/abc?token=2&file-revision=r2",
+      documentKey: "env-1:/workspace/a/report.docx",
+    });
+    const otherFile = resolveOfficeViewerKey({
+      kind: "docx",
+      name: "report.docx",
+      src: "/api/assets/def?token=3&file-revision=r1",
+      documentKey: "env-1:/workspace/b/report.docx",
+    });
+
+    expect(rev1).toBe(rev2);
+    expect(otherFile).not.toBe(rev1);
+
+    // Without an explicit documentKey, stripping only file-revision still isolates distinct URLs/blobs.
+    const urlRev1 = resolveOfficeViewerKey({
+      kind: "pptx",
+      name: "deck.pptx",
+      src: "https://host.local/api/assets/1?file-revision=v1",
+    });
+    const urlRev2 = resolveOfficeViewerKey({
+      kind: "pptx",
+      name: "deck.pptx",
+      src: "https://host.local/api/assets/1?file-revision=v2",
+    });
+    const blobOther = resolveOfficeViewerKey({
+      kind: "pptx",
+      name: "deck.pptx",
+      src: "blob:https://host.local/other-id",
+    });
+
+    expect(urlRev1).toBe(urlRev2);
+    expect(blobOther).not.toBe(urlRev1);
   });
 });

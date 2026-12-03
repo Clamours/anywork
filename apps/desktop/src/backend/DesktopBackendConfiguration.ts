@@ -1,5 +1,6 @@
 import * as NodeOS from "node:os";
 
+import { OFFICE_RUNTIME_ARCHIVE_NAME } from "@t3tools/contracts";
 import { parsePersistedServerObservabilitySettings } from "@t3tools/shared/serverSettings";
 import { currentDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -196,6 +197,25 @@ const resolveResourceMonitorPath = Effect.fn(
 
   for (const candidate of candidates) {
     if (yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
+      return Option.some(candidate);
+    }
+  }
+
+  return Option.none<string>();
+});
+
+const resolveOfficeRuntimeArchivePath = Effect.fn(
+  "desktop.backendConfiguration.resolveOfficeRuntimeArchivePath",
+)(function* () {
+  const environment = yield* DesktopEnvironment.DesktopEnvironment;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const candidates = environment.isPackaged
+    ? [environment.path.join(environment.resourcesPath, OFFICE_RUNTIME_ARCHIVE_NAME)]
+    : environment.resolveResourcePathCandidates(OFFICE_RUNTIME_ARCHIVE_NAME);
+
+  for (const candidate of candidates) {
+    const stat = yield* fileSystem.stat(candidate).pipe(Effect.orElseSucceed(() => undefined));
+    if (stat?.type === "File") {
       return Option.some(candidate);
     }
   }
@@ -518,6 +538,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
   function* (
     input: SharedBootstrapInput & {
       readonly resourceMonitorPath: Option.Option<string>;
+      readonly officeRuntimeArchivePath: Option.Option<string>;
       readonly cliPath: Option.Option<string>;
       readonly shellEnvironmentPrepared: boolean;
       readonly desktopAppUpdate: boolean;
@@ -550,6 +571,10 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       ...Option.match(input.resourceMonitorPath, {
         onNone: () => ({}),
         onSome: (resourceMonitorPath) => ({ resourceMonitorPath }),
+      }),
+      ...Option.match(input.officeRuntimeArchivePath, {
+        onNone: () => ({}),
+        onSome: (officeRuntimeArchivePath) => ({ officeRuntimeArchivePath }),
       }),
       ...buildObservabilityFragment(input.observabilitySettings),
     };
@@ -830,6 +855,10 @@ export const make = Effect.gen(function* () {
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
     );
+    const officeRuntimeArchivePath = yield* resolveOfficeRuntimeArchivePath().pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
+    );
     const cliPath = yield* DesktopCliShim.install.pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
@@ -838,6 +867,7 @@ export const make = Effect.gen(function* () {
     return yield* resolvePrimaryStartConfig({
       ...shared,
       resourceMonitorPath,
+      officeRuntimeArchivePath,
       cliPath,
       shellEnvironmentPrepared,
       desktopAppUpdate: yield* Ref.get(desktopState.canInstallUpdates),

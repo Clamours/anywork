@@ -6,7 +6,6 @@ import {
   buildMobileOutputItems,
   classifyMobileOutputCategory,
   filterAndSortMobileOutputs,
-  isLikelyMobileDeliverablePath,
   isMobileScratchProject,
 } from "./mobileWorkModel";
 
@@ -17,36 +16,32 @@ describe("mobileWorkModel", () => {
     expect(isMobileScratchProject({ workspaceRoot: "/Users/me/Work/No project" })).toBe(false);
   });
 
-  it("classifies deliverables and keeps Office/PDF docs inside assets or resources", () => {
+  it("classifies standard deliverable extensions", () => {
     expect(classifyMobileOutputCategory("plan.docx")).toBe("documents");
     expect(classifyMobileOutputCategory("deck.pptx")).toBe("slides");
     expect(classifyMobileOutputCategory("budget.xlsx")).toBe("spreadsheets");
     expect(classifyMobileOutputCategory("report.pdf")).toBe("pdfs");
     expect(classifyMobileOutputCategory("src/main.ts")).toBeNull();
-    expect(isLikelyMobileDeliverablePath("assets/Deck.pptx")).toBe(true);
-    expect(isLikelyMobileDeliverablePath("assets/favicon-32x32.png")).toBe(false);
-    expect(isLikelyMobileDeliverablePath("README.md")).toBe(false);
   });
 
-  it("merges tracked outputs and sorts recent items first", () => {
+  it("builds mobile outputs from presented deliverables (workspace and external) and Office docs", () => {
     const items = buildMobileOutputItems({
       spaceKey: "q4",
       spaceName: "Q4 Planning",
       environmentId: EnvironmentId.make("local"),
       workspaceRoot: "/work/q4",
-      entries: [
-        { path: "notes.md", kind: "file" },
-        { path: "proposal.docx", kind: "file" },
-      ],
       trackedOutputs: [
         {
-          id: "checkpoint:proposal.docx",
-          relativePath: "proposal.docx",
+          id: "ws:reports/summary.html",
+          relativePath: "reports/summary.html",
           updatedAt: IsoDateTime.make("2026-11-24T12:00:00.000Z"),
           sizeBytes: NonNegativeInt.make(2048),
           hasAiEdit: true,
           latestThreadId: "thread-1",
-          source: "checkpoint",
+          source: "presented",
+          category: "documents",
+          title: "Summary Report",
+          isWorkspaceFile: true,
         },
         {
           id: "office:study",
@@ -67,18 +62,24 @@ describe("mobileWorkModel", () => {
 
     expect(
       filterAndSortMobileOutputs(items, { category: "all", query: "" }).map((i) => i.name),
-    ).toEqual(["Study.docx", "proposal.docx", "notes.md"]);
+    ).toEqual(["Study.docx", "Summary Report"]);
+    expect(items.find((item) => item.name === "Summary Report")).toMatchObject({
+      category: "documents",
+      extension: "HTML",
+      parentDir: "reports",
+      isWorkspaceFile: true,
+    });
     expect(items.find((item) => item.name === "Study.docx")).toMatchObject({
       isWorkspaceFile: false,
-      parentDir: "",
+      parentDir: "/Users/me/Desktop",
       editCount: 12,
       latestThreadId: "thread-2",
     });
     expect(
-      filterAndSortMobileOutputs(items, { category: "documents", query: "proposal" }).map(
+      filterAndSortMobileOutputs(items, { category: "documents", query: "summary" }).map(
         (i) => i.name,
       ),
-    ).toEqual(["proposal.docx"]);
+    ).toEqual(["Summary Report"]);
 
     const threadsByKey = buildOutputThreadMetaMap([
       {

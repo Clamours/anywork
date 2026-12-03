@@ -1087,15 +1087,15 @@ describe("deriveMessagesTimelineRows", () => {
     expect(assistantRows[1]?.showAssistantCopyButton).toBe(true);
   });
 
-  it("projects assistant diffs and rewinds the first visible run to thread start after a rewind", () => {
-    const assistantTurnDiffSummary = {
+  it("projects assistant diffs from tool-call content changes and rewinds the first visible run to thread start after a rewind", () => {
+    const checkpointSummary = {
       runId: "turn-1" as never,
       completedAt: "2026-01-01T00:00:30Z",
       assistantMessageId: "assistant-1" as never,
       checkpointTurnCount: 2,
       checkpointRef: "checkpoint-1" as never,
-      status: "ready" as const,
-      files: [{ path: "src/index.ts", kind: "modified", additions: 3, deletions: 1 }],
+      status: "missing" as const,
+      files: [{ path: "ghost/external.ts", kind: "modified", additions: 99, deletions: 1 }],
     };
 
     const rows = deriveMessagesTimelineRows({
@@ -1132,7 +1132,25 @@ describe("deriveMessagesTimelineRows", () => {
       ],
       isWorking: false,
       activeTurnStartedAt: null,
-      turnDiffSummaries: [assistantTurnDiffSummary],
+      turnDiffSummaries: [checkpointSummary],
+      threadContentChanges: [
+        {
+          id: "ws:/workspace/src/index.ts",
+          scope: "workspace",
+          source: "file_change",
+          title: "index.ts",
+          workspaceRelativePath: "src/index.ts",
+          localPath: "/workspace/src/index.ts",
+          additions: NonNegativeInt.make(3),
+          deletions: NonNegativeInt.make(1),
+          sizeBytes: NonNegativeInt.make(120),
+          updatedAt: IsoDateTime.make("2026-01-01T00:00:30Z"),
+          latestRunId: RunId.make("turn-1"),
+          latestEntryId: "fc-1",
+          sourceThreadId: ThreadId.make("thread-1"),
+          runIds: [RunId.make("turn-1")],
+        },
+      ],
       supportsConversationRollback: true,
       threadStartCheckpointAvailable: true,
     });
@@ -1147,7 +1165,9 @@ describe("deriveMessagesTimelineRows", () => {
     );
 
     expect(userRow?.revertTurnCount).toBe(0);
-    expect(assistantRow?.assistantTurnDiffSummary).toBe(assistantTurnDiffSummary);
+    expect(assistantRow?.assistantTurnDiffSummary?.files).toEqual([
+      { path: "src/index.ts", kind: "modified", additions: 3, deletions: 1 },
+    ]);
   });
 
   it("folds the first assistant message and settled work before the terminal response", () => {
@@ -5366,7 +5386,7 @@ describe("broker-authoritative Office timeline deduplication", () => {
     }
   });
 
-  it("synthesizes fallback assistantTurnDiffSummary from threadContentChanges for non-Git runs and merges external files onto Git checkpoints", () => {
+  it("projects assistantTurnDiffSummary strictly from non-checkpoint threadContentChanges and ignores checkpoint files", () => {
     const threadId = ThreadId.make("thread-fallback-changes");
     const run1 = RunId.make("run-scratch-1");
     const run2 = RunId.make("run-git-2");
@@ -5469,7 +5489,7 @@ describe("broker-authoritative Office timeline deduplication", () => {
       {
         id: "ws:/workspace/src/index.ts",
         scope: "workspace",
-        source: "checkpoint",
+        source: "file_change",
         title: "index.ts",
         workspaceRelativePath: "src/index.ts",
         localPath: "/workspace/src/index.ts",
@@ -5477,6 +5497,22 @@ describe("broker-authoritative Office timeline deduplication", () => {
         deletions: NonNegativeInt.make(2),
         sizeBytes: NonNegativeInt.make(300),
         updatedAt: IsoDateTime.make("2026-11-29T06:15:00.000Z"),
+        latestRunId: run2,
+        latestEntryId: "fc-index",
+        sourceThreadId: threadId,
+        runIds: [run2],
+      },
+      {
+        id: "ws:/workspace/src/ghost.ts",
+        scope: "workspace",
+        source: "checkpoint",
+        title: "ghost.ts",
+        workspaceRelativePath: "src/ghost.ts",
+        localPath: "/workspace/src/ghost.ts",
+        additions: NonNegativeInt.make(99),
+        deletions: NonNegativeInt.make(4),
+        sizeBytes: NonNegativeInt.make(800),
+        updatedAt: IsoDateTime.make("2026-11-29T06:15:30.000Z"),
         latestRunId: run2,
         latestEntryId: null,
         sourceThreadId: threadId,
@@ -5556,6 +5592,129 @@ describe("broker-authoritative Office timeline deduplication", () => {
         kind: "modified",
         additions: 8,
         deletions: 0,
+      },
+    ]);
+  });
+
+  it("attaches present_files deliverables to the terminal assistant row even when completed tool calls are hidden", () => {
+    const at = (ms: number) => DateTime.makeUnsafe(ms);
+    const threadId = ThreadId.make("thread-present-files");
+    const runId = RunId.make("run-present-files");
+    const nodeId = NodeId.make("node-present-files");
+    const turnId = ProviderTurnId.make("turn-present-files");
+    const msgId = MessageId.make("msg-present-files-assistant");
+    const base = {
+      threadId,
+      runId,
+      nodeId,
+      providerThreadId: null,
+      providerTurnId: turnId,
+      nativeItemRef: null,
+      driver: ProviderDriverKind.make("acpRegistry"),
+      providerInstanceId: ProviderInstanceId.make("acpRegistry_devin"),
+      parentItemId: null,
+    };
+    const items: ReadonlyArray<OrchestrationV2TurnItem> = [
+      {
+        ...base,
+        id: TurnItemId.make("item-u-present"),
+        type: "user_message",
+        messageId: MessageId.make("msg-user-present"),
+        createdBy: "user",
+        creationSource: "web",
+        inputIntent: "turn_start",
+        title: null,
+        text: "Translate this slide deck",
+        attachments: [],
+        ordinal: 0,
+        status: "completed",
+        startedAt: at(500),
+        completedAt: at(500),
+        updatedAt: at(500),
+      },
+      {
+        ...base,
+        id: TurnItemId.make("item-present-files"),
+        type: "dynamic_tool",
+        toolName: "t3-code__present_files",
+        title: "Present deliverable files",
+        input: { files: [{ path: "NELC26_English.pptx" }] },
+        output: {
+          structuredContent: {
+            files: [
+              {
+                path: "/workspace/NELC26_English.pptx",
+                relativePath: "NELC26_English.pptx",
+                title: "NELC26_English.pptx",
+                description: "Translated 10-slide employment update",
+                extension: "PPTX",
+                category: "slides",
+                hostKind: "powerpoint",
+                sizeBytes: 377_402,
+              },
+            ],
+          },
+        },
+        ordinal: 1,
+        status: "completed",
+        startedAt: at(1_000),
+        completedAt: at(2_000),
+        updatedAt: at(2_000),
+      },
+      {
+        ...base,
+        id: TurnItemId.make("item-a-present"),
+        type: "assistant_message",
+        messageId: msgId,
+        title: null,
+        text: "Done! The translated deck is ready.",
+        attachments: [],
+        streaming: false,
+        phase: "final_answer",
+        ordinal: 2,
+        status: "completed",
+        startedAt: at(3_000),
+        completedAt: at(3_000),
+        updatedAt: at(3_000),
+      },
+    ];
+    const rows = deriveMessagesTimelineRows({
+      timelineEntries: deriveTimelineEntriesFromVisibleTurnItems({
+        visibleTurnItems: items.map((item) => ({
+          position: item.ordinal,
+          visibility: "local",
+          sourceThreadId: threadId,
+          sourceItemId: item.id,
+          item,
+        })),
+        optimisticMessages: [],
+      }),
+      latestRun: {
+        runId,
+        status: "completed",
+        startedAt: DateTime.formatIso(at(500)),
+        completedAt: DateTime.formatIso(at(3_000)),
+      },
+      isWorking: false,
+      turnDiffSummaries: [],
+      toolCallVisibility: "hideSuccessful",
+      supportsConversationRollback: false,
+    });
+
+    const assistantRow = rows.find((row) => row.kind === "message" && row.message.id === msgId);
+    expect(
+      assistantRow?.kind === "message" ? assistantRow.assistantPresentedFiles : undefined,
+    ).toEqual([
+      {
+        path: "/workspace/NELC26_English.pptx",
+        relativePath: "NELC26_English.pptx",
+        isWorkspaceFile: true,
+        title: "NELC26_English.pptx",
+        description: "Translated 10-slide employment update",
+        extension: "PPTX",
+        category: "slides",
+        hostKind: "powerpoint",
+        sizeBytes: 377_402,
       },
     ]);
   });

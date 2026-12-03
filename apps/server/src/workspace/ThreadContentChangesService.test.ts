@@ -25,7 +25,7 @@ function makeTempDir(prefix: string) {
 
 describe("ThreadContentChangesService", () => {
   it.effect(
-    "lists workspace and external files across checkpoints, file_change items, child subagent threads, and private scratch disk files while excluding rolled-back runs and unsafe paths",
+    "lists workspace and external files across file_change items, child subagent threads, and private scratch disk files while ignoring historical checkpoint rows and unsafe paths",
     () =>
       Effect.gen(function* () {
         const baseDir = yield* makeTempDir("t3-thread-changes-base-");
@@ -225,13 +225,13 @@ describe("ThreadContentChangesService", () => {
         // Forked threads must not bleed into their parent thread's content changes.
         assert.isFalse(result.files.some((entry) => entry.localPath === externalForkFile));
 
-        // Same-run checkpoint + file_change must prefer checkpoint stats without double counting.
+        // Historical checkpoint rows must be ignored in favor of tool-call file_change attribution.
         const wsNote = result.files.find((entry) => entry.workspaceRelativePath === "notes.md");
         assert.isDefined(wsNote);
         assert.equal(wsNote?.scope, "workspace");
-        assert.equal(wsNote?.source, "checkpoint");
-        assert.equal(wsNote?.additions, 7);
-        assert.equal(wsNote?.deletions, 2);
+        assert.equal(wsNote?.source, "file_change");
+        assert.equal(wsNote?.additions, 5);
+        assert.equal(wsNote?.deletions, 1);
 
         // Shell-created file inside the thread's exclusive scratch folder is also surfaced.
         const bashFile = result.files.find(
@@ -326,5 +326,127 @@ describe("ThreadContentChangesService", () => {
       assert.equal(result.files[1]?.scope, "workspace");
       assert.equal(result.files[1]?.workspaceRelativePath, "src/index.ts");
     }),
+  );
+
+  it.effect(
+    "includes present_files deliverables while excluding legacy workspace snapshot rows and .anywork/tmp scratch files",
+    () =>
+      Effect.gen(function* () {
+        const tmpRoot = yield* Effect.promise(() =>
+          NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-content-changes-present-")),
+        );
+        yield* Effect.addFinalizer(() =>
+          Effect.promise(() => NodeFSP.rm(tmpRoot, { recursive: true, force: true })),
+        );
+
+        const baseDir = NodePath.join(tmpRoot, "t3home");
+        const projectDir = NodePath.join(tmpRoot, "deck-folder");
+        yield* Effect.promise(async () => {
+          await NodeFSP.mkdir(baseDir, { recursive: true });
+          await NodeFSP.mkdir(NodePath.join(projectDir, ".anywork", "tmp"), { recursive: true });
+        });
+        const canonicalBase = yield* Effect.promise(() => NodeFSP.realpath(baseDir));
+        const canonicalProject = yield* Effect.promise(() => NodeFSP.realpath(projectDir));
+
+        const deckPath = NodePath.join(canonicalProject, "Deck-English.pptx");
+        const csvPath = NodePath.join(canonicalProject, "metrics.csv");
+        const scratchPath = NodePath.join(canonicalProject, ".anywork", "tmp", "slide-1.png");
+        yield* Effect.promise(async () => {
+          await NodeFSP.writeFile(deckPath, "pptx-bytes");
+          await NodeFSP.writeFile(csvPath, "a,b\n1,2\n");
+          await NodeFSP.writeFile(scratchPath, "png-bytes");
+        });
+
+        const projectId = ProjectId.make("project-nongit");
+        const threadId = ThreadId.make("thread-nongit");
+
+        const testLayer = ThreadContentChangesService.layer.pipe(
+          Layer.provideMerge(SqlitePersistence.layerMemory),
+          Layer.provide(ServerConfig.layerTest(canonicalBase, canonicalBase)),
+          Layer.provide(
+            Layer.mock(ProjectService.ProjectService)({
+              snapshot: Effect.succeed({
+                projects: [
+                  {
+                    id: projectId,
+                    title: "Deck Folder",
+                    workspaceRoot: canonicalProject,
+                    deletedAt: null,
+                  } as unknown as Project,
+                ],
+              } as never),
+            }),
+          ),
+          Layer.provide(NodeServices.layer),
+        );
+
+        const result = yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const service = yield* ThreadContentChangesService.ThreadContentChangesService;
+
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_threads (
+              thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+              created_at, updated_at, archived_at, deleted_at, payload_json
+            ) VALUES (
+              ${threadId}, ${projectId}, 'Deck task', 'acpRegistry', 'full-access', 'default',
+              '2026-11-30T06:00:00.000Z', '2026-11-30T06:10:00.000Z', NULL, NULL, '{}'
+            )
+          `;
+
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_thread_file_changes (
+              thread_id, source_kind, source_id, run_id, raw_path, status, additions, deletions, updated_at
+            ) VALUES
+              (
+                ${threadId}, 'workspace', 'ckpt-1', 'run-1', 'Deck-English.pptx',
+                'missing', 0, 0, '2026-11-30T06:09:00.000Z'
+              ),
+              (
+                ${threadId}, 'file_change', 'fc-scratch', 'run-1', '.anywork/tmp/slide-1.png',
+                'completed', 0, 0, '2026-11-30T06:09:30.000Z'
+              )
+          `;
+
+          const presentPayload = JSON.stringify({
+            toolName: "present_files",
+            output: {
+              structuredContent: {
+                files: [
+                  {
+                    path: csvPath,
+                    relativePath: "metrics.csv",
+                    title: "Metrics Summary",
+                    extension: "CSV",
+                    category: "spreadsheets",
+                    hostKind: "excel",
+                    sizeBytes: 8,
+                  },
+                ],
+              },
+            },
+          });
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_turn_items (
+              turn_item_id, thread_id, run_id, node_id, provider_thread_id, provider_turn_id,
+              parent_item_id, ordinal, type, status, updated_at, payload_json
+            ) VALUES (
+              'item-present-1', ${threadId}, 'run-1', 'node-1', 'pt-1', 'turn-1',
+              NULL, 1, 'dynamic_tool', 'completed', '2026-11-30T06:10:00.000Z', ${presentPayload}
+            )
+          `;
+
+          return yield* service.listForThread({ threadId });
+        }).pipe(Effect.provide(testLayer));
+
+        assert.deepEqual(
+          result.files.map((file) => ({
+            path: file.workspaceRelativePath,
+            source: file.source,
+            latestRunId: file.latestRunId,
+          })),
+          [{ path: "metrics.csv", source: "file_change", latestRunId: RunId.make("run-1") }],
+        );
+      }),
   );
 });

@@ -66,6 +66,7 @@ import * as OpenCode2Client from "./OpenCode2Client.ts";
 import * as OpenCode2Server from "./OpenCode2Server.ts";
 import * as OpenCodeRuntime from "../OpenCodeRuntime.ts";
 import { readableProviderErrorMessage } from "../providerErrorMessage.ts";
+import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
@@ -4339,6 +4340,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       return (yield* providerMessageTextWithAttachmentPaths({
         text: turnInput.message.text,
         attachments: turnInput.message.attachments,
+        ...(turnInput.message.stagedAttachmentPaths === undefined
+          ? {}
+          : { stagedAttachmentPaths: turnInput.message.stagedAttachmentPaths }),
         resolveAttachmentPath: host.resolveAttachmentPath,
         resolveExtractedTextPath: host.resolveExtractedTextPath,
       })).trim();
@@ -4426,11 +4430,16 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         }
       }
       const instructions = [
-        buildRuntimeInstructions({ harness: "OpenCode", model: turnInput.modelSelection.model }),
+        buildRuntimeInstructions({
+          harness: "OpenCode",
+          model: turnInput.modelSelection.model,
+          pullRequestLinking: turnInput.runtimePolicy.isGitRepository !== false,
+          nonGitWorkspace: turnInput.runtimePolicy.isGitRepository === false,
+        }),
         t3OrchestrationSystemPrompt(
           mcpAvailable,
           mcpSession?.capabilities?.has("device") === true,
-          mcpSession?.capabilities?.has("office") === true,
+          yield* McpProviderSession.hasActiveOfficeTools(mcpSession),
         ),
         mcpAvailable
           ? "To wait for a background shell you started (tests, a build), call `t3_background_wait` with its shell ID before you end your turn. Do not mark work you leave running, or PRs."
@@ -5085,6 +5094,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             const messageText = (yield* providerMessageTextWithAttachmentPaths({
               text: steerInput.message.text,
               attachments: steerInput.message.attachments,
+              ...(steerInput.message.stagedAttachmentPaths === undefined
+                ? {}
+                : { stagedAttachmentPaths: steerInput.message.stagedAttachmentPaths }),
               resolveAttachmentPath: host.resolveAttachmentPath,
               resolveExtractedTextPath: host.resolveExtractedTextPath,
             })).trim();

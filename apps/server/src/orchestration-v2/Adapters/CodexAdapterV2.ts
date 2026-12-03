@@ -112,11 +112,13 @@ import * as PortScanner from "../../preview/PortScanner.ts";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { ServerConfig } from "../../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
+import { workspaceRuntimeEnvironment } from "@t3tools/provider-core/server/runtimeInstructions";
 import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
 import {
   describeMcpElicitation,
   toMcpElicitationResponse,
 } from "../../provider/CodexMcpElicitation.ts";
+import { discoverCodexMcpPlugins } from "../../provider/CodexPluginMcpDiscovery.ts";
 import {
   codexHomeLaunchArgs,
   materializeCodexShadowHome,
@@ -815,6 +817,10 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly browserToolsAvailable?: boolean;
     readonly deviceToolsAvailable?: boolean;
     readonly officeToolsAvailable?: boolean;
+    /** False when the workspace is confirmed not to be inside a Git repository. */
+    readonly pullRequestLinking?: boolean;
+    /** True when the workspace is confirmed not to be inside a Git repository. */
+    readonly nonGitWorkspace?: boolean;
     /** ChatGPT token sharing does not accept service tiers. */
     readonly omitServiceTier?: boolean;
     readonly appContext?: ProviderAdapter.ProviderAdapterV2TurnInput["appContext"];
@@ -859,7 +865,16 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     const t3Context =
       input.hasT3Mcp === true
         ? buildCodexAdditionalContext(
-            { model: input.modelSelection.model, reasoningEffort: effort ?? undefined },
+            {
+              model: input.modelSelection.model,
+              reasoningEffort: effort ?? undefined,
+              ...(input.pullRequestLinking === undefined
+                ? {}
+                : { pullRequestLinking: input.pullRequestLinking }),
+              ...(input.nonGitWorkspace === undefined
+                ? {}
+                : { nonGitWorkspace: input.nonGitWorkspace }),
+            },
             {
               browser: input.browserToolsAvailable ?? true,
               device: input.deviceToolsAvailable ?? false,
@@ -1538,6 +1553,11 @@ interface CodexConfiguredMcpServers {
   readonly nativeServerNames: ReadonlyArray<string>;
 }
 
+interface CodexConfiguredMcpConfig extends CodexConfiguredMcpServers {
+  readonly nativeMcpPluginIds: ReadonlyArray<string>;
+  readonly disableRemotePlugins: boolean;
+}
+
 /** Names of the stdio and non-T3 native MCP servers in a `config/read` config. */
 function codexConfiguredMcpServers(mcpServers: unknown): CodexConfiguredMcpServers {
   if (mcpServers === null || typeof mcpServers !== "object") {
@@ -1567,6 +1587,8 @@ export function codexThreadRuntimeParams(input: {
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly stdioMcpServers?: ReadonlyArray<string>;
   readonly nativeMcpServers?: ReadonlyArray<string>;
+  readonly nativeMcpPlugins?: ReadonlyArray<string>;
+  readonly disableRemotePlugins?: boolean;
   readonly modelSelection?: { readonly model: string };
   readonly runtimePolicy?: ProviderAdapter.ProviderAdapterV2RuntimePolicy;
 }): {
@@ -1581,6 +1603,15 @@ export function codexThreadRuntimeParams(input: {
     : [];
   const dottedNativeToDisable = nativeToDisable.filter((name) => name.includes("."));
   const simpleNativeToDisable = nativeToDisable.filter((name) => !name.includes("."));
+  const pluginsToDisable = isolateNativeMcp
+    ? [
+        ...new Set(
+          (input.nativeMcpPlugins ?? [])
+            .map((pluginId) => pluginId.trim())
+            .filter((pluginId) => pluginId.length > 0),
+        ),
+      ]
+    : [];
   const t3Server =
     mcpSession === undefined
       ? undefined
@@ -1592,17 +1623,28 @@ export function codexThreadRuntimeParams(input: {
   const directOnlyTools = mcpSession?.capabilities?.has("office")
     ? [...CODEX_DIRECT_ONLY_T3_TOOLS, ...CODEX_DIRECT_OFFICE_T3_TOOLS]
     : CODEX_DIRECT_ONLY_T3_TOOLS;
+  const workspaceShellEnv =
+    input.runtimePolicy === undefined
+      ? {}
+      : Object.fromEntries(
+          Object.entries(workspaceRuntimeEnvironment(input.runtimePolicy))
+            // Codex splits config override keys on every dot.
+            .filter(([key]) => !key.includes("."))
+            .map(([key, value]) => [`shell_environment_policy.set.${key}`, value]),
+        );
   return {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     config: {
       ...CODEX_THREAD_CONFIG,
-      // When isolating native MCPs, suppress Codex's hosted apps/connectors and local mcp_servers
-      // while intentionally keeping `features.plugins` enabled.
+      // When isolating native MCPs, suppress Codex's hosted apps/connectors, local mcp_servers,
+      // and any Codex plugins that bundle enabled MCP servers, while keeping `features.plugins`
+      // enabled so skill-only plugins (e.g. pdf/documents) remain available.
       ...(isolateNativeMcp
         ? {
             "features.apps": false,
             "features.connectors": false,
+            ...(input.disableRemotePlugins === true ? { "features.remote_plugin": false } : {}),
             ...(dottedNativeToDisable.length > 0
               ? {
                   mcp_servers: Object.fromEntries(
@@ -1613,9 +1655,18 @@ export function codexThreadRuntimeParams(input: {
             ...Object.fromEntries(
               simpleNativeToDisable.map((name) => [`mcp_servers.${name}.enabled`, false]),
             ),
+            ...(pluginsToDisable.length > 0
+              ? {
+                  plugins: Object.fromEntries(
+                    pluginsToDisable.map((pluginId) => [pluginId, { enabled: false }]),
+                  ),
+                }
+              : {}),
           }
         : {}),
-      // One app-server serves many threads, so the id goes in per-thread shell config, not its env.
+      // One app-server serves many threads, so per-thread workspace scratch and Office runtime
+      // env vars go in thread shell_environment_policy instead of the shared app-server env.
+      ...workspaceShellEnv,
       ...(input.threadId === null
         ? {}
         : {
@@ -2011,6 +2062,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
   adapterOptions: CodexAdapterV2Options,
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+  const path = yield* Path.Path;
   const readMcpSession = (threadId: ThreadId | null) =>
     threadId === null ? Effect.undefined : mcpSessions.read(threadId);
   const { clientFactory, digest, fileSystem, idAllocator, serverConfig } = adapterOptions;
@@ -2042,13 +2094,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     }),
                 ),
               );
+        const baseEnvironment = resolvedRuntime?.environment ?? adapterOptions.environment;
+        // Codex uses one shared app-server across threads, so only inject environment-scoped
+        // Office runtime variables here and never per-thread ANYWORK_SCRATCH_TMP_DIR.
+        const runtimeEnvironment = input.runtimePolicy.officeRuntimeEnv ?? {};
         const client = yield* clientFactory.open({
           instanceId: adapterOptions.instanceId,
           threadId: input.threadId,
           providerSessionId: input.providerSessionId,
           runtimePolicy: input.runtimePolicy,
           settings: resolvedRuntime?.config ?? adapterOptions.settings,
-          environment: resolvedRuntime?.environment ?? adapterOptions.environment,
+          environment:
+            Object.keys(runtimeEnvironment).length === 0
+              ? baseEnvironment
+              : { ...baseEnvironment, ...runtimeEnvironment },
         });
         const codexZone = codexTimeZone(resolvedRuntime?.environment ?? adapterOptions.environment);
         const additionalContextByThread = yield* Ref.make(
@@ -2095,6 +2154,13 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           ProviderAdapter.ProviderAdapterEventStreamError
         >();
         const initialized = yield* Ref.make(false);
+        const codexHomeRef = yield* Ref.make<string | undefined>(
+          (
+            resolvedRuntime?.config.homePath ||
+            adapterOptions.settings.homePath ||
+            baseEnvironment.CODEX_HOME
+          )?.trim() || undefined,
+        );
         // After a timeout the session is retiring; waiters must not re-send to the hung app-server.
         const initializeTimeout = yield* Ref.make<
           ProviderAdapter.ProviderAdapterEventStreamError | undefined
@@ -2110,13 +2176,16 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const timedOut = yield* Ref.get(initializeTimeout);
             if (timedOut !== undefined) return yield* timedOut;
 
-            const userAgent = yield* client
+            const initializeResult = yield* client
               .request("initialize", {
                 clientInfo: buildCodexInitializeParams().clientInfo,
                 capabilities: CODEX_CLIENT_CAPABILITIES,
               })
               .pipe(
-                Effect.map((response) => response.userAgent),
+                Effect.map((response) => ({
+                  userAgent: response.userAgent,
+                  codexHome: response.codexHome,
+                })),
                 Effect.catchTags({
                   // Interruption can leave Codex initialized before the local flag is set.
                   CodexAppServerRequestError: (error) =>
@@ -2142,6 +2211,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   },
                 }),
               );
+            const resolvedCodexHome = initializeResult?.codexHome?.trim();
+            if (resolvedCodexHome) {
+              yield* Ref.set(codexHomeRef, resolvedCodexHome);
+            }
+            const userAgent = initializeResult?.userAgent ?? null;
             const version = userAgent && /\/(\S+)/u.exec(userAgent)?.[1];
             const advisory =
               version && adapterOptions.compatibility
@@ -2162,8 +2236,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         );
         // A failed open is discarded, so the next turn spawns the updated binary.
         if (adapterOptions.compatibility !== undefined) yield* ensureInitialized;
-        // Read per thread: a workspace's project config can add its own servers.
-        const readConfiguredMcpServers = (cwd: string | null | undefined) =>
+        // Read per thread: a workspace's project config can add its own servers or plugins.
+        const readConfiguredMcpServers = (
+          cwd: string | null | undefined,
+          isolateNativeMcp: boolean,
+        ) =>
           ensureInitialized.pipe(
             Effect.andThen(
               client.request("config/read", {
@@ -2171,12 +2248,42 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 includeLayers: false,
               }),
             ),
-            Effect.map((response) => codexConfiguredMcpServers(response.config.mcp_servers)),
+            Effect.flatMap((response) => {
+              const base = codexConfiguredMcpServers(response.config.mcp_servers);
+              if (!isolateNativeMcp) {
+                return Effect.succeed<CodexConfiguredMcpConfig>({
+                  ...base,
+                  nativeMcpPluginIds: [],
+                  disableRemotePlugins: false,
+                });
+              }
+              return Ref.get(codexHomeRef).pipe(
+                Effect.flatMap((codexHome) =>
+                  discoverCodexMcpPlugins({
+                    codexHome,
+                    cwd,
+                    configuredPlugins: response.config.plugins,
+                    configuredMarketplaces: response.config.marketplaces,
+                    excludedMcpServerNames: CODEX_T3_OWN_MCP_SERVERS,
+                  }).pipe(
+                    Effect.provideService(FileSystem.FileSystem, fileSystem),
+                    Effect.provideService(Path.Path, path),
+                  ),
+                ),
+                Effect.map((plugins): CodexConfiguredMcpConfig => ({
+                  ...base,
+                  nativeMcpPluginIds: plugins.pluginIdsWithMcp,
+                  disableRemotePlugins: plugins.hasRemoteMcpPlugins,
+                })),
+              );
+            }),
             Effect.catch(() =>
               Effect.logDebug("Codex config read failed.").pipe(
-                Effect.as<CodexConfiguredMcpServers>({
+                Effect.as<CodexConfiguredMcpConfig>({
                   stdioServerNames: [],
                   nativeServerNames: [],
+                  nativeMcpPluginIds: [],
+                  disableRemotePlugins: false,
                 }),
               ),
             ),
@@ -3823,6 +3930,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           const text = yield* providerMessageTextWithAttachmentPaths({
             text: codexSkillMentionText(turnInput.message.text),
             attachments: turnInput.message.attachments,
+            ...(turnInput.message.stagedAttachmentPaths === undefined
+              ? {}
+              : { stagedAttachmentPaths: turnInput.message.stagedAttachmentPaths }),
             resolveExtractedTextPath: (path) =>
               DocumentText.resolveExtractedTextPath(path).pipe(
                 Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -7705,7 +7815,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               hasT3Mcp: mcpSession !== undefined,
               browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
               deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,
-              officeToolsAvailable: mcpSession?.capabilities?.has("office") ?? false,
+              officeToolsAvailable: yield* McpProviderSession.hasActiveOfficeTools(mcpSession),
+              pullRequestLinking: turnInput.runtimePolicy.isGitRepository !== false,
+              nonGitWorkspace: turnInput.runtimePolicy.isGitRepository === false,
               omitServiceTier: adapterOptions.resolveRuntime !== undefined,
               ...(turnInput.appContext === undefined ? {} : { appContext: turnInput.appContext }),
               ...(configuredReasoningSummary === undefined ? {} : { configuredReasoningSummary }),
@@ -7919,20 +8031,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         ) =>
           request.pipe(
             Effect.catchIf(isCodexThreadNotFoundError, () =>
-              Effect.all([
-                readMcpSession(providerThread.appThreadId),
-                readConfiguredMcpServers(undefined),
-              ]).pipe(
-                Effect.flatMap(([mcpSession, configuredMcp]) =>
-                  resumeNativeThread(threadId, {
-                    excludeTurns: true,
-                    ...codexThreadRuntimeParams({
-                      threadId: providerThread.appThreadId,
-                      mcpSession,
-                      stdioMcpServers: configuredMcp.stdioServerNames,
-                      nativeMcpServers: configuredMcp.nativeServerNames,
-                    }),
-                  }),
+              readMcpSession(providerThread.appThreadId).pipe(
+                Effect.flatMap((mcpSession) =>
+                  readConfiguredMcpServers(undefined, mcpSession?.isolateNativeMcp === true).pipe(
+                    Effect.flatMap((configuredMcp) =>
+                      resumeNativeThread(threadId, {
+                        excludeTurns: true,
+                        ...codexThreadRuntimeParams({
+                          threadId: providerThread.appThreadId,
+                          mcpSession,
+                          stdioMcpServers: configuredMcp.stdioServerNames,
+                          nativeMcpServers: configuredMcp.nativeServerNames,
+                          nativeMcpPlugins: configuredMcp.nativeMcpPluginIds,
+                          disableRemotePlugins: configuredMcp.disableRemotePlugins,
+                        }),
+                      }),
+                    ),
+                  ),
                 ),
                 Effect.andThen(request),
               ),
@@ -8094,27 +8209,31 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }),
           ensureThread: (threadInput) =>
             ensureInitialized.pipe(
-              Effect.andThen(
-                Effect.all([
-                  mcpSessions.read(threadInput.threadId),
-                  readConfiguredMcpServers(threadInput.runtimePolicy.cwd),
-                ]),
-              ),
-              Effect.flatMap(([mcpSession, configuredMcp]) =>
-                client.request("thread/start", {
-                  ...codexThreadRuntimeParams({
-                    threadId: threadInput.threadId,
-                    mcpSession,
-                    stdioMcpServers: configuredMcp.stdioServerNames,
-                    nativeMcpServers: configuredMcp.nativeServerNames,
-                    modelSelection: threadInput.modelSelection,
-                    runtimePolicy: threadInput.runtimePolicy,
-                  }),
-                  // Codex tags the child's MCP calls with thread_source "subagent".
-                  ...(IdAllocator.isDelegatedTaskThread(threadInput.threadId)
-                    ? { threadSource: "subagent" }
-                    : {}),
-                }),
+              Effect.andThen(mcpSessions.read(threadInput.threadId)),
+              Effect.flatMap((mcpSession) =>
+                readConfiguredMcpServers(
+                  threadInput.runtimePolicy.cwd,
+                  mcpSession?.isolateNativeMcp === true,
+                ).pipe(
+                  Effect.flatMap((configuredMcp) =>
+                    client.request("thread/start", {
+                      ...codexThreadRuntimeParams({
+                        threadId: threadInput.threadId,
+                        mcpSession,
+                        stdioMcpServers: configuredMcp.stdioServerNames,
+                        nativeMcpServers: configuredMcp.nativeServerNames,
+                        nativeMcpPlugins: configuredMcp.nativeMcpPluginIds,
+                        disableRemotePlugins: configuredMcp.disableRemotePlugins,
+                        modelSelection: threadInput.modelSelection,
+                        runtimePolicy: threadInput.runtimePolicy,
+                      }),
+                      // Codex tags the child's MCP calls with thread_source "subagent".
+                      ...(IdAllocator.isDelegatedTaskThread(threadInput.threadId)
+                        ? { threadSource: "subagent" }
+                        : {}),
+                    }),
+                  ),
+                ),
               ),
               Effect.map((response): OrchestrationV2ProviderThread =>
                 providerThreadFromCodexThread({
@@ -8139,14 +8258,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             function* (threadInput) {
               const nativeThreadId = yield* getNativeThreadId(threadInput.providerThread);
               const appThreadId = threadInput.threadId ?? threadInput.providerThread.appThreadId;
-              const configuredMcp = yield* readConfiguredMcpServers(threadInput.runtimePolicy?.cwd);
+              const mcpSession = yield* readMcpSession(appThreadId);
+              const configuredMcp = yield* readConfiguredMcpServers(
+                threadInput.runtimePolicy?.cwd,
+                mcpSession?.isolateNativeMcp === true,
+              );
               const resume = resumeNativeThread(nativeThreadId, {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
                   threadId: appThreadId,
-                  mcpSession: yield* readMcpSession(appThreadId),
+                  mcpSession,
                   stdioMcpServers: configuredMcp.stdioServerNames,
                   nativeMcpServers: configuredMcp.nativeServerNames,
+                  nativeMcpPlugins: configuredMcp.nativeMcpPluginIds,
+                  disableRemotePlugins: configuredMcp.disableRemotePlugins,
                   ...(threadInput.modelSelection === undefined
                     ? {}
                     : { modelSelection: threadInput.modelSelection }),
@@ -9039,14 +9164,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // thread/revert requires the thread loaded in this app-server; resume after restart or idle release.
               // Like withLoadedThread, resume with the thread's saved model and cwd, not the session's.
               if (!loaded) {
-                const configuredMcp = yield* readConfiguredMcpServers(undefined);
+                const mcpSession = yield* readMcpSession(threadInput.providerThread.appThreadId);
+                const configuredMcp = yield* readConfiguredMcpServers(
+                  undefined,
+                  mcpSession?.isolateNativeMcp === true,
+                );
                 yield* resumeNativeThread(threadId, {
                   excludeTurns: true,
                   ...codexThreadRuntimeParams({
                     threadId: threadInput.providerThread.appThreadId,
-                    mcpSession: yield* readMcpSession(threadInput.providerThread.appThreadId),
+                    mcpSession,
                     stdioMcpServers: configuredMcp.stdioServerNames,
                     nativeMcpServers: configuredMcp.nativeServerNames,
+                    nativeMcpPlugins: configuredMcp.nativeMcpPluginIds,
+                    disableRemotePlugins: configuredMcp.disableRemotePlugins,
                   }),
                 });
               }
@@ -9088,16 +9219,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             function* (threadInput) {
               const threadId = yield* getNativeThreadId(threadInput.sourceProviderThread);
               const boundary = yield* resolveCodexForkBoundary(threadInput);
-              const configuredMcp = yield* readConfiguredMcpServers(threadInput.runtimePolicy?.cwd);
+              const mcpSession = yield* mcpSessions.read(threadInput.targetThreadId);
+              const configuredMcp = yield* readConfiguredMcpServers(
+                threadInput.runtimePolicy?.cwd,
+                mcpSession?.isolateNativeMcp === true,
+              );
               const fork = client.request("thread/fork", {
                 threadId,
                 excludeTurns: true,
                 ...(boundary.lastTurnId === undefined ? {} : { lastTurnId: boundary.lastTurnId }),
                 ...codexThreadRuntimeParams({
                   threadId: threadInput.targetThreadId,
-                  mcpSession: yield* mcpSessions.read(threadInput.targetThreadId),
+                  mcpSession,
                   stdioMcpServers: configuredMcp.stdioServerNames,
                   nativeMcpServers: configuredMcp.nativeServerNames,
+                  nativeMcpPlugins: configuredMcp.nativeMcpPluginIds,
+                  disableRemotePlugins: configuredMcp.disableRemotePlugins,
                   ...(threadInput.modelSelection === undefined
                     ? {}
                     : { modelSelection: threadInput.modelSelection }),

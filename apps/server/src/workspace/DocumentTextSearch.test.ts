@@ -5,6 +5,7 @@ import * as NodePath from "node:path";
 
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 
 import {
   createDocumentTextSearchCache,
@@ -402,6 +403,102 @@ describe("DocumentTextSearch", () => {
         );
         expect(refreshed.matches).toHaveLength(1);
         expect(refreshed.matches[0]?.locationLabel).toBe("¶ 1");
+      }),
+  );
+
+  it.live(
+    "deduplicates concurrent document extractions, guards invalidation races, and exits promptly on AbortSignal",
+    () =>
+      Effect.gen(function* () {
+        const cwd = yield* withTempWorkspace("t3-doc-abort-");
+        const docPath = NodePath.join(cwd, "report.docx");
+        yield* Effect.promise(() =>
+          NodeFSP.writeFile(docPath, buildSampleDocx(["Concurrent alpha keyword"])),
+        );
+
+        let extractCalls = 0;
+        let releaseExtract: (() => void) | undefined;
+        let extractStarted: (() => void) | undefined;
+        const startedPromise = new Promise<void>((resolve) => {
+          extractStarted = resolve;
+        });
+        const releasePromise = new Promise<void>((resolve) => {
+          releaseExtract = resolve;
+        });
+
+        const cache = createDocumentTextSearchCache({
+          extract: async () => {
+            extractCalls += 1;
+            extractStarted?.();
+            await releasePromise;
+            return [{ lineNumber: 1, locationLabel: "¶ 1", text: "Concurrent alpha keyword" }];
+          },
+        });
+
+        const p1 = cache.getOrExtract(docPath, ".docx");
+        const p2 = cache.getOrExtract(docPath, ".docx");
+        const p3 = cache.getOrExtract(docPath, ".docx");
+        yield* Effect.promise(() => startedPromise);
+        releaseExtract?.();
+        const [r1, r2, r3] = yield* Effect.promise(() => Promise.all([p1, p2, p3]));
+        expect(extractCalls).toBe(1);
+        expect(r1).toEqual(r2);
+        expect(r2).toEqual(r3);
+
+        // Pre-aborted discovery returns empty immediately.
+        const abortedDiscovery = yield* Effect.promise(() =>
+          discoverSearchableDocuments({
+            cwd,
+            isIgnored: () => false,
+            signal: AbortSignal.abort(),
+          }),
+        );
+        expect(abortedDiscovery).toEqual([]);
+
+        // Interrupting an Effect-wrapped searchWorkspaceDocuments aborts immediately without waiting.
+        let neverResolveStarted: (() => void) | undefined;
+        const slowStarted = new Promise<void>((resolve) => {
+          neverResolveStarted = resolve;
+        });
+        let finishSlow: (() => void) | undefined;
+        const slowDone = new Promise<void>((resolve) => {
+          finishSlow = resolve;
+        });
+        let observedSignal: AbortSignal | undefined;
+        const slowCache = createDocumentTextSearchCache({
+          extract: async () => {
+            neverResolveStarted?.();
+            await slowDone;
+            return [{ lineNumber: 1, locationLabel: "¶ 1", text: "Slow needle" }];
+          },
+        });
+        const searchFiber = yield* Effect.forkChild(
+          Effect.promise((signal) => {
+            observedSignal = signal;
+            return searchWorkspaceDocuments({
+              cwd,
+              candidatePaths: ["report.docx"],
+              cache: slowCache,
+              input: {
+                query: "needle",
+                limit: 10,
+                caseSensitive: false,
+                wholeWord: false,
+                useRegex: false,
+              },
+              maxMatches: 10,
+              signal,
+            });
+          }),
+        );
+        yield* Effect.promise(() => slowStarted);
+        yield* Fiber.interrupt(searchFiber);
+        expect(observedSignal?.aborted).toBe(true);
+
+        // Invalidating while slow extraction is still pending prevents caching stale segments.
+        slowCache.invalidate(docPath);
+        finishSlow?.();
+        yield* Effect.promise(() => slowDone);
       }),
   );
 });

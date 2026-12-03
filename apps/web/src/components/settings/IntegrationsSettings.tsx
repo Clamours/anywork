@@ -48,6 +48,7 @@ import { cn, randomUUID } from "~/lib/utils";
 import { useEnvironments, usePrimaryEnvironment } from "~/state/environments";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { previewEnvironment } from "~/state/preview";
+import { browserProfileDisplayName } from "~/browser/browserProfileLabel";
 import { useServerConfigs } from "~/state/entities";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { isElectron } from "../../env";
@@ -109,6 +110,7 @@ import { useSettingsScope } from "./SettingsScopeContext";
 import { BrowserImportWizard, type WizardTarget } from "./BrowserImportWizard";
 import type { ImportOutcome } from "./browserImportWizard.logic";
 import { OfficeAddinSettingsRow } from "./OfficeAddinSettingsRow";
+import { OfficeRuntimeSettingsRow } from "./OfficeRuntimeSettingsRow";
 
 const FILL_VALUE = "fill";
 const RESPONSIVE_VALUE = "responsive";
@@ -1183,6 +1185,9 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
   };
 
   const atProfileLimit = userProfiles.length >= BROWSER_PROFILE_MAX_COUNT;
+  const pendingClearProfileName = profilePendingClear
+    ? browserProfileDisplayName(profilePendingClear, messages)
+    : undefined;
 
   return (
     <SettingsRow
@@ -1269,6 +1274,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
         {listedProfiles.map((profile, index) => {
           const builtIn = isBuiltInBrowserProfileId(profile.id);
           const isDefault = profile.id === resolvedDefaultId;
+          const displayName = browserProfileDisplayName(profile, messages);
           return (
             <div
               key={profile.id}
@@ -1285,7 +1291,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
                       profileWritesDisabled && "opacity-64",
                     )}
                   >
-                    {profile.name}
+                    {displayName}
                   </span>
                 ) : (
                   <DraftInput
@@ -1312,7 +1318,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
                       size="icon-xs"
                       variant="ghost-muted"
                       disabled={profileWritesDisabled || importInFlight}
-                      aria-label={gt("{name} options", { name: profile.name })}
+                      aria-label={gt("{name} options", { name: displayName })}
                     />
                   }
                 >
@@ -1334,7 +1340,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
                     onClick={() => {
                       if (serverProfileData.environmentIds.length > 0) {
                         setProfilePendingClear(profile);
-                      } else clearProfileData(profile.id, profile.name);
+                      } else clearProfileData(profile.id, displayName);
                     }}
                   >
                     <T>Clear cookies and cache</T>
@@ -1430,7 +1436,7 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
           <AlertDialogHeader>
             <AlertDialogTitle>
               <T>
-                Clear “<Var>{profilePendingClear?.name}</Var>”’s cookies and cache?
+                Clear “<Var>{pendingClearProfileName}</Var>”’s cookies and cache?
               </T>
             </AlertDialogTitle>
             <AlertDialogDescription>
@@ -1446,8 +1452,8 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
             <Button
               variant="destructive"
               onClick={() => {
-                if (profilePendingClear)
-                  clearProfileData(profilePendingClear.id, profilePendingClear.name);
+                if (profilePendingClear && pendingClearProfileName !== undefined)
+                  clearProfileData(profilePendingClear.id, pendingClearProfileName);
                 setProfilePendingClear(null);
               }}
             >
@@ -1460,7 +1466,10 @@ function BrowserProfilesSetting({ disabled }: { readonly disabled: boolean }) {
         <BrowserImportWizard
           source={importSession.source}
           destinationEnvironmentName={importSession.environmentName}
-          targetProfiles={listedProfiles.map((profile) => ({ id: profile.id, name: profile.name }))}
+          targetProfiles={listedProfiles.map((profile) => ({
+            id: profile.id,
+            name: browserProfileDisplayName(profile, messages),
+          }))}
           canCreateProfile={settingsHydrated && !atProfileLimit}
           onImport={(input) =>
             runWizardImport(importSession.source, importSession.environmentId, input)
@@ -1542,6 +1551,9 @@ export function OfficeSettingsPanel() {
       </SettingsSection>
       <SettingsSection id="microsoft-office" title={gt("Microsoft Office")}>
         <OfficeAddinSettingsRow />
+      </SettingsSection>
+      <SettingsSection id="office-offline" title={gt("Offline documents")}>
+        <OfficeRuntimeSettingsRow />
       </SettingsSection>
     </SettingsPageContainer>
   );

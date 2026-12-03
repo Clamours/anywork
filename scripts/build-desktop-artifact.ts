@@ -15,6 +15,11 @@ import {
   type DirectoryRecord,
 } from "@electron/asar";
 
+import {
+  OFFICE_RUNTIME_ARCHIVE_HASH_NAME,
+  OFFICE_RUNTIME_ARCHIVE_NAME,
+  OFFICE_RUNTIME_ARCHIVE_TOP_DIR,
+} from "@t3tools/contracts";
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/relayAuth";
@@ -44,6 +49,7 @@ import { loadRepoEnv } from "./lib/public-config.ts";
 import { selectDesktopRuntimeExternalDependencies } from "./lib/desktop-external-packages.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
 import { resolveTaggedSourceVersion } from "./lib/tagged-source-version.ts";
+import { windowsSystemTar } from "./lib/windows-tar.ts";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -189,6 +195,7 @@ interface BuildCliInput {
   readonly mockUpdates: Option.Option<boolean>;
   readonly mockUpdateServerPort: Option.Option<number>;
   readonly wslRuntime: Option.Option<string>;
+  readonly officeRuntime: Option.Option<string>;
 }
 
 function detectHostBuildPlatform(hostPlatform: string): typeof BuildPlatform.Type | undefined {
@@ -580,6 +587,7 @@ const DesktopBuildInputArtifact = Schema.Literals([
   "desktop-resources",
   "server-dist",
   "bundled-server-client",
+  "office-addin-dist",
 ]);
 type DesktopBuildInputArtifact = typeof DesktopBuildInputArtifact.Type;
 const desktopBuildInputArtifactNames = {
@@ -587,6 +595,7 @@ const desktopBuildInputArtifactNames = {
   "desktop-resources": "desktopResources",
   "server-dist": "serverDist",
   "bundled-server-client": "bundled server client",
+  "office-addin-dist": "officeAddinDist",
 } satisfies Record<DesktopBuildInputArtifact, string>;
 
 /** Effect is always inlined; absence signals externalized dependencies beyond the sidecar runtime closure. */
@@ -716,6 +725,30 @@ export class WslRuntimeArchiveMissingError extends Schema.TaggedError<WslRuntime
 ) {
   override get message(): string {
     return `WSL runtime archive not found at ${this.archivePath}.`;
+  }
+}
+
+export class OfficeRuntimeArchiveMissingError extends Schema.TaggedError<OfficeRuntimeArchiveMissingError>()(
+  "OfficeRuntimeArchiveMissingError",
+  {
+    archivePath: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Office runtime archive not found at ${this.archivePath}.`;
+  }
+}
+
+export class OfficeRuntimeArchiveValidationError extends Schema.TaggedError<OfficeRuntimeArchiveValidationError>()(
+  "OfficeRuntimeArchiveValidationError",
+  {
+    resourcesDir: Schema.String,
+    reason: Schema.String,
+    cause: Schema.optionalKey(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return `Invalid bundled Office runtime under ${this.resourcesDir}: ${this.reason}`;
   }
 }
 
@@ -960,6 +993,7 @@ interface ResolvedBuildOptions {
   readonly mockUpdates: boolean;
   readonly mockUpdateServerPort: number | undefined;
   readonly wslRuntime: string | undefined;
+  readonly officeRuntime: string | undefined;
 }
 
 interface StagePackageJson {
@@ -1090,6 +1124,24 @@ export const bundlesWslRuntime = (input: {
 export const WSL_RUNTIME_EXTRA_RESOURCES = [
   WSL_RUNTIME_ARCHIVE_EXTRA_RESOURCE,
   WSL_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE,
+] as const;
+
+export const OFFICE_RUNTIME_ARCHIVE_EXTRA_RESOURCE = {
+  from: `apps/desktop/prod-resources/${OFFICE_RUNTIME_ARCHIVE_NAME}`,
+  to: OFFICE_RUNTIME_ARCHIVE_NAME,
+} as const;
+export const OFFICE_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE = {
+  from: `apps/desktop/prod-resources/${OFFICE_RUNTIME_ARCHIVE_HASH_NAME}`,
+  to: OFFICE_RUNTIME_ARCHIVE_HASH_NAME,
+} as const;
+
+export const bundlesOfficeRuntime = (input: {
+  readonly runtimeArchivePath: string | undefined;
+}): boolean => input.runtimeArchivePath !== undefined;
+
+export const OFFICE_RUNTIME_EXTRA_RESOURCES = [
+  OFFICE_RUNTIME_ARCHIVE_EXTRA_RESOURCE,
+  OFFICE_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE,
 ] as const;
 export const DESKTOP_EXTRA_RESOURCES = [
   {
@@ -1302,6 +1354,16 @@ export function resolveMacPasskeySigningConfiguration(
   };
 }
 
+export function resolveOptionalMacPasskeySigningConfiguration(
+  env: Readonly<Record<string, string | undefined>>,
+): MacPasskeySigningConfiguration | undefined {
+  const hasProvisioningProfile = (env.ANYWORK_MACOS_PROVISIONING_PROFILE?.trim() ?? "").length > 0;
+  if (!hasProvisioningProfile) {
+    return undefined;
+  }
+  return resolveMacPasskeySigningConfiguration(env);
+}
+
 function escapeXml(value: string): string {
   return value
     .replaceAll("&", "&amp;")
@@ -1356,6 +1418,32 @@ export function resolveMacWebAuthnEntitlements(
   };
 }
 
+const MAC_BASE_HARDENED_RUNTIME_ENTITLEMENTS = `    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+    <!-- The hardened runtime denies camera and microphone to the app and every
+         child process, with no prompt, unless the app claims these. Terminals
+         and coding agents inherit the app's TCC identity, so without these a
+         command like ffmpeg or imagesnap gets silent access-denied. -->
+    <key>com.apple.security.device.camera</key>
+    <true/>
+    <key>com.apple.security.device.audio-input</key>
+    <true/>`;
+
+export function renderMacHardenedRuntimeEntitlements(): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+${MAC_BASE_HARDENED_RUNTIME_ENTITLEMENTS}
+  </dict>
+</plist>
+`;
+}
+
 export function renderMacPasskeyEntitlements(
   configuration: MacPasskeySigningConfiguration,
   webAuthn: MacWebAuthnEntitlements,
@@ -1388,20 +1476,7 @@ export function renderMacPasskeyEntitlements(
     <array>
 ${associatedDomains}
     </array>${keychainAccessGroups}${browserPasskeys}
-    <key>com.apple.security.cs.allow-jit</key>
-    <true/>
-    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
-    <true/>
-    <key>com.apple.security.cs.disable-library-validation</key>
-    <true/>
-    <!-- The hardened runtime denies camera and microphone to the app and every
-         child process, with no prompt, unless the app claims these. Terminals
-         and coding agents inherit the app's TCC identity, so without these a
-         command like ffmpeg or imagesnap gets silent access-denied. -->
-    <key>com.apple.security.device.camera</key>
-    <true/>
-    <key>com.apple.security.device.audio-input</key>
-    <true/>
+${MAC_BASE_HARDENED_RUNTIME_ENTITLEMENTS}
   </dict>
 </plist>
 `;
@@ -1660,6 +1735,7 @@ const BuildEnvConfig = Config.all({
     Config.option,
   ),
   wslRuntime: Config.String("ANYWORK_DESKTOP_WSL_RUNTIME").pipe(Config.option),
+  officeRuntime: Config.String("ANYWORK_DESKTOP_OFFICE_RUNTIME").pipe(Config.option),
 });
 
 const MockUpdateServerPortSchema = Schema.NumberFromString.check(
@@ -1752,6 +1828,8 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
 
   const wslRuntime =
     Option.getOrUndefined(input.wslRuntime) ?? Option.getOrUndefined(env.wslRuntime);
+  const officeRuntime =
+    Option.getOrUndefined(input.officeRuntime) ?? Option.getOrUndefined(env.officeRuntime);
 
   return {
     platform,
@@ -1766,6 +1844,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     mockUpdates,
     mockUpdateServerPort,
     wslRuntime,
+    officeRuntime,
   } satisfies ResolvedBuildOptions;
 });
 
@@ -2784,20 +2863,21 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   signed: boolean,
   mockUpdates: boolean,
   mockUpdateServerPort: number | undefined,
-  macPasskeySigning:
+  macSigning:
     | {
         readonly entitlementsPath: string;
-        readonly provisioningProfilePath: string;
+        readonly provisioningProfilePath?: string;
       }
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
+  officeRuntimeBundled = false,
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
     appId: DESKTOP_APP_ID,
     productName: resolveDesktopProductName(version),
-    artifactName: "T3-Work-${version}-${arch}.${ext}",
+    artifactName: "AnyWork-${version}-${arch}.${ext}",
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
     files: [
       ...DESKTOP_FILE_EXCLUSIONS,
@@ -2820,6 +2900,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),
       ...(platform === "win" ? WINDOWS_SERVER_EXTRA_RESOURCES : []),
       ...(platform === "win" && wslRuntimeBundled ? WSL_RUNTIME_EXTRA_RESOURCES : []),
+      ...(officeRuntimeBundled ? OFFICE_RUNTIME_EXTRA_RESOURCES : []),
     ],
   };
   const updateChannel = resolveDesktopUpdateChannel(version);
@@ -2884,10 +2965,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         },
       ],
       ...(signed ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),
-      ...(macPasskeySigning
+      ...(macSigning
         ? {
-            entitlements: macPasskeySigning.entitlementsPath,
-            provisioningProfile: macPasskeySigning.provisioningProfilePath,
+            entitlements: macSigning.entitlementsPath,
+            ...(macSigning.provisioningProfilePath
+              ? { provisioningProfile: macSigning.provisioningProfilePath }
+              : {}),
           }
         : {}),
     };
@@ -2942,7 +3025,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     if (buildConfig.publish) {
       buildConfig.appImage = {
         artifactName:
-          updateChannel === "nightly" ? "T3-Work-Nightly-${arch}.${ext}" : "T3-Work-${arch}.${ext}",
+          updateChannel === "nightly" ? "AnyWork-Nightly-${arch}.${ext}" : "AnyWork-${arch}.${ext}",
       };
     }
     buildConfig.deb = {
@@ -3045,6 +3128,138 @@ export const stageWslRuntimeArchive = Effect.fn("stageWslRuntimeArchive")(functi
   yield* Effect.log(
     `[desktop-artifact] Staged WSL runtime archive at ${input.archivePath} (${digest}).`,
   );
+});
+
+export const stageOfficeRuntimeArchive = Effect.fn("stageOfficeRuntimeArchive")(function* (input: {
+  readonly sourceArchivePath: string;
+  readonly archivePath: string;
+  readonly hashPath: string;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const sourceExists = yield* fs
+    .exists(input.sourceArchivePath)
+    .pipe(Effect.orElseSucceed(() => false));
+  if (!sourceExists) {
+    return yield* new OfficeRuntimeArchiveMissingError({ archivePath: input.sourceArchivePath });
+  }
+  yield* fs.makeDirectory(path.dirname(input.archivePath), { recursive: true });
+  yield* fs.copyFile(input.sourceArchivePath, input.archivePath);
+  const hash = NodeCrypto.createHash("sha256");
+  yield* fs
+    .stream(input.archivePath)
+    .pipe(Stream.runForEach((chunk) => Effect.sync(() => hash.update(chunk))));
+  const digest = hash.digest("hex");
+  yield* fs.writeFileString(input.hashPath, `${digest}\n`);
+  yield* Effect.log(
+    `[desktop-artifact] Staged Office runtime archive at ${input.archivePath} (${digest}).`,
+  );
+});
+
+const resolvePackagedTarCommand = Effect.fn("desktopArtifact.resolvePackagedTarCommand")(
+  function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const hostPlatform = yield* HostProcess.Platform;
+    if (hostPlatform === "win32") {
+      const candidate = windowsSystemTar();
+      if (yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
+        return candidate;
+      }
+      return "tar";
+    }
+    for (const candidate of ["/usr/bin/tar", "/bin/tar"]) {
+      if (yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
+        return candidate;
+      }
+    }
+    return "tar";
+  },
+);
+
+export const validateBundledOfficeRuntimeArchive = Effect.fn(
+  "desktopArtifact.validateBundledOfficeRuntimeArchive",
+)(function* (input: {
+  readonly resourcesDir: string;
+  readonly targetPlatform: typeof BuildPlatform.Type;
+  readonly expectOfficeRuntime?: boolean;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const isFile = (filePath: string) =>
+    fs.stat(filePath).pipe(
+      Effect.map((stat) => stat.type === "File"),
+      Effect.orElseSucceed(() => false),
+    );
+  const archivePath = path.join(input.resourcesDir, OFFICE_RUNTIME_ARCHIVE_NAME);
+  const hashPath = path.join(input.resourcesDir, OFFICE_RUNTIME_ARCHIVE_HASH_NAME);
+  const [hasArchive, hasHash] = yield* Effect.all([isFile(archivePath), isFile(hashPath)]);
+
+  if (input.expectOfficeRuntime === true && (!hasArchive || !hasHash)) {
+    return yield* new OfficeRuntimeArchiveValidationError({
+      resourcesDir: input.resourcesDir,
+      reason: `missing ${[!hasArchive && OFFICE_RUNTIME_ARCHIVE_NAME, !hasHash && OFFICE_RUNTIME_ARCHIVE_HASH_NAME].filter(Boolean).join(" and ")}`,
+    });
+  }
+  if (hasArchive !== hasHash) {
+    return yield* new OfficeRuntimeArchiveValidationError({
+      resourcesDir: input.resourcesDir,
+      reason: `expected both ${OFFICE_RUNTIME_ARCHIVE_NAME} and ${OFFICE_RUNTIME_ARCHIVE_HASH_NAME}`,
+    });
+  }
+  if (!hasArchive || !hasHash) return;
+
+  const invalid = (reason: string, cause?: unknown) =>
+    new OfficeRuntimeArchiveValidationError({
+      resourcesDir: input.resourcesDir,
+      reason,
+      ...(cause !== undefined ? { cause } : {}),
+    });
+
+  const recordedHash = yield* fs
+    .readFileString(hashPath)
+    .pipe(Effect.mapError((cause) => invalid("could not read SHA-256 sidecar", cause)));
+  const expectedHash = recordedHash.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+  if (!/^[0-9a-f]{64}$/.test(expectedHash)) {
+    return yield* invalid("invalid Office runtime SHA-256 sidecar");
+  }
+  const archiveHash = NodeCrypto.createHash("sha256");
+  yield* fs.stream(archivePath).pipe(
+    Stream.runForEach((chunk) => Effect.sync(() => archiveHash.update(chunk))),
+    Effect.mapError((cause) => invalid("could not hash Office runtime archive", cause)),
+  );
+  const actualHash = archiveHash.digest("hex");
+  if (actualHash !== expectedHash) {
+    return yield* invalid(`SHA-256 mismatch: expected ${expectedHash}, got ${actualHash}`);
+  }
+
+  const tarCommand = yield* resolvePackagedTarCommand();
+  const listing = yield* spawnAndCollectOutput(
+    ChildProcess.make(tarCommand, ["-tzf", OFFICE_RUNTIME_ARCHIVE_NAME], {
+      cwd: input.resourcesDir,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    }),
+  ).pipe(Effect.mapError((cause) => invalid("tar could not list Office runtime archive", cause)));
+  if (listing.exitCode !== 0) {
+    return yield* invalid(`tar could not list archive: ${listing.stderr.trim()}`);
+  }
+
+  const members = parseWslRuntimeArchiveMembers(listing.stdout);
+  const topLevel = new Set(members.map((member) => member.split("/")[0]));
+  if (topLevel.size !== 1 || !topLevel.has(OFFICE_RUNTIME_ARCHIVE_TOP_DIR)) {
+    return yield* invalid(
+      `archive must contain a single top-level directory '${OFFICE_RUNTIME_ARCHIVE_TOP_DIR}', found ${[...topLevel].join(", ") || "nothing"}`,
+    );
+  }
+
+  const expectedPython =
+    input.targetPlatform === "win"
+      ? `${OFFICE_RUNTIME_ARCHIVE_TOP_DIR}/python.exe`
+      : `${OFFICE_RUNTIME_ARCHIVE_TOP_DIR}/bin/python3`;
+  if (!members.includes(expectedPython)) {
+    return yield* invalid(`archive is missing expected Python executable '${expectedPython}'`);
+  }
 });
 
 // Match cliArchiveStem without its circular import. WSL uses the Windows host's architecture.
@@ -3333,6 +3548,53 @@ export const verifyWindowsPackagedRuntime = Effect.fn(
     return;
   }
   yield* verifyPackagedBundleIsSelfContained({ asarPath, verbose: input.verbose });
+
+  // When a bundled Office runtime archive is present, verify it extracts and imports cleanly on Windows.
+  const fs = yield* FileSystem.FileSystem;
+  const resourcesDir = path.join(input.packagedAppDir, "resources");
+  const officeArchivePath = path.join(resourcesDir, OFFICE_RUNTIME_ARCHIVE_NAME);
+  if (yield* fs.exists(officeArchivePath).pipe(Effect.orElseSucceed(() => false))) {
+    const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-win-office-verify-" });
+    const tarCommand = yield* resolvePackagedTarCommand();
+    const extract = yield* spawnAndCollectOutput(
+      ChildProcess.make(tarCommand, ["-xzf", officeArchivePath, "-C", tmpDir], {
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      }),
+    );
+    if (extract.exitCode !== 0) {
+      return yield* new OfficeRuntimeArchiveValidationError({
+        resourcesDir,
+        reason: `Windows tar extraction failed: ${(extract.stderr || extract.stdout).trim()}`,
+      });
+    }
+    const pythonExe = path.join(tmpDir, OFFICE_RUNTIME_ARCHIVE_TOP_DIR, "python.exe");
+    const probe = yield* spawnAndCollectOutput(
+      ChildProcess.make(
+        pythonExe,
+        [
+          "-I",
+          "-c",
+          'import lxml, defusedxml, openpyxl, pandas, docx, pptx, PIL, pypdfium2, fitz; print("office-runtime-ok")',
+        ],
+        {
+          env: { PYTHONNOUSERSITE: "1", PYTHONPATH: "" },
+          extendEnv: true,
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      ),
+    );
+    if (probe.exitCode !== 0 || !probe.stdout.includes("office-runtime-ok")) {
+      return yield* new OfficeRuntimeArchiveValidationError({
+        resourcesDir,
+        reason: `Windows bundled Office Python smoke test failed: ${(probe.stderr || probe.stdout).trim()}`,
+      });
+    }
+    yield* Effect.log("[desktop-artifact] Verified bundled Windows Office Python runtime imports.");
+  }
 });
 
 export const validateWindowsPackagedPayload = Effect.fn(
@@ -3343,6 +3605,7 @@ export const validateWindowsPackagedPayload = Effect.fn(
   readonly targetArch: typeof BuildArch.Type;
   readonly appVersion: string;
   readonly expectWslRuntime?: boolean;
+  readonly expectOfficeRuntime?: boolean;
   readonly fileLimit?: number;
   readonly verbose?: boolean;
 }) {
@@ -3535,6 +3798,14 @@ export const validateWindowsPackagedPayload = Effect.fn(
     }
   }
 
+  yield* validateBundledOfficeRuntimeArchive({
+    resourcesDir,
+    targetPlatform: "win",
+    ...(input.expectOfficeRuntime !== undefined
+      ? { expectOfficeRuntime: input.expectOfficeRuntime }
+      : {}),
+  });
+
   const fileCount = yield* countPayloadFiles(packagedAppDir);
   if (fileCount > fileLimit) {
     return yield* new WindowsPackagedPayloadValidationError({
@@ -3568,7 +3839,11 @@ export class MacPackagedAppMissingError extends Schema.TaggedError<MacPackagedAp
 }
 
 export const validateMacPackagedPayload = Effect.fn("desktopArtifact.validateMacPackagedPayload")(
-  function* (input: { readonly stageDistDir: string; readonly verbose?: boolean }) {
+  function* (input: {
+    readonly stageDistDir: string;
+    readonly expectOfficeRuntime?: boolean;
+    readonly verbose?: boolean;
+  }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const asarPaths: string[] = [];
@@ -3587,6 +3862,13 @@ export const validateMacPackagedPayload = Effect.fn("desktopArtifact.validateMac
     }
     for (const asarPath of asarPaths) {
       yield* verifyPackagedBundleIsSelfContained({ asarPath, verbose: input.verbose ?? false });
+      yield* validateBundledOfficeRuntimeArchive({
+        resourcesDir: path.dirname(asarPath),
+        targetPlatform: "mac",
+        ...(input.expectOfficeRuntime !== undefined
+          ? { expectOfficeRuntime: input.expectOfficeRuntime }
+          : {}),
+      });
     }
     yield* Effect.log(
       `[desktop-artifact] Validated macOS payload (${String(asarPaths.length)} app bundle(s)).`,
@@ -3605,7 +3887,11 @@ export class LinuxPackagedAppMissingError extends Schema.TaggedError<LinuxPackag
 
 export const validateLinuxPackagedPayload = Effect.fn(
   "desktopArtifact.validateLinuxPackagedPayload",
-)(function* (input: { readonly stageDistDir: string; readonly verbose?: boolean }) {
+)(function* (input: {
+  readonly stageDistDir: string;
+  readonly expectOfficeRuntime?: boolean;
+  readonly verbose?: boolean;
+}) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const asarPaths = (yield* fs.readDirectory(input.stageDistDir))
@@ -3616,11 +3902,37 @@ export const validateLinuxPackagedPayload = Effect.fn(
   }
   for (const asarPath of asarPaths) {
     yield* verifyPackagedBundleIsSelfContained({ asarPath, verbose: input.verbose ?? false });
+    yield* validateBundledOfficeRuntimeArchive({
+      resourcesDir: path.dirname(asarPath),
+      targetPlatform: "linux",
+      ...(input.expectOfficeRuntime !== undefined
+        ? { expectOfficeRuntime: input.expectOfficeRuntime }
+        : {}),
+    });
   }
   yield* Effect.log(
     `[desktop-artifact] Validated Linux payload (${String(asarPaths.length)} app bundle(s)).`,
   );
 });
+
+export const stageOfficeAddinDist = Effect.fn("desktopArtifact.stageOfficeAddinDist")(
+  function* (input: { readonly repoRoot: string; readonly stageAppDir: string }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const sourceDir = path.join(input.repoRoot, "apps/office-addin/dist");
+    const entryPath = path.join(sourceDir, "index.html");
+    if (!(yield* fs.exists(entryPath))) {
+      return yield* new MissingDesktopBuildInputError({
+        artifact: "office-addin-dist",
+        artifactPath: entryPath,
+        buildCommand: "vp run build:desktop",
+      });
+    }
+    const targetDir = path.join(input.stageAppDir, "apps/office-addin/dist");
+    yield* fs.makeDirectory(path.dirname(targetDir), { recursive: true });
+    yield* fs.copy(sourceDir, targetDir);
+  },
+);
 
 const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(function* (
   options: ResolvedBuildOptions,
@@ -3800,6 +4112,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   yield* Effect.log("[desktop-artifact] Staging release app...");
   yield* fs.copy(distDirs.desktopDist, path.join(stageAppDir, "apps/desktop/dist-electron"));
   yield* fs.copy(distDirs.desktopResources, stageResourcesDir);
+  yield* stageOfficeAddinDist({ repoRoot, stageAppDir });
   if (options.platform === "linux") {
     const extensionDir = path.join(stageAppDir, "apps/desktop/gnome-extension");
     yield* fs.makeDirectory(extensionDir, { recursive: true });
@@ -3863,7 +4176,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   const configuredMacPasskeySigning =
     options.platform === "mac" && options.signed
       ? yield* Effect.try({
-          try: () => resolveMacPasskeySigningConfiguration(loadRepoEnv({ repoRoot })),
+          try: () => resolveOptionalMacPasskeySigningConfiguration(loadRepoEnv({ repoRoot })),
           catch: MacPasskeySigningConfigurationResolutionError.fromCause,
         })
       : undefined;
@@ -3876,27 +4189,35 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         ),
       }
     : undefined;
-  const macEntitlementsPath = macPasskeySigning
-    ? path.join(stageAppDir, "entitlements.mac.plist")
-    : undefined;
+  const macEntitlementsPath =
+    options.platform === "mac" && options.signed
+      ? path.join(stageAppDir, "entitlements.mac.plist")
+      : undefined;
   let macWebAuthn: MacWebAuthnEntitlements | undefined;
-  if (macPasskeySigning && macEntitlementsPath) {
-    if (!(yield* fs.exists(macPasskeySigning.provisioningProfilePath))) {
-      return yield* new MacProvisioningProfileNotFoundError({
-        provisioningProfilePath: macPasskeySigning.provisioningProfilePath,
-      });
+  if (macEntitlementsPath) {
+    if (macPasskeySigning) {
+      if (!(yield* fs.exists(macPasskeySigning.provisioningProfilePath))) {
+        return yield* new MacProvisioningProfileNotFoundError({
+          provisioningProfilePath: macPasskeySigning.provisioningProfilePath,
+        });
+      }
+      macWebAuthn = resolveMacWebAuthnEntitlements(
+        yield* fs.readFileString(macPasskeySigning.provisioningProfilePath),
+        macPasskeySigning,
+      );
+      yield* Effect.log(
+        `[desktop-artifact] In-app browser passkeys: Touch ID ${macWebAuthn.touchIdKeychainAccessGroup ? "enabled" : "disabled"}, browser passkeys ${macWebAuthn.browserPasskeys ? "enabled" : "disabled"}.`,
+      );
+      yield* fs.writeFileString(
+        macEntitlementsPath,
+        renderMacPasskeyEntitlements(macPasskeySigning, macWebAuthn),
+      );
+    } else {
+      yield* Effect.log(
+        "[desktop-artifact] Using standard macOS Hardened Runtime entitlements (no provisioning profile configured; passkey entitlements skipped).",
+      );
+      yield* fs.writeFileString(macEntitlementsPath, renderMacHardenedRuntimeEntitlements());
     }
-    macWebAuthn = resolveMacWebAuthnEntitlements(
-      yield* fs.readFileString(macPasskeySigning.provisioningProfilePath),
-      macPasskeySigning,
-    );
-    yield* Effect.log(
-      `[desktop-artifact] In-app browser passkeys: Touch ID ${macWebAuthn.touchIdKeychainAccessGroup ? "enabled" : "disabled"}, browser passkeys ${macWebAuthn.browserPasskeys ? "enabled" : "disabled"}.`,
-    );
-    yield* fs.writeFileString(
-      macEntitlementsPath,
-      renderMacPasskeyEntitlements(macPasskeySigning, macWebAuthn),
-    );
   }
 
   const stageDependencies =
@@ -3918,7 +4239,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
       : undefined;
   const stagePackageJson: StagePackageJson = {
-    name: "t3code",
+    name: "anywork",
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,
@@ -3930,7 +4251,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       "AnyWork is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
     license: "MIT",
     homepage: "https://anywork.im",
-    author: "T3 Tools",
+    author: "AnyWork",
     main: "apps/desktop/dist-electron/boot.cjs",
     build: yield* createBuildConfig(
       options.platform,
@@ -3939,14 +4260,17 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       options.signed,
       options.mockUpdates,
       options.mockUpdateServerPort,
-      macPasskeySigning && macEntitlementsPath
+      macEntitlementsPath
         ? {
             entitlementsPath: macEntitlementsPath,
-            provisioningProfilePath: macPasskeySigning.provisioningProfilePath,
+            ...(macPasskeySigning
+              ? { provisioningProfilePath: macPasskeySigning.provisioningProfilePath }
+              : {}),
           }
         : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
+      bundlesOfficeRuntime({ runtimeArchivePath: options.officeRuntime }),
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -4016,6 +4340,16 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       sourceArchivePath: options.wslRuntime,
       archivePath: path.join(stageAppDir, WSL_RUNTIME_ARCHIVE_EXTRA_RESOURCE.from),
       hashPath: path.join(stageAppDir, WSL_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE.from),
+    });
+  }
+  if (
+    options.officeRuntime !== undefined &&
+    bundlesOfficeRuntime({ runtimeArchivePath: options.officeRuntime })
+  ) {
+    yield* stageOfficeRuntimeArchive({
+      sourceArchivePath: options.officeRuntime,
+      archivePath: path.join(stageAppDir, OFFICE_RUNTIME_ARCHIVE_EXTRA_RESOURCE.from),
+      hashPath: path.join(stageAppDir, OFFICE_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE.from),
     });
   }
 
@@ -4105,6 +4439,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     });
   }
 
+  const expectOfficeRuntime = bundlesOfficeRuntime({ runtimeArchivePath: options.officeRuntime });
   if (options.platform === "win") {
     yield* validateWindowsPackagedPayload({
       stageDistDir,
@@ -4115,6 +4450,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         platform: options.platform,
         runtimeArchivePath: options.wslRuntime,
       }),
+      expectOfficeRuntime,
       verbose: options.verbose,
     });
   }
@@ -4124,11 +4460,19 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     hostPlatform === "linux" &&
     options.arch === (yield* HostProcess.Architecture)
   ) {
-    yield* validateLinuxPackagedPayload({ stageDistDir, verbose: options.verbose });
+    yield* validateLinuxPackagedPayload({
+      stageDistDir,
+      expectOfficeRuntime,
+      verbose: options.verbose,
+    });
   }
   // x64 builds on arm64 runners; the arm64 check covers the shared JS bundle.
   if (options.platform === "mac" && options.arch === "arm64" && hostPlatform === "darwin") {
-    yield* validateMacPackagedPayload({ stageDistDir, verbose: options.verbose });
+    yield* validateMacPackagedPayload({
+      stageDistDir,
+      expectOfficeRuntime,
+      verbose: options.verbose,
+    });
   }
 
   const copiedArtifacts = yield* copyDesktopBuildArtifacts(
@@ -4253,6 +4597,12 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
   wslRuntime: Flag.String("wsl-runtime").pipe(
     Flag.withDescription(
       "Path to the Linux CLI release archive (t3-<version>-linux-x64.tar.gz) to embed as the WSL runtime of a Windows build (env: ANYWORK_DESKTOP_WSL_RUNTIME).",
+    ),
+    Flag.optional,
+  ),
+  officeRuntime: Flag.String("office-runtime").pipe(
+    Flag.withDescription(
+      "Path to the pre-packaged Office Python runtime archive (office-runtime.tar.gz) to embed in desktop extraResources (env: ANYWORK_DESKTOP_OFFICE_RUNTIME).",
     ),
     Flag.optional,
   ),
