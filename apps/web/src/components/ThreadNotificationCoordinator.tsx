@@ -11,6 +11,7 @@ import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entitie
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
+import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import type { AtomRegistry } from "effect/reactivity";
 import {
@@ -20,15 +21,24 @@ import {
   ShieldQuestionIcon,
 } from "lucide-react";
 
-import { getClientSettings, subscribeClientSettings } from "../hooks/useSettings";
+import {
+  getClientSettings,
+  getClientSettingsHydratedSnapshot,
+  subscribeClientSettings,
+  subscribeClientSettingsHydration,
+} from "../hooks/useSettings";
 import { isWindowsPlatform } from "../lib/utils";
+import { botByPrimaryThreadKeyAtom, botScopeThreadKey } from "../state/bots";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
 import {
+  getDesktopNotificationPermission,
+  hasAutoPromptedNotificationPermission,
   hasDesktopNotifications,
   hasNotificationSound,
   playNotificationSound,
+  requestDesktopNotificationPermission,
   setNotificationBadge,
   threadNotificationTag,
   unlockNotificationAudio,
@@ -37,7 +47,6 @@ import { resolveBackgroundThreadRequest } from "./backgroundThreadAnnouncement";
 import { resolveSidebarThreadStatus, type SidebarThreadStatus } from "./Sidebar.logic";
 import {
   createThreadNotificationGate,
-  isSnoozedForNotification,
   type ThreadNotificationKind,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
@@ -101,11 +110,41 @@ export function startThreadNotifications(
       environmentId?: EnvironmentId;
       threadId?: ThreadId;
     };
+  const activeBotSelection = () => {
+    const location = router.state.location;
+    if (location?.pathname !== "/bots") return null;
+    const search = (location.search ?? {}) as { bot?: string; env?: string };
+    return typeof search.bot === "string" && search.bot.length > 0
+      ? {
+          botId: search.bot,
+          environmentId:
+            typeof search.env === "string" && search.env.length > 0 ? search.env : null,
+        }
+      : null;
+  };
   const closeOpenedThreadToasts = () => {
     const { environmentId, threadId } = activeThread();
-    if (environmentId === undefined || threadId === undefined) return;
-    const opened = threadKey({ environmentId, threadId });
-    closeToasts((key) => key === opened);
+    if (environmentId !== undefined && threadId !== undefined) {
+      const opened = threadKey({ environmentId, threadId });
+      closeToasts((key) => key === opened);
+      return;
+    }
+    const activeBot = activeBotSelection();
+    if (activeBot === null) return;
+    const botMap = registry.get(botByPrimaryThreadKeyAtom);
+    for (const entry of botMap.values()) {
+      if (entry.bot.id !== activeBot.botId) continue;
+      if (activeBot.environmentId !== null && entry.environmentId !== activeBot.environmentId) {
+        continue;
+      }
+      if (entry.bot.primaryThreadId !== null) {
+        const opened = threadKey({
+          environmentId: entry.environmentId,
+          threadId: entry.bot.primaryThreadId,
+        });
+        closeToasts((key) => key === opened);
+      }
+    }
   };
   // A notification shown before the tag filter turned on must not stay on screen. While hiding,
   // one whose thread left the live list (archived) cannot be judged, so it closes too.
@@ -144,18 +183,59 @@ export function startThreadNotifications(
       return;
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
     const active = activeThread();
+    const activeBot = activeBotSelection();
+    const botEntry = registry
+      .get(botByPrimaryThreadKeyAtom)
+      .get(botScopeThreadKey(environmentId, thread.id));
+    const bot = botEntry?.bot ?? null;
+    const isViewingTarget =
+      (active.environmentId === environmentId && active.threadId === thread.id) ||
+      (bot !== null &&
+        activeBot !== null &&
+        activeBot.botId === bot.id &&
+        (activeBot.environmentId === null || activeBot.environmentId === environmentId));
+
+    const statusLabel =
+      status === "approval"
+        ? m(msg("Approval needed"))
+        : status === "limited"
+          ? m(msg("Usage limit reached"))
+          : status === "failed"
+            ? m(msg("Thread failed"))
+            : status === "request"
+              ? m(msg("Guest request"))
+              : m(msg("Input needed"));
     const title =
-      kind === "completion"
-        ? m(msg("Thread completed"))
-        : status === "approval"
-          ? m(msg("Approval needed"))
-          : status === "limited"
-            ? m(msg("Usage limit reached"))
-            : status === "failed"
-              ? m(msg("Thread failed"))
-              : status === "request"
-                ? m(msg("Guest request"))
-                : m(msg("Input needed"));
+      bot !== null
+        ? kind === "completion"
+          ? bot.name
+          : `${bot.name} (${statusLabel})`
+        : kind === "completion"
+          ? m(msg("Thread completed"))
+          : statusLabel;
+    const latestAssistantPreview =
+      bot !== null && state.raw.latestVisibleMessage?.role === "assistant"
+        ? state.raw.latestVisibleMessage.text.replace(/\s+/g, " ").trim().slice(0, 140)
+        : "";
+    const body =
+      bot !== null
+        ? latestAssistantPreview.length > 0
+          ? latestAssistantPreview
+          : bot.description.trim() || thread.title
+        : thread.title;
+    const openTarget = () => {
+      if (bot !== null) {
+        void router.navigate({
+          to: "/bots",
+          search: { bot: bot.id, env: environmentId },
+        });
+        return;
+      }
+      void router.navigate({
+        to: "/$environmentId/$threadId",
+        params: { environmentId, threadId: thread.id },
+      });
+    };
     if (hasNotificationSound(mode)) {
       void playNotificationSound(kind, () =>
         hasNotificationSound(getClientSettings().notificationMode),
@@ -165,14 +245,14 @@ export function startThreadNotifications(
       inAppNotificationsEnabled &&
       document.visibilityState === "visible" &&
       document.hasFocus() &&
-      (active.environmentId !== environmentId || active.threadId !== thread.id)
+      !isViewingTarget
     ) {
       const toastKey = threadKey({ environmentId, threadId: thread.id });
       const toastId: ToastId = toastManager.add({
         onRemove: (): void => forgetToast(toastKey, toastId),
         type: kind === "completion" ? "success" : status === "failed" ? "error" : "warning",
         title,
-        description: thread.title,
+        description: body,
         data: {
           hideCopyButton: true,
           leadingIcon:
@@ -189,13 +269,10 @@ export function startThreadNotifications(
             ),
         },
         actionProps: {
-          children: m(msg("Open thread")),
+          children: bot !== null ? m(msg("Open bot")) : m(msg("Open thread")),
           onClick: () => {
             toastManager.close(toastId);
-            void router.navigate({
-              to: "/$environmentId/$threadId",
-              params: { environmentId, threadId: thread.id },
-            });
+            openTarget();
           },
         },
       });
@@ -205,13 +282,12 @@ export function startThreadNotifications(
     if (
       !hasDesktopNotifications(mode) ||
       (document.visibilityState === "visible" && document.hasFocus()) ||
-      typeof Notification === "undefined" ||
-      Notification.permission !== "granted"
+      getDesktopNotificationPermission() !== "granted"
     )
       return;
     try {
       const notification = new Notification(title, {
-        body: thread.title,
+        body,
         tag: threadNotificationTag(environmentId, thread.id),
         silent: true,
         // Windows drops clicks after a toast moves into Notification Center.
@@ -222,10 +298,7 @@ export function startThreadNotifications(
         notification.close();
         window.focus();
         void window.desktopBridge?.revealWindow().catch(() => undefined);
-        void router.navigate({
-          to: "/$environmentId/$threadId",
-          params: { environmentId, threadId: thread.id },
-        });
+        openTarget();
       });
     } catch {
       // Some browsers expose Notification but reject desktop presentation.
@@ -244,9 +317,11 @@ export function startThreadNotifications(
       environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
     );
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
+    const botByPrimaryThreadKey = registry.get(botByPrimaryThreadKeyAtom);
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
     for (const rawThread of threads) {
       if (
+        rawThread.botOwnership?.role === "scheduled" ||
         isShownUnderParent(
           { environmentId, threadId: rawThread.id },
           rawThread.lineage,
@@ -286,6 +361,15 @@ export function startThreadNotifications(
       const settled = completed && !monitorHoldsWakeCompletion(rawThread);
       const parsedCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");
       const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
+      const isBotPrimaryThread = botByPrimaryThreadKey.has(
+        botScopeThreadKey(environmentId, rawThread.id),
+      );
+      const latestAssistant =
+        isBotPrimaryThread && rawThread.latestVisibleMessage?.role === "assistant"
+          ? rawThread.latestVisibleMessage
+          : null;
+      const proactiveMessageAt =
+        latestAssistant !== null ? DateTime.toEpochMillis(latestAssistant.updatedAt) : null;
       const state = {
         raw: rawThread,
         subagentRequest,
@@ -296,6 +380,7 @@ export function startThreadNotifications(
         settled,
         completedAt: settled ? completedAt : null,
         backgroundWake: rawThread.latestRunBackgroundWake === true,
+        proactiveMessageAt,
       };
       next.set(thread.id, state);
       changed.push([prior, state]);
@@ -303,12 +388,10 @@ export function startThreadNotifications(
     entry.reconnecting = false;
     entry.previous = next;
     entry.gate.retain(new Set(next.keys()));
-    const now = Date.now();
     for (const [prior, state] of changed) {
       entry.gate.observe(state.thread.id, prior, state, {
         archived: state.thread.archivedAt !== null,
         quiet: state.raw.latestRunStopRequested === true,
-        snoozed: isSnoozedForNotification(state.thread, state.completedAt, now),
       });
     }
   };
@@ -420,11 +503,56 @@ export function startThreadNotifications(
     };
   };
 
+  // Modifier keys and Escape should not surprise the user with a browser permission dialog.
+  const ignoredPermissionKeys = new Set(["Shift", "Control", "Alt", "Meta", "Escape"]);
+  let autoPermissionRequested = false;
+  let stopAutoPermissionListeners: (() => void) | null = null;
+  const disarmAutoPermissionRequest = () => {
+    stopAutoPermissionListeners?.();
+    stopAutoPermissionListeners = null;
+  };
+  const syncAutoPermissionRequest = () => {
+    const { notificationMode } = getClientSettings();
+    const shouldArm =
+      getClientSettingsHydratedSnapshot() &&
+      hasDesktopNotifications(notificationMode) &&
+      !autoPermissionRequested &&
+      !hasAutoPromptedNotificationPermission() &&
+      getDesktopNotificationPermission() === "default";
+    if (!shouldArm) {
+      disarmAutoPermissionRequest();
+      return;
+    }
+    if (stopAutoPermissionListeners !== null) return;
+    const onFirstInteraction = (event: Event) => {
+      if (event instanceof KeyboardEvent && ignoredPermissionKeys.has(event.key)) {
+        return;
+      }
+      if (
+        event.target instanceof Element &&
+        event.target.closest("[data-notification-mode-select]") !== null
+      ) {
+        return;
+      }
+      disarmAutoPermissionRequest();
+      autoPermissionRequested = true;
+      void requestDesktopNotificationPermission();
+    };
+    document.addEventListener("click", onFirstInteraction, true);
+    document.addEventListener("keydown", onFirstInteraction, true);
+    stopAutoPermissionListeners = () => {
+      document.removeEventListener("click", onFirstInteraction, true);
+      document.removeEventListener("keydown", onFirstInteraction, true);
+    };
+  };
+
   const onSettings = () => {
     applyMode();
+    syncAutoPermissionRequest();
     syncEnvironments();
   };
   const unsubscribeSettings = subscribeClientSettings(onSettings);
+  const unsubscribeSettingsHydration = subscribeClientSettingsHydration(syncAutoPermissionRequest);
   const unsubscribeEnvironmentIds = registry.subscribe(
     environmentSummaries.environmentIdsAtom,
     () => {
@@ -442,11 +570,13 @@ export function startThreadNotifications(
 
   return () => {
     unsubscribeSettings();
+    unsubscribeSettingsHydration();
     unsubscribeEnvironmentIds();
     for (const unsubscribe of unsubscribeHidden) unsubscribe();
     unsubscribeRoute();
     for (const entry of watched.values()) entry.unsubscribe();
     watched.clear();
+    disarmAutoPermissionRequest();
     stopModeListeners();
     closeToasts(() => true);
   };

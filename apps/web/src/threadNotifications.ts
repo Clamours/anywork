@@ -21,6 +21,120 @@ export function hasDesktopNotifications(mode: NotificationMode) {
   return mode === "notifications" || mode === "notifications-and-sound";
 }
 
+export type DesktopNotificationPermissionState = "unsupported" | "default" | "granted" | "denied";
+
+export type DesktopNotificationPermissionRequestResult =
+  | DesktopNotificationPermissionState
+  | "unavailable";
+
+const AUTO_PROMPTED_STORAGE_KEY = "t3code:notification-permission-prompted:v1";
+const notificationPermissionListeners = new Set<() => void>();
+let pendingPermissionRequest: Promise<DesktopNotificationPermissionRequestResult> | null = null;
+
+function emitNotificationPermissionChange() {
+  for (const listener of notificationPermissionListeners) {
+    listener();
+  }
+}
+
+export function getDesktopNotificationPermission(): DesktopNotificationPermissionState {
+  if (
+    typeof window === "undefined" ||
+    !window.isSecureContext ||
+    typeof Notification === "undefined"
+  ) {
+    return "unsupported";
+  }
+  const permission = Notification.permission;
+  if (permission === "granted" || permission === "denied" || permission === "default") {
+    return permission;
+  }
+  return "unsupported";
+}
+
+export function hasAutoPromptedNotificationPermission(): boolean {
+  try {
+    return (
+      typeof window !== "undefined" &&
+      window.localStorage.getItem(AUTO_PROMPTED_STORAGE_KEY) === "1"
+    );
+  } catch {
+    return false;
+  }
+}
+
+function markAutoPromptedNotificationPermission(): void {
+  try {
+    if (typeof window !== "undefined") {
+      window.localStorage.setItem(AUTO_PROMPTED_STORAGE_KEY, "1");
+    }
+  } catch {
+    // Private browsing or blocked storage; coordinator-level guard still avoids repeat prompts.
+  }
+}
+
+export function subscribeDesktopNotificationPermission(listener: () => void): () => void {
+  notificationPermissionListeners.add(listener);
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return () => {
+      notificationPermissionListeners.delete(listener);
+    };
+  }
+  let active = true;
+  let permissionStatus: PermissionStatus | undefined;
+  const handleChange = () => {
+    if (active) listener();
+  };
+  window.addEventListener("focus", handleChange);
+  document.addEventListener("visibilitychange", handleChange);
+  if (typeof navigator !== "undefined" && typeof navigator.permissions?.query === "function") {
+    void navigator.permissions
+      .query({ name: "notifications" })
+      .then((status) => {
+        if (!active) return;
+        permissionStatus = status;
+        status.addEventListener("change", handleChange);
+      })
+      .catch(() => undefined);
+  }
+  return () => {
+    active = false;
+    notificationPermissionListeners.delete(listener);
+    window.removeEventListener("focus", handleChange);
+    document.removeEventListener("visibilitychange", handleChange);
+    permissionStatus?.removeEventListener("change", handleChange);
+  };
+}
+
+export function requestDesktopNotificationPermission(): Promise<DesktopNotificationPermissionRequestResult> {
+  const current = getDesktopNotificationPermission();
+  if (current !== "default") {
+    return Promise.resolve(current);
+  }
+  if (pendingPermissionRequest) {
+    return pendingPermissionRequest;
+  }
+  markAutoPromptedNotificationPermission();
+  const request: Promise<DesktopNotificationPermissionRequestResult> = (async () => {
+    try {
+      const result = await Notification.requestPermission();
+      if (result === "granted" || result === "denied" || result === "default") {
+        return result;
+      }
+      return getDesktopNotificationPermission();
+    } catch {
+      return "unavailable";
+    }
+  })().finally(() => {
+    if (pendingPermissionRequest === request) {
+      pendingPermissionRequest = null;
+    }
+    emitNotificationPermissionChange();
+  });
+  pendingPermissionRequest = request;
+  return request;
+}
+
 const TAG_HASH_OFFSET_BASIS = 0xcbf29ce484222325n;
 const TAG_HASH_PRIME = 0x100000001b3n;
 const TAG_HASH_MASK = 0xffffffffffffffffn;

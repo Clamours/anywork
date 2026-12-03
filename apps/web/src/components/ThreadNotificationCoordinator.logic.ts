@@ -1,8 +1,3 @@
-import {
-  effectiveSnoozed,
-  type ThreadSnoozeShell,
-} from "@t3tools/client-runtime/state/thread-settled";
-
 export type ThreadNotificationKind = "input" | "completion";
 
 export interface ThreadNotificationObservation {
@@ -16,25 +11,15 @@ export interface ThreadNotificationObservation {
   readonly completedAt: number | null;
   /** The latest run answers a background-work progress wake, like a Monitor line. */
   readonly backgroundWake: boolean;
+  /**
+   * Optional timestamp of a proactive assistant message appended outside a normal run
+   * (such as a background Bot routine posting via `send_to_user`).
+   */
+  readonly proactiveMessageAt?: number | null;
 }
 
 /** Matches the push relay's completion confirmation: a final wake can start right after a progress wake. */
 export const RELEASED_COMPLETION_GRACE_MS = 5_000;
-
-/**
- * Whether completion notifications are suppressed by snooze. A completion that landed
- * during the snooze stays suppressed even when its update is processed after the wake.
- */
-export function isSnoozedForNotification(
-  thread: ThreadSnoozeShell,
-  completedAt: number | null,
-  now: number,
-): boolean {
-  if (effectiveSnoozed(thread, { now: new Date(now).toISOString() })) return true;
-  if (completedAt === null) return false;
-  if (thread.snoozedAt != null && completedAt < Date.parse(thread.snoozedAt)) return false;
-  return effectiveSnoozed(thread, { now: new Date(completedAt).toISOString() });
-}
 
 export function createThreadNotificationGate<Key>(
   notify: (key: Key, kind: ThreadNotificationKind) => void,
@@ -84,18 +69,21 @@ export function createThreadNotificationGate<Key>(
       key: Key,
       prior: ThreadNotificationObservation | undefined,
       next: ThreadNotificationObservation,
-      options: { readonly archived: boolean; readonly quiet: boolean; readonly snoozed: boolean },
+      options: { readonly archived: boolean; readonly quiet: boolean },
     ): void {
       // The grace survives updates that keep the wake's completion; anything else cancels it.
       const pending = releases.get(key);
-      const silenced = options.archived || options.quiet || options.snoozed;
+      const silenced = options.archived || options.quiet;
       if (pending?.at === next.completedAt && !silenced) {
         if (pending.timer === undefined) release(key, pending.at);
         return;
       }
       cancel(key);
-      // The first sighting, archived or snoozed threads, and stopped or silent runs never notify completion.
-      if (!prior || silenced) skip(key, next.completedAt);
+      // The first sighting, archived threads, and stopped or silent runs never notify completion.
+      if (!prior || silenced) {
+        skip(key, next.completedAt);
+        skip(key, next.proactiveMessageAt ?? null);
+      }
       const fresh = attend(key, prior, next);
       if (!prior || options.archived) return;
       if (fresh) {
@@ -103,13 +91,25 @@ export function createThreadNotificationGate<Key>(
         return;
       }
       const at = next.completedAt;
-      if (!next.settled || at === null || at <= (handled.get(key) ?? -Infinity)) return;
-      if (next.backgroundWake) {
-        release(key, at);
+      if (next.settled && at !== null && at > (handled.get(key) ?? -Infinity)) {
+        if (next.backgroundWake) {
+          release(key, at);
+          return;
+        }
+        handled.set(key, Math.max(at, next.proactiveMessageAt ?? -Infinity));
+        notify(key, "completion");
         return;
       }
-      handled.set(key, at);
-      notify(key, "completion");
+      const proactiveAt = next.proactiveMessageAt ?? null;
+      if (
+        !options.quiet &&
+        proactiveAt !== null &&
+        proactiveAt > (prior.proactiveMessageAt ?? -Infinity) &&
+        proactiveAt > (handled.get(key) ?? -Infinity)
+      ) {
+        handled.set(key, proactiveAt);
+        notify(key, "completion");
+      }
     },
     /** Stops grace timers while the snapshot is stale; the next observation restarts or drops them. */
     pause(): void {

@@ -11,6 +11,7 @@ import { RELEASED_COMPLETION_GRACE_MS } from "./ThreadNotificationCoordinator.lo
 const state = vi.hoisted(() => ({
   mode: "notifications",
   inApp: false,
+  hydrated: true,
   toast: vi.fn(),
   closeToast: vi.fn(),
   shells: null as unknown as { set: (id: string, value: unknown) => void },
@@ -18,6 +19,7 @@ const state = vi.hoisted(() => ({
   sound: vi.fn(),
   badge: vi.fn(),
   settingsListeners: new Set<() => void>(),
+  hydrationListeners: new Set<() => void>(),
 }));
 vi.mock(import("./ui/toast"), async (original) => {
   const actual = await original();
@@ -72,6 +74,11 @@ vi.mock(import("../hooks/useSettings"), async (original) => ({
     state.settingsListeners.add(listener);
     return () => state.settingsListeners.delete(listener);
   }) as never,
+  subscribeClientSettingsHydration: ((listener: () => void) => {
+    state.hydrationListeners.add(listener);
+    return () => state.hydrationListeners.delete(listener);
+  }) as never,
+  getClientSettingsHydratedSnapshot: () => state.hydrated,
   getClientSettings: (() => ({
     notificationMode: state.mode,
     inAppNotificationsEnabled: state.inApp,
@@ -94,7 +101,10 @@ const noDelegatedAtom = Atom.make<ReadonlySet<string>>(new Set<string>());
 state.shells = { set: (id, value) => registry.set(shellAtom(id), value) };
 
 class TestNotification extends EventTarget {
-  static permission = "granted";
+  static permission: NotificationPermission = "granted";
+  static requestPermission = vi.fn(async (): Promise<NotificationPermission> => {
+    return TestNotification.permission;
+  });
   static sent: TestNotification[] = [];
   close = vi.fn();
   get tag() {
@@ -171,8 +181,6 @@ function toV2ThreadShell(input: typeof thread) {
       ? DateTime.makeUnsafe(latestTurn.completedAt)
       : undefined,
     archivedAt: input.archivedAt ? DateTime.makeUnsafe(input.archivedAt) : null,
-    settledOverride: null,
-    settledAt: null,
     lastVisitedAt: null,
     deletedAt: null,
   };
@@ -188,23 +196,32 @@ function shell(overrides: Partial<typeof thread> = {}, ...others: Partial<typeof
     }),
   };
 }
+const NOTIFICATION_AUTO_PROMPTED_KEY = "t3code:notification-permission-prompted:v1";
+
 // The mocked modules read `state` and the focus flags, so every test resets them before
 // starting the service.
 function setup() {
   vi.clearAllMocks();
   const stack = new AsyncDisposableStack();
+  window.localStorage.removeItem(NOTIFICATION_AUTO_PROMPTED_KEY);
+  stack.defer(() => window.localStorage.removeItem(NOTIFICATION_AUTO_PROMPTED_KEY));
   registry = AtomRegistry.make();
   const testRegistry = registry;
   stack.defer(() => testRegistry.dispose());
   state.mode = "notifications";
   state.inApp = false;
+  state.hydrated = true;
   state.settingsListeners.clear();
+  state.hydrationListeners.clear();
   registry.set(environmentIdsAtom, ["one", "two"]);
   state.shells.set("one", shell());
   state.shells.set("two", shell());
   focused = false;
   visibility = "visible";
   TestNotification.permission = "granted";
+  TestNotification.requestPermission.mockReset().mockImplementation(async () => {
+    return TestNotification.permission;
+  });
   TestNotification.sent = [];
   stack.use(stubGlobal("Notification", TestNotification));
   stack.use(vi.spyOn(window, "focus").mockImplementation(() => undefined));
@@ -235,6 +252,10 @@ function setup() {
     },
     changeSettings: () => {
       for (const listener of state.settingsListeners) listener();
+    },
+    completeHydration: () => {
+      state.hydrated = true;
+      for (const listener of state.hydrationListeners) listener();
     },
     [Symbol.asyncDispose]: () => stack.disposeAsync(),
   };
@@ -452,4 +473,55 @@ it("opening a thread or removing its environment closes only its in-app toasts, 
   state.inApp = false;
   app.changeSettings();
   expect(state.closeToast.mock.calls.slice(3)).toEqual([["one-other"]]);
+});
+
+it("auto-requests notification permission once on the first real interaction after settings hydrate", async () => {
+  await using app = setup();
+  state.hydrated = false;
+  TestNotification.permission = "default";
+  TestNotification.requestPermission.mockResolvedValue("default");
+  app.start();
+
+  // Interactions before settings finish hydrating must not trigger a prompt.
+  document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(TestNotification.requestPermission).not.toHaveBeenCalled();
+
+  app.completeHydration();
+
+  // Modifier keys, Escape, and clicks inside the notification mode select stay ignored.
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Meta", bubbles: true }));
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  const selectControl = document.createElement("button");
+  selectControl.setAttribute("data-notification-mode-select", "");
+  document.body.append(selectControl);
+  try {
+    selectControl.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  } finally {
+    selectControl.remove();
+  }
+  expect(TestNotification.requestPermission).not.toHaveBeenCalled();
+
+  // The first real click triggers a single request, and later clicks or restarts do not re-prompt.
+  document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(TestNotification.requestPermission).toHaveBeenCalledTimes(1);
+  await TestNotification.requestPermission.mock.results[0]?.value;
+
+  app.start();
+  document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(TestNotification.requestPermission).toHaveBeenCalledTimes(1);
+});
+
+it("does not auto-request notification permission when saved settings hydrate to off", async () => {
+  await using app = setup();
+  state.hydrated = false;
+  TestNotification.permission = "default";
+  app.start();
+
+  state.mode = "off";
+  app.changeSettings();
+  app.completeHydration();
+
+  document.body.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(TestNotification.requestPermission).not.toHaveBeenCalled();
 });

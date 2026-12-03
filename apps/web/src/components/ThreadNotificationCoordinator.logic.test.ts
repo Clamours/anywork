@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   createThreadNotificationGate,
-  isSnoozedForNotification,
   RELEASED_COMPLETION_GRACE_MS,
   type ThreadNotificationObservation,
 } from "./ThreadNotificationCoordinator.logic";
@@ -26,8 +25,7 @@ const woke = (at: number): ThreadNotificationObservation => ({
   ...completed(at),
   backgroundWake: true,
 });
-const visible = { archived: false, quiet: false, snoozed: false };
-const snoozed = { ...visible, snoozed: true };
+const visible = { archived: false, quiet: false };
 
 function fakeTimers(): Disposable {
   vi.useFakeTimers();
@@ -46,16 +44,6 @@ function harness() {
 }
 
 describe("createThreadNotificationGate", () => {
-  it("skips a completion seen while snoozed, but still notifies attention", () => {
-    const { notify, observe } = harness();
-    observe(working);
-    observe(completed(1), snoozed);
-    observe({ ...completed(1) });
-    expect(notify).not.toHaveBeenCalled();
-    observe({ ...working, attention: "run-2:approval" }, snoozed);
-    expect(notify.mock.calls).toEqual([["thread", "input"]]);
-  });
-
   it("notifies a completion immediately and only once", () => {
     const { notify, observe } = harness();
     observe(working);
@@ -192,12 +180,12 @@ describe("createThreadNotificationGate", () => {
     expect(notify).toHaveBeenCalledTimes(1);
   });
 
-  it("drops a pending wake completion when the thread is snoozed", () => {
+  it("drops a pending wake completion when the thread is archived", () => {
     using _timers = fakeTimers();
     const { notify, observe } = harness();
     observe(waking);
     observe(woke(1));
-    observe({ ...woke(1) }, snoozed);
+    observe({ ...woke(1) }, { ...visible, archived: true });
     vi.advanceTimersByTime(RELEASED_COMPLETION_GRACE_MS);
     expect(notify).not.toHaveBeenCalled();
   });
@@ -216,31 +204,23 @@ describe("createThreadNotificationGate", () => {
       expect(notify).not.toHaveBeenCalled();
     }
   });
-});
 
-describe("isSnoozedForNotification", () => {
-  const snoozedAt = Date.parse("2026-01-01T11:00:00.000Z");
-  const wakeAt = Date.parse("2026-01-01T12:00:00.000Z");
-  const thread = {
-    snoozedAt: new Date(snoozedAt).toISOString(),
-    snoozedUntil: new Date(wakeAt).toISOString(),
-    hasPendingApprovals: false,
-    hasPendingUserInput: false,
-  };
-  const later = wakeAt + 60_000;
+  it("notifies once on proactive Bot assistant deliveries without a new run transition", () => {
+    const { notify, observe } = harness();
+    // Initial sighting with an existing proactive message must not fire.
+    observe({ ...completed(10), proactiveMessageAt: 10 });
+    expect(notify).not.toHaveBeenCalled();
 
-  it.each([
-    ["during the snooze, processed after the wake", thread, wakeAt - 1, later, true],
-    ["before the snooze, processed after the wake", thread, snoozedAt - 1, later, false],
-    ["after the wake", thread, wakeAt + 1, later, false],
-    [
-      "after an early wake for attention",
-      { ...thread, hasPendingApprovals: true },
-      wakeAt - 1,
-      wakeAt - 1,
-      false,
-    ],
-  ])("a completion %s is suppressed: %s", (_name, shell, completedAt, now, expected) => {
-    expect(isSnoozedForNotification(shell, completedAt, now)).toBe(expected);
+    // A background routine appends a new assistant message without changing latestRun.
+    observe({ ...completed(10), proactiveMessageAt: 20 });
+    expect(notify.mock.calls).toEqual([["thread", "completion"]]);
+
+    // Re-observing the same proactive message does not duplicate.
+    observe({ ...completed(10), proactiveMessageAt: 20 });
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    // Normal run completion with matching assistant message timestamp fires only once.
+    observe({ ...completed(30), proactiveMessageAt: 30 });
+    expect(notify).toHaveBeenCalledTimes(2);
   });
 });

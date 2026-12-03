@@ -7,6 +7,7 @@ import { AsyncResult, type AtomRegistry } from "effect/reactivity";
 import { getClientSettings } from "~/hooks/useSettings";
 import { observedPullRequestTitle, pullRequestEnvironment } from "~/state/pullRequests";
 import {
+  getDesktopNotificationPermission,
   hasDesktopNotifications,
   hasNotificationSound,
   playNotificationSound,
@@ -140,12 +141,7 @@ function watchGuideRun(
       });
       return;
     }
-    if (
-      !hasDesktopNotifications(mode) ||
-      typeof Notification === "undefined" ||
-      Notification.permission !== "granted"
-    )
-      return;
+    if (!hasDesktopNotifications(mode) || getDesktopNotificationPermission() !== "granted") return;
     try {
       const notification = new Notification(title, { body, tag: `guide:${runKey}`, silent: true });
       notification.addEventListener("click", () => {
