@@ -314,10 +314,16 @@ jobs:
       # Off Windows, scripts/lib/windows-jsign.ts signs through jsign instead of
       # the TrustedSigning PowerShell module. Only needed when Azure signing is set.
       - name: Install jsign
-        if: inputs.platform == 'win' && secrets.AZURE_TENANT_ID != ''
+        if: inputs.platform == 'win'
         shell: bash
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
         run: |
           set -euo pipefail
+          if [[ -z "$AZURE_TENANT_ID" ]]; then
+            echo "Windows signing disabled (missing AZURE_TENANT_ID); skipping jsign install."
+            exit 0
+          fi
           dir="$RUNNER_TEMP/jsign"
           mkdir -p "$dir"
           curl -fsSL --retry 3 -o "$dir/jsign.jar" https://github.com/ebourg/jsign/releases/download/7.6/jsign-7.6.jar
@@ -407,6 +413,7 @@ jobs:
         run: node apps/server/scripts/cli.ts build-exe --verbose ${{ inputs.platform == 'win' && format('--target win-{0}', inputs.arch) || '' }}
 
       - name: Import macOS signing certificate for archives
+        id: mac_signing
         if: (inputs.cli_archive || inputs.bundle_office_runtime) && inputs.platform == 'mac'
         shell: bash
         env:
@@ -435,6 +442,7 @@ jobs:
           fi
           echo "::add-mask::$keychain_password"
           echo "ANYWORK_CLI_MAC_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
           echo "macOS CLI signing enabled."
 
       - name: Stage resource monitor for the CLI archive
@@ -601,7 +609,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: release-office-runtime
-          key: office-runtime-v1-${{ inputs.platform }}-${{ inputs.arch }}-${{ inputs.platform == 'mac' && secrets.CSC_LINK != '' && 'signed' || 'unsigned' }}-${{ hashFiles('scripts/build-office-runtime.ts', 'packages/contracts/src/officeRuntime.ts') }}
+          key: office-runtime-v1-${{ inputs.platform }}-${{ inputs.arch }}-${{ steps.mac_signing.outputs.signed == 'true' && 'signed' || 'unsigned' }}-${{ hashFiles('scripts/build-office-runtime.ts', 'packages/contracts/src/officeRuntime.ts') }}
 
       - name: Ensure uv for Office runtime build
         if: inputs.bundle_office_runtime && steps.office_runtime_cache.outputs.cache-hit != 'true'
