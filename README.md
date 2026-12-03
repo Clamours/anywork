@@ -6,9 +6,10 @@
 
 <h1 align="center">AnyWork</h1>
 
-<p align="center">The open-source control plane for coding agents.</p>
+<p align="center">The open-source AI agent workspace for code, Office, and daily workflows.</p>
 
 <p align="center">
+  <a href="https://anywork.im"><strong>Website</strong></a> ·
   <a href="https://anywork.im/download"><strong>Download</strong></a> ·
   <a href="https://apps.apple.com/us/app/anywork/id6787819824">iOS</a> ·
   <a href="https://play.google.com/store/apps/details?id=im.anywork.mobile">Android</a> ·
@@ -19,11 +20,11 @@
 
 <p align="center">
   <a href="https://anywork.im">
-    <img src="./.github/readme/hero.webp" width="100%" alt="AnyWork on desktop with a finished Claude thread, next to the phone app asking to approve a command from Codex" />
+    <img src="./.github/readme/hero.webp" width="100%" alt="AnyWork desktop workspace showing a project space alongside a live Excel spreadsheet, paired with AnyWork Mobile" />
   </a>
 </p>
 
-AnyWork runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from your phone.
+AnyWork runs the AI agents on your machine and gives them one fast, calm workspace. Orchestrate coding threads, co-edit live inside Word, Excel, and PowerPoint, run persistent Bots with local memory, and approve the next step from your phone.
 
 It works with Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any [ACP](./docs/user/providers-acp.md) agent. If an agent is set up on your computer, AnyWork can control it.
 
@@ -31,11 +32,54 @@ It works with Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kir
 
 - **Your subscriptions.** AnyWork does not resell tokens. It drives the agents you are already signed in to.
 - **Every agent in one place.** Change models in the middle of a thread. Let Claude hand a task to Codex.
+- **Native Office co-editing.** Connect your local agents directly to Word, Excel, and PowerPoint with Track Changes review and formula auditing before writing.
+- **Persistent AI Bots.** Define roles in `SOUL.md`, automate scheduled checks, and build local persistent memory with secret protection.
+- **Spaces & Outputs library.** Inspect Markdown Canvas, Excel workbooks, Word proposals, PowerPoint decks, PDFs, and diffs in one workspace.
 - **Desktop, web, and phone.** One server, and every client shows the same threads. There are apps for iOS and Android.
 - **Remote ready.** Run agents on any machine. Connect over your local network, Tailscale, or [AnyWork Connect](./docs/user/remote-access.md).
 - **Git built in.** Each thread can work in its own worktree. Review the diff, then commit, push, and open a pull request with one button.
-- **Fast.** Performance is a feature here. We measure it, and we treat a dropped frame as a bug.
-- **Open.** MIT licensed. If you don't like something, fork it.
+- **Fast & open.** Performance is a feature here. MIT licensed: if you don't like something, fork it.
+
+## Inside AnyWork
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <a href="https://anywork.im/#office-collab">
+        <img src="./.github/readme/office.webp" width="100%" alt="AnyWork native Excel and Word Office Add-in sidebars" />
+      </a>
+      <br />
+      <strong>Native Office Add-ins</strong><br />
+      <sub>Co-edit inside Word, Excel, and PowerPoint with live review</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="https://anywork.im/#capabilities">
+        <img src="./.github/readme/bots.webp" width="100%" alt="AnyWork Persistent Bots workspace with SOUL.md identity and memory inspector" />
+      </a>
+      <br />
+      <strong>Persistent Bots &amp; SOUL.md</strong><br />
+      <sub>Scheduled AI coworkers with local persistent memory</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <a href="https://anywork.im/#capabilities">
+        <img src="./.github/readme/outputs.webp" width="100%" alt="AnyWork Spaces and Outputs library across Markdown, Excel, Word, and PowerPoint" />
+      </a>
+      <br />
+      <strong>Spaces &amp; Outputs Library</strong><br />
+      <sub>Every document, sheet, and artifact indexed in one place</sub>
+    </td>
+    <td width="50%" align="center">
+      <a href="https://anywork.im/#git">
+        <img src="./.github/readme/git.webp" width="100%" alt="AnyWork Git worktree diff and inline code review" />
+      </a>
+      <br />
+      <strong>Native Git &amp; Diff Review</strong><br />
+      <sub>Isolated worktrees, per-turn checkpoints, and one-click PRs</sub>
+    </td>
+  </tr>
+</table>
 
 ## Install
 
@@ -79,9 +123,9 @@ AnyWork needs one agent that is installed and signed in. For example, install [C
 
 ## "Wait, what are you selling me?"
 
-Nothing. We built AnyWork because we wanted the best possible development experience with agents. We were inspired by existing solutions like the Codex desktop app, Conductor, Claude Desktop and Cursor Glass, but none met our bar.
+Nothing. We built AnyWork because we wanted the best possible workspace for working with AI agents across code, documents, and daily routines. We were inspired by existing solutions like the Codex desktop app, Conductor, Claude Desktop, and Cursor Glass, but none met our bar.
 
-We wanted something performant, remote-ready, and truly open. If we ever go the wrong direction, we want you to have everything you need to fork and build the tool that you want.
+We wanted something performant, remote-ready, and truly open. If we ever go the wrong direction, you have everything you need to fork and build the tool that you want.
 
 ## Documentation
 

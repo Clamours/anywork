@@ -2,7 +2,7 @@ import { ANDROID_PLAY_STORE_URL, GITHUB_REPOSITORY_URL, IOS_APP_STORE_URL } from
 
 export const SITE_ORIGIN = "https://anywork.im";
 export const SITE_NAME = "AnyWork";
-export const SITE_TAGLINE = "The open-source control plane for coding agents";
+export const SITE_TAGLINE = "The open-source AI agent workspace";
 
 // The canonical set of official properties. Search engines and AI answer engines read `sameAs`
 // to tie an entity to its real homes, which is the signal a look-alike domain cannot copy.

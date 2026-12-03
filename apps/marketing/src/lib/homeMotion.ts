@@ -1,94 +1,126 @@
 export function startHomeMotion({
   hero,
-  field,
-  tracks,
-  caret,
+  rotatingSlot,
+  rotatingWord,
+  words,
+  revealElements,
 }: {
   hero: HTMLElement;
-  field: HTMLElement;
-  tracks: HTMLElement[];
-  caret: HTMLElement;
+  rotatingSlot: HTMLElement | null;
+  rotatingWord: HTMLElement | null;
+  words: ReadonlyArray<string>;
+  revealElements: ReadonlyArray<HTMLElement>;
 }) {
-  if (typeof IntersectionObserver === "undefined") return () => {};
+  if (typeof IntersectionObserver === "undefined") {
+    for (const el of revealElements) el.classList.add("is-visible");
+    return () => {};
+  }
 
-  const marks = Array.from(field.querySelectorAll<HTMLElement>(".hero-float-mark"));
-  const gated = [...marks, ...tracks, caret];
-  const visible = new Set<Element>();
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-  const finePointer = window.matchMedia("(pointer: fine)");
   const events = new AbortController();
   const eventOptions = { signal: events.signal };
   let disposed = false;
-  let pointerFrame: number | undefined;
-  let pointer: { x: number; y: number } | null = null;
+  let wordIndex = 0;
+  let wordInterval: ReturnType<typeof setInterval> | undefined;
+  let wordSwapTimeout: ReturnType<typeof setTimeout> | undefined;
+  let heroVisible = true;
 
-  const canMove = (element: Element) =>
-    !disposed &&
-    visible.has(element) &&
-    document.visibilityState === "visible" &&
-    !reducedMotion.matches;
-  const canParallax = () => finePointer.matches && marks.some(canMove);
-
-  function resetPointer() {
-    if (pointerFrame !== undefined) cancelAnimationFrame(pointerFrame);
-    pointerFrame = undefined;
-    pointer = null;
-    field.style.setProperty("--px", "0px");
-    field.style.setProperty("--py", "0px");
+  if (reducedMotion.matches) {
+    for (const el of revealElements) el.classList.add("is-visible");
   }
 
-  function update() {
-    for (const element of gated) {
-      element.style.setProperty("--home-motion-state", canMove(element) ? "running" : "paused");
+  const revealObserver = new IntersectionObserver(
+    (entries) => {
+      if (disposed) return;
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("is-visible");
+          revealObserver.unobserve(entry.target);
+        }
+      }
+    },
+    { threshold: 0.01, rootMargin: "0px 0px 120px 0px" },
+  );
+
+  if (!reducedMotion.matches) {
+    for (const el of revealElements) revealObserver.observe(el);
+  }
+
+  function advanceWord() {
+    if (!rotatingWord || words.length < 2) return;
+    if (wordSwapTimeout !== undefined) clearTimeout(wordSwapTimeout);
+
+    if (reducedMotion.matches) {
+      wordIndex = (wordIndex + 1) % words.length;
+      rotatingWord.textContent = words[wordIndex] ?? "";
+      return;
     }
-    const parallax = canParallax();
-    field.style.setProperty("--parallax-duration", parallax ? "0.7s" : "0s");
-    if (!parallax) resetPointer();
+
+    rotatingWord.classList.add("is-fading");
+    wordSwapTimeout = setTimeout(() => {
+      wordSwapTimeout = undefined;
+      wordIndex = (wordIndex + 1) % words.length;
+      rotatingWord.textContent = words[wordIndex] ?? "";
+      requestAnimationFrame(() => {
+        rotatingWord.classList.remove("is-fading");
+      });
+    }, 300);
   }
 
-  const observer = new IntersectionObserver((entries) => {
+  function stopWordCycle() {
+    if (wordInterval !== undefined) {
+      clearInterval(wordInterval);
+      wordInterval = undefined;
+    }
+  }
+
+  function syncWordCycle() {
+    const shouldCycle =
+      !disposed &&
+      heroVisible &&
+      document.visibilityState === "visible" &&
+      !reducedMotion.matches &&
+      words.length > 1 &&
+      Boolean(rotatingWord);
+    if (shouldCycle && wordInterval === undefined) {
+      wordInterval = setInterval(advanceWord, 3000);
+    } else if (!shouldCycle) {
+      stopWordCycle();
+    }
+  }
+
+  const heroObserver = new IntersectionObserver((entries) => {
     if (disposed) return;
     for (const entry of entries) {
-      if (entry.isIntersecting) visible.add(entry.target);
-      else visible.delete(entry.target);
+      if (entry.target === hero) heroVisible = entry.isIntersecting;
     }
-    update();
+    syncWordCycle();
   });
-  for (const element of gated) observer.observe(element);
+  heroObserver.observe(hero);
 
-  hero.addEventListener(
-    "pointermove",
-    (event) => {
-      if (!canParallax()) return;
-      pointer = { x: event.clientX, y: event.clientY };
-      pointerFrame ??= requestAnimationFrame(() => {
-        pointerFrame = undefined;
-        if (!pointer || !canParallax()) return;
-        const bounds = hero.getBoundingClientRect();
-        if (bounds.width === 0 || bounds.height === 0) return;
-        field.style.setProperty(
-          "--px",
-          `${(((pointer.x - bounds.left) / bounds.width - 0.5) * 36).toFixed(1)}px`,
-        );
-        field.style.setProperty(
-          "--py",
-          `${(((pointer.y - bounds.top) / bounds.height - 0.5) * 28).toFixed(1)}px`,
-        );
-      });
-    },
-    eventOptions,
-  );
-  hero.addEventListener("pointerleave", resetPointer, eventOptions);
-  document.addEventListener("visibilitychange", update, eventOptions);
-  reducedMotion.addEventListener("change", update, eventOptions);
-  finePointer.addEventListener("change", update, eventOptions);
-  update();
+  if (rotatingSlot && words.length > 1) {
+    rotatingSlot.addEventListener(
+      "click",
+      () => {
+        stopWordCycle();
+        advanceWord();
+        syncWordCycle();
+      },
+      eventOptions,
+    );
+  }
+
+  document.addEventListener("visibilitychange", syncWordCycle, eventOptions);
+  reducedMotion.addEventListener("change", syncWordCycle, eventOptions);
+  syncWordCycle();
 
   return () => {
     if (disposed) return;
     disposed = true;
+    stopWordCycle();
+    if (wordSwapTimeout !== undefined) clearTimeout(wordSwapTimeout);
     events.abort();
-    observer.disconnect();
-    update();
+    heroObserver.disconnect();
+    revealObserver.disconnect();
   };
 }

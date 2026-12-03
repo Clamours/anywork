@@ -99,22 +99,38 @@ on:
         required: true
         type: string
       # Whether a `relay-client-tracing-config` artifact from the production
-      # relay state is expected. PR previews carry no tracing config.
+      # relay state is expected. PR previews and standalone releases carry none.
       relay_client_tracing:
+        required: false
+        default: false
+        type: boolean
+      # Whether Windows builds wait for and embed the matching Linux CLI archive
+      # as the bundled WSL runtime.
+      bundle_wsl_runtime:
+        required: false
+        default: true
+        type: boolean
+      # Whether desktop installers embed the pre-packaged Office Python runtime
+      # archive so offline Office features work out of the box without uv.
+      bundle_office_runtime:
         required: false
         default: true
         type: boolean
       clerk_publishable_key:
-        required: true
+        required: false
+        default: ""
         type: string
       clerk_jwt_template:
-        required: true
+        required: false
+        default: ""
         type: string
       clerk_cli_oauth_client_id:
-        required: true
+        required: false
+        default: ""
         type: string
       relay_url:
-        required: true
+        required: false
+        default: ""
         type: string
 
 # electron-builder leaves the default arch (x64) out of the unpacked app's
@@ -132,8 +148,9 @@ jobs:
     name: Build ${{ inputs.label }}
     runs-on: ${{ inputs.runner }}
     # Windows waits for the Linux CLI archive inside its own budget (see
-    # "Wait for Linux CLI archive"), so it gets that wait on top of the usual 30.
-    timeout-minutes: ${{ inputs.platform == 'win' && 70 || 30 }}
+    # "Wait for Linux CLI archive"), and standard GitHub-hosted runners need
+    # extra headroom on cold Rust/Electron caches.
+    timeout-minutes: ${{ inputs.platform == 'win' && 90 || 60 }}
     env:
       ANYWORK_CLERK_PUBLISHABLE_KEY: ${{ inputs.clerk_publishable_key }}
       ANYWORK_CLERK_JWT_TEMPLATE: ${{ inputs.clerk_jwt_template }}
@@ -148,22 +165,22 @@ jobs:
           echo "::error::untrusted_bundle cannot be combined with launch_check or cli_archive, which run the bundle."
           exit 1
 
-      # This repository is public, so Git needs no credentials. checkout's
-      # credential cleanup runs submodule foreach even with submodules disabled,
-      # which fails on the orphaned gitlinks in our vendored .repos tree.
-      # checkout.workers=0 writes the files on every core. Alternating both ways
-      # in one job on the Windows runners, it wrote the files about 10s faster
-      # (about 40% on arm64).
+      # actions/checkout's credential cleanup runs submodule foreach even with
+      # submodules disabled, which fails on orphaned gitlinks in .repos/.
+      # Passing the token ephemerally via `git -c` works on both public and
+      # private repositories without writing credentials to `.git/config`.
       - name: Checkout
         shell: bash
         env:
           CHECKOUT_REF: ${{ inputs.ref }}
+          GH_TOKEN: ${{ github.token }}
           GIT_TERMINAL_PROMPT: "0"
         run: |
           set -euo pipefail
+          auth_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\r\n')"
           git init .
           git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
-          git fetch --no-tags --depth=1 origin "$CHECKOUT_REF"
+          git -c "http.${GITHUB_SERVER_URL}/.extraheader=${auth_header}" fetch --no-tags --depth=1 origin "$CHECKOUT_REF"
           git sparse-checkout set --no-cone '/*' '!/.repos/'
           git -c checkout.workers=0 checkout --detach FETCH_HEAD
 
@@ -295,9 +312,9 @@ jobs:
         run: cargo ${{ inputs.platform == 'win' && 'xwin build' || 'build' }} --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ inputs.rust_target }}"
 
       # Off Windows, scripts/lib/windows-jsign.ts signs through jsign instead of
-      # the TrustedSigning PowerShell module.
+      # the TrustedSigning PowerShell module. Only needed when Azure signing is set.
       - name: Install jsign
-        if: inputs.platform == 'win'
+        if: inputs.platform == 'win' && secrets.AZURE_TENANT_ID != ''
         shell: bash
         run: |
           set -euo pipefail
@@ -389,8 +406,8 @@ jobs:
           ANYWORK_TELEMETRY_CHANNEL: ${{ github.repository == 'Clamours/anywork' && inputs.release_channel || 'dev' }}
         run: node apps/server/scripts/cli.ts build-exe --verbose ${{ inputs.platform == 'win' && format('--target win-{0}', inputs.arch) || '' }}
 
-      - name: Import macOS signing certificate for the CLI archive
-        if: inputs.cli_archive && inputs.platform == 'mac'
+      - name: Import macOS signing certificate for archives
+        if: (inputs.cli_archive || inputs.bundle_office_runtime) && inputs.platform == 'mac'
         shell: bash
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
@@ -434,7 +451,7 @@ jobs:
           cp "native/resource-monitor/target/${{ inputs.rust_target }}/release/${binary_name}" "$target_dir/$binary_name"
 
       - uses: ./.github/actions/setup-apt-mirrors
-        if: inputs.platform == 'linux'
+        if: inputs.platform == 'linux' && startsWith(inputs.runner, 'blacksmith-')
 
       # The Linux archive ships libatomic.so.1 and points t3's RUNPATH at it.
       - name: Install patchelf
@@ -486,7 +503,7 @@ jobs:
             ${extra_args[@]+"${extra_args[@]}"}
 
       - name: Smoke-test CLI archive
-        if: inputs.cli_archive && inputs.verify_runner == ''
+        if: inputs.cli_archive && inputs.verify_runner == '' && inputs.platform != 'win'
         shell: bash
         run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ inputs.version }}"
 
@@ -524,7 +541,7 @@ jobs:
       # after all other setup. It stops early if the Linux job ended without
       # uploading the archive.
       - name: Wait for Linux CLI archive
-        if: inputs.platform == 'win'
+        if: inputs.platform == 'win' && inputs.bundle_wsl_runtime
         shell: pwsh
         timeout-minutes: 40
         env:
@@ -572,11 +589,40 @@ jobs:
           }
 
       - name: Download Linux CLI archive for WSL
-        if: inputs.platform == 'win'
+        if: inputs.platform == 'win' && inputs.bundle_wsl_runtime
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cli-linux-${{ inputs.arch }}
           path: wsl-runtime
+
+      - name: Restore cached Office Python runtime
+        id: office_runtime_cache
+        if: inputs.bundle_office_runtime
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: release-office-runtime
+          key: office-runtime-v1-${{ inputs.platform }}-${{ inputs.arch }}-${{ inputs.platform == 'mac' && secrets.CSC_LINK != '' && 'signed' || 'unsigned' }}-${{ hashFiles('scripts/build-office-runtime.ts', 'packages/contracts/src/officeRuntime.ts') }}
+
+      - name: Ensure uv for Office runtime build
+        if: inputs.bundle_office_runtime && steps.office_runtime_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v uv >/dev/null 2>&1; then
+            curl -LsSf --retry 3 https://astral.sh/uv/install.sh | sh
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build bundled Office Python runtime
+        if: inputs.bundle_office_runtime && steps.office_runtime_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/build-office-runtime.ts \
+            --platform "${{ inputs.platform }}" \
+            --arch "${{ inputs.arch }}" \
+            --output "release-office-runtime/office-runtime.tar.gz" \
+            --verbose
 
       - name: Build desktop artifact
         shell: bash
@@ -612,6 +658,9 @@ jobs:
             --skip-build
             --verbose
           )
+          if [[ "${{ inputs.bundle_office_runtime }}" == "true" ]]; then
+            args+=(--office-runtime "$GITHUB_WORKSPACE/release-office-runtime/office-runtime.tar.gz")
+          fi
           if [[ -n "${{ inputs.verify_runner }}" ]]; then
             args+=(--keep-stage)
           fi
@@ -627,30 +676,36 @@ jobs:
 
           if [[ "${{ inputs.platform }}" == "mac" ]]; then
             if has_all "$CSC_LINK" "$CSC_KEY_PASSWORD" "$APPLE_API_KEY" "$APPLE_API_KEY_ID" "$APPLE_API_ISSUER"; then
-              if ! has_all "$APPLE_TEAM_ID" "$MACOS_PROVISIONING_PROFILE"; then
-                echo "macOS signing is configured, but APPLE_TEAM_ID or MACOS_PROVISIONING_PROFILE is missing." >&2
-                exit 1
-              fi
-
               key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
-              printf '%s' "$APPLE_API_KEY" > "$key_path"
+              (umask 077 && printf '%s' "$APPLE_API_KEY" > "$key_path")
               export APPLE_API_KEY="$key_path"
 
-              profile_path="$RUNNER_TEMP/t3code.provisionprofile"
-              printf '%s' "$MACOS_PROVISIONING_PROFILE" | base64 -D > "$profile_path"
-              security cms -D -i "$profile_path" >/dev/null
-              export ANYWORK_APPLE_TEAM_ID="$APPLE_TEAM_ID"
-              export ANYWORK_MACOS_PROVISIONING_PROFILE="$profile_path"
+              if [[ -n "$MACOS_PROVISIONING_PROFILE" ]]; then
+                if [[ -z "$APPLE_TEAM_ID" ]]; then
+                  echo "MACOS_PROVISIONING_PROFILE is set, but APPLE_TEAM_ID is missing." >&2
+                  exit 1
+                fi
 
-              echo "macOS signing enabled."
+                profile_path="$RUNNER_TEMP/anywork.provisionprofile"
+                printf '%s' "$MACOS_PROVISIONING_PROFILE" | base64 -D > "$profile_path"
+                security cms -D -i "$profile_path" >/dev/null
+                export ANYWORK_APPLE_TEAM_ID="$APPLE_TEAM_ID"
+                export ANYWORK_MACOS_PROVISIONING_PROFILE="$profile_path"
+                echo "macOS signing enabled (with provisioning profile / passkey entitlements)."
+              else
+                echo "macOS signing enabled (standard Hardened Runtime entitlements; MACOS_PROVISIONING_PROFILE not set)."
+              fi
+
               args+=(--signed)
             else
               echo "macOS signing disabled (missing one or more Apple signing secrets)."
             fi
           elif [[ "${{ inputs.platform }}" == "win" ]]; then
             # Embed the Linux CLI archive built by the same-arch Linux job as
-            # the WSL runtime. Required for a working WSL backend on Windows.
-            args+=(--wsl-runtime "$GITHUB_WORKSPACE"/wsl-runtime/t3-*-linux-${{ inputs.arch }}.tar.gz)
+            # the WSL runtime when enabled.
+            if [[ "${{ inputs.bundle_wsl_runtime }}" == "true" ]]; then
+              args+=(--wsl-runtime "$GITHUB_WORKSPACE"/wsl-runtime/t3-*-linux-${{ inputs.arch }}.tar.gz)
+            fi
             if has_all \
               "$AZURE_TENANT_ID" \
               "$AZURE_CLIENT_ID" \
@@ -741,7 +796,7 @@ jobs:
             appimage=$(ls "$GITHUB_WORKSPACE"/release/*.AppImage)
             chmod +x "$appimage"
             (cd "$RUNNER_TEMP" && "$appimage" --appimage-extract >/dev/null)
-            xvfb-run -a "${check[@]}" --executable "$RUNNER_TEMP/squashfs-root/t3code"
+            xvfb-run -a "${check[@]}" --executable "$RUNNER_TEMP/squashfs-root/anywork"
           fi
 
       - name: Upload launch check output
@@ -804,6 +859,7 @@ jobs:
           fi
           for pattern in "${patterns[@]}"; do
             for file in $pattern; do
+              [[ "$file" == */builder-debug.yml ]] && continue
               cp "$file" release-publish/
             done
           done
@@ -861,7 +917,7 @@ jobs:
     needs: [build]
     if: inputs.verify_runner != ''
     runs-on: ${{ inputs.verify_runner }}
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Download verification inputs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2

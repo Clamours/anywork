@@ -3,81 +3,135 @@ import type { Messages } from "./en";
 export const ptBR: Messages = {
   layout: {
     defaultTitle: "AnyWork",
-    defaultDescription: "AnyWork. O painel de controle open source para agentes de programação.",
+    defaultDescription:
+      "AnyWork. O workspace open source para agentes de IA em código, Office e fluxos diários.",
     socialImageAlt:
-      "AnyWork: o painel de controle open source para agentes de programação, com Claude Code, Codex, Cursor, OpenCode, Grok e Antigravity.",
+      "AnyWork: o workspace open source para agentes de IA com Claude Code, Codex, Cursor, OpenCode, Grok, Antigravity, complementos do Office e Bots persistentes.",
     homeLabel: "Página inicial do AnyWork",
+    navCapabilities: "Recursos",
+    navScenarios: "Multidispositivo",
     download: "Baixar",
     starsLabel: "Dê uma estrela ao AnyWork no GitHub, {stars} estrelas",
-    githubStars: "{stars} estrelas no GitHub",
     language: "Idioma",
     mitLicensed: "Licença MIT",
-    iosApp: "App para iOS",
-    androidApp: "App para Android",
+    iosApp: "iOS",
+    androidApp: "Android",
     terms: "Termos",
     privacy: "Privacidade",
     security: "Segurança",
   },
   home: {
-    title: "AnyWork | O painel de controle open source para agentes de programação",
-    description: "AnyWork. O painel de controle open source para agentes de programação.",
-    heroTitle: ["O painel de controle", "open source para", "agentes de código."],
+    title: "AnyWork | O workspace open source para agentes de IA",
+    description:
+      "AnyWork. Workspace open source para código, coedição no Office, Bots persistentes e aprovação pelo celular.",
+    heroLead: "Um workspace open source,",
+    heroPrefix: "deixe a IA cuidar de ",
+    heroWords: ["código", "planilhas", "textos", "rotinas"],
+    heroSuffix: "",
+    heroSlotHint: "Clique para alternar",
     heroSub:
-      "Orquestre Claude Code, Codex, Antigravity, OpenCode, Cursor e Grok em um só lugar. Use a sua própria assinatura. Faça um fork do projeto inteiro.",
+      "Use Claude Code, Codex, Cursor, OpenCode, Grok e Antigravity com suas próprias assinaturas. Coedite no Office, rode Bots persistentes e aprove no celular.",
     downloadForMac: "Baixar para macOS",
     downloadForWindows: "Baixar para Windows",
     downloadForLinux: "Baixar para Linux",
     downloadForIos: "Baixar para iOS",
     downloadForAndroid: "Baixar para Android",
-    sourceLink: "Roube nosso código (legalmente)",
-    alsoOnPhone: "Também no seu celular:",
-    screenshotAlt:
-      "AnyWork executando subagentes do Claude, Codex, Muse e Gemini em uma mesma thread",
-    endorsementsTitle: "Tolerado por mais de {users} devs",
-    endorsementsSub: "Alguns até tuitaram sobre isso.",
-    endorsementsLabel: "Depoimentos de desenvolvedores",
-    readPost: "Ler o post de {handle} no X",
-    harnessTitle: "Traga sua própria assinatura",
-    harnessBody:
-      "O AnyWork não revende tokens. Conecte Claude Code, Codex, Antigravity, OpenCode, Cursor ou Grok com as credenciais que você já tem. Nós orquestramos, você mantém seu plano.",
-    googleSignIn: "Login com Google",
-    harnessPoints: [
-      "Sem revenda de chaves. Sem limite de cota.",
-      "Troque de modelo no meio da thread.",
-      "Novos agentes toda semana.",
-    ],
-    gitVisualLabel:
-      "Ilustração do fluxo de Git no AnyWork: revisar um diff, fazer commit e push das alterações e abrir um pull request.",
-    prReady: "Pronto",
-    prCommits: "3 commits",
-    viewDiff: "Ver diff",
-    openPullRequest: "Abrir pull request",
-    commitPush: "Commit e push",
-    gitTitle: "Um botão para fazer commit, push e abrir um PR.",
-    gitBody:
-      "Cada thread de agente escreve no seu próprio branch. Quando estiver bom, um botão abre o PR no GitHub com título, descrição e changelog gerados. Sem malabarismo no terminal.",
-    gitPoints: [
-      "Títulos e descrições de PR gerados automaticamente",
-      "Revisão do diff inline antes do push",
-      "PRs em rascunho, stacks de PRs e atualização de PRs",
-      "Funciona com a sua autenticação atual do GitHub",
-    ],
-    openTitle: "Se não gostar de algo, faça um fork.",
-    openPoints: [
-      { lead: "Mude a interface.", rest: "Redesenhe cada tela do seu jeito." },
-      { lead: "Adicione um agente.", rest: "Integre suas próprias ferramentas, modelos e fluxos." },
-      {
-        lead: "Lance sua própria versão.",
-        rest: "Hospede por conta própria ou distribua como sua.",
+    secondaryDownload: "Todas as plataformas",
+    sourceLink: "GitHub",
+    officeAddinLink: "Complemento Office",
+    stageTabsLabel: "Visões do produto",
+    inspectScreenshot: "Ampliar captura",
+    closePreview: "Fechar prévia",
+    stageTabs: {
+      workspace: "Bancada",
+      coding: "Multiagente",
+      bots: "Bots persistentes",
+    },
+    stageAlts: {
+      workspace:
+        "Workspace claro do AnyWork exibindo um espaço de projeto ao lado de uma planilha Excel",
+      coding:
+        "Visão de código multiagente do AnyWork com árvore de arquivos, resumo de diff e Markdown",
+      bots: "Workspace de Bots persistentes do AnyWork com thread ativa e inspetor SOUL.md aberto",
+    },
+    capTitle: "Feito para código, natural para toda a sua mesa",
+    capSub:
+      "Reúna coedição nativa no Office, Bots persistentes, prévias de entregáveis e Git worktrees em um workspace leve e rápido.",
+    capOffice: {
+      badge: "Complemento Office",
+      title: "Coedite diretamente dentro do Word, Excel e PowerPoint",
+      body: "Sem vai e vem de copiar e colar. O AnyWork conecta seus agentes locais ao documento aberto, lê a seleção atual e mostra cada revisão antes de gravar.",
+      excelAlt: "Barra lateral do complemento AnyWork no Excel analisando Q4 Forecast.xlsx",
+      wordAlt: "Barra lateral do complemento AnyWork no Word coeditando Product Brief.docx",
+    },
+    capBots: {
+      badge: "Bots persistentes",
+      title: "Colegas de IA que lembram e cumprem horários",
+      body: "Defina o papel de cada Bot em um arquivo SOUL.md simples. Eles acompanham projetos ativos, executam checagens agendadas e mantêm memória local protegida.",
+      shotAlt:
+        "Workspace de Bots do AnyWork exibindo um Bot ativo com seu inspetor de identidade SOUL.md e memória",
+    },
+    capOutputs: {
+      badge: "Espaços e entregáveis",
+      title: "Documentos, planilhas e diffs em uma só biblioteca",
+      body: "Todo entregável criado pelos agentes fica organizado na sua biblioteca local. Abra Markdown Canvas, pastas Excel e apresentações sem alternar janelas.",
+      shotAlt:
+        "Biblioteca de entregáveis do AnyWork listando arquivos em Markdown, Excel, Word e PowerPoint",
+    },
+    capGit: {
+      badge: "Git nativo",
+      title: "Revise diffs e abra um PR em um só passo",
+      body: "Cada thread roda em um branch Git worktree isolado com checkpoints automáticos por turno. Revise diffs inline, restaure quando quiser e publique um PR limpo.",
+      shotAlt:
+        "Visão de Git diff e revisão de código do AnyWork com árvore de alterações e destaque de sintaxe",
+    },
+    scenariosTitle: "Comece na mesa, aprove em qualquer lugar",
+    scenariosSub:
+      "Um único servidor local conecta desktop, web, iOS, Android, servidores MCP e execuções agendadas via LAN ou Tailscale.",
+    scenarios: {
+      mobile: {
+        tabTitle: "App móvel",
+        badge: "Aprovação remota",
+        title: "Mantenha o controle longe da mesa",
+        desc: "Inicie uma tarefa antes de sair. Leia threads completas e diffs ao vivo no iOS ou Android e aprove comandos com um toque.",
+        shotAlt: "Visão móvel do AnyWork exibindo uma thread ativa em modo claro",
       },
-    ],
-    stars: "{stars} estrelas",
-    forkOnGithub: "Fazer fork no GitHub",
-    browseSource: "Ver o código",
-    ctaTitle: "Seus agentes merecem mais do que um terminal.",
+      mcp: {
+        tabTitle: "MCP e Skills",
+        badge: "Extensível",
+        title: "Conecte servidores MCP oficiais em um clique",
+        desc: "Gerencie Skills reutilizáveis e conectores MCP remotos no Customize para compartilhar GitHub, Linear e playbooks entre todos os agentes.",
+        shotAlt:
+          "Tela Customize do AnyWork exibindo o MCP Hub e o catálogo oficial de conectores remotos",
+      },
+      scheduled: {
+        tabTitle: "Tarefas agendadas",
+        badge: "Sempre ativo",
+        title: "Automatize briefings e revisões de rotina",
+        desc: "Comece com modelos prontos para resumo matinal, relatório semanal, revisão de orçamento ou resumo de pastas. Tudo roda localmente.",
+        shotAlt:
+          "Tela de tarefas agendadas do AnyWork com modelos de resumo matinal, relatório semanal e orçamento",
+      },
+      workbench: {
+        tabTitle: "Bancada documental",
+        badge: "Tela dividida",
+        title: "Inspecione planilhas ao lado do chat",
+        desc: "Revise pastas de trabalho Excel com várias abas, propostas e especificações Markdown em tela dividida junto à conversa com o agente.",
+        shotAlt:
+          "Bancada documental dividida do AnyWork exibindo uma planilha Excel interativa ao lado do projeto",
+      },
+    },
+    ecoTitle: "Traga suas próprias assinaturas",
+    ecoSub:
+      "Zero ágio em tokens. Conecte os agentes de código e ferramentas Office que já estão na sua máquina, em código aberto MIT.",
+    ecoFootnote: "Sem revenda de chaves · Troque de modelo na thread · MIT Open Source",
+    ctaTitle: "Experimente o AnyWork agora",
     ctaSub:
-      "O AnyWork é gratuito, open source e rápido. Instale, conecte o provedor que você já paga para usar e coloque seus agentes para trabalhar.",
-    otherPlatforms: "Outras plataformas",
+      "Gratuito, open source e local primeiro. Conecte as assinaturas que você já paga e coloque seus agentes para trabalhar.",
+    otherPlatforms: "Todas as plataformas",
+    forkOnGithub: "Fazer fork no GitHub",
+    copyCliLabel: "Copiar comando de instalação",
+    copiedLabel: "Comando copiado",
   },
   download: {
     title: "Baixe o AnyWork para macOS, Windows e Linux | AnyWork",
