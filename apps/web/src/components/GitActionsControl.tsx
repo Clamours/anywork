@@ -1800,7 +1800,7 @@ function CheckoutGitActionsControl({
             <FileDiffIcon className={THREAD_DETAILS_PANEL_ICON_CLASS} aria-hidden />
             <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
               <span className="shrink-0">
-                <T>Changes</T>
+                {showActions ? <T>Changes</T> : <T>Workspace Git</T>}
               </span>
               {changesBaseLabel ? (
                 <Tooltip>

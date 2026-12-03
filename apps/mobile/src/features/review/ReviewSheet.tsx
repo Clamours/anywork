@@ -121,24 +121,8 @@ function ReviewHeader(
                         props.sectionMenu.workingTree,
                         gt("Uncommitted", { $context: "diff section: working tree" }),
                       ),
-                      sectionAction(props.sectionMenu.latestTurn, gt("Latest turn")),
                     ],
                   },
-                  ...(props.sectionMenu.turns.length > 0
-                    ? [
-                        {
-                          id: "turns",
-                          title: gt("Turn", { $context: "agent turn, diff section menu" }),
-                          items: props.sectionMenu.turns.map((section) => ({
-                            id: `section:${section.id}`,
-                            title: section.title,
-                            subtitle: section.subtitle ?? undefined,
-                            selected: section.id === props.selectedSection?.id,
-                            onPress: () => props.onSelectSection(section.id),
-                          })),
-                        },
-                      ]
-                    : []),
                   ...(presentation.refreshAction ? [presentation.refreshAction] : []),
                 ],
               },

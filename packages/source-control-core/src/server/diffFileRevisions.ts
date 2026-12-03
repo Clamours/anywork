@@ -1,4 +1,3 @@
-import { cutLineNote } from "@t3tools/shared/diffCutLines";
 import { unquoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 
 const ENTRY = "diff --git ";
@@ -148,18 +147,4 @@ export function diffFileSection(patch: string, path: string): string | null {
     start = end;
   }
   return null;
-}
-
-/** Cuts hunk lines past `maxLength` and says how much was cut; headers stay whole. */
-export function truncateLongDiffLines(patch: string, maxLength: number): string {
-  let inBody = false;
-  return patch
-    .split("\n")
-    .map((line) => {
-      if (line.startsWith(ENTRY)) inBody = false;
-      else if (line.startsWith("@@")) inBody = true;
-      if (!inBody || line.length <= maxLength + 1) return line;
-      return `${line.slice(0, maxLength + 1)}${cutLineNote(line.length - 1 - maxLength)}`;
-    })
-    .join("\n");
 }

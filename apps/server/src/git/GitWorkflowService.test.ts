@@ -79,4 +79,101 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("GitWorkflowServi
       ),
     ),
   );
+
+  it.effect(
+    "returns real Workspace Git review diffs for Git repos and empty results for non-Git dirs",
+    () =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const gitDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-review-git-" });
+        const plainDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-review-plain-" });
+        const workflow = yield* GitWorkflowService.GitWorkflowService;
+        const driver = yield* GitVcsDriver.GitVcsDriver;
+
+        yield* fileSystem.writeFileString(`${gitDir}/app.ts`, 'export const value = "before";\n');
+        for (const args of [
+          ["init", "-b", "main"],
+          ["add", "app.ts"],
+          ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "initial"],
+        ]) {
+          yield* driver.execute({ operation: "test.setupRepo", cwd: gitDir, args });
+        }
+        yield* fileSystem.writeFileString(`${gitDir}/app.ts`, 'export const value = "after";\n');
+
+        const gitPreview = yield* workflow.getReviewDiffPreview({
+          cwd: gitDir,
+          sourceKind: "working-tree",
+        });
+        const workingTreeSource = gitPreview.sources.find(
+          (source) => source.kind === "working-tree",
+        );
+        assert.isDefined(workingTreeSource);
+        assert.include(workingTreeSource!.diff, '-export const value = "before";');
+        assert.include(workingTreeSource!.diff, '+export const value = "after";');
+
+        const gitContents = yield* workflow.getReviewDiffFileContents({
+          cwd: gitDir,
+          sourceKind: "working-tree",
+          changeType: "change",
+          baseRef: null,
+          headRef: null,
+          oldPath: "app.ts",
+          newPath: "app.ts",
+        });
+        assert.equal(gitContents.oldContents, 'export const value = "before";\n');
+        assert.equal(gitContents.newContents, 'export const value = "after";\n');
+
+        const plainPreview = yield* workflow.getReviewDiffPreview({ cwd: plainDir });
+        assert.deepEqual(plainPreview.sources, []);
+        const plainCommits = yield* workflow.getReviewBranchCommits({ cwd: plainDir });
+        assert.deepEqual(plainCommits, { commits: [], truncated: false });
+        const plainContents = yield* workflow.getReviewDiffFileContents({
+          cwd: plainDir,
+          sourceKind: "working-tree",
+          changeType: "change",
+          baseRef: null,
+          headRef: null,
+          oldPath: "app.ts",
+          newPath: "app.ts",
+        });
+        assert.deepEqual(plainContents, { oldContents: "", newContents: "" });
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          GitWorkflowService.layer.pipe(
+            Layer.provide(
+              Layer.effect(
+                VcsDriverRegistry.VcsDriverRegistry,
+                Effect.gen(function* () {
+                  const fs = yield* FileSystem.FileSystem;
+                  return VcsDriverRegistry.VcsDriverRegistry.of({
+                    get: () => Effect.die("unused"),
+                    detect: ({ cwd }) =>
+                      fs.exists(`${cwd}/.git`).pipe(
+                        Effect.map((isRepo) =>
+                          isRepo ? ({ kind: "git" } as VcsDriverRegistry.VcsDriverHandle) : null,
+                        ),
+                        Effect.orElseSucceed(() => null),
+                      ),
+                    resolve: () =>
+                      Effect.succeed({ kind: "git" } as VcsDriverRegistry.VcsDriverHandle),
+                    isGitRepository: (cwd) =>
+                      fs.exists(`${cwd}/.git`).pipe(Effect.orElseSucceed(() => false)),
+                  });
+                }),
+              ),
+            ),
+            Layer.provide(Layer.mock(GitManager.GitManager)({})),
+            Layer.provideMerge(GitVcsDriver.layer),
+            Layer.provideMerge(VcsProcess.layer),
+            Layer.provideMerge(
+              ServerConfig.layerTest(process.cwd(), { prefix: "t3-review-git-" }).pipe(
+                Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+              ),
+            ),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+      ),
+  );
 });

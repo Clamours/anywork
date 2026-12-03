@@ -299,7 +299,7 @@ describe("review comment selection store", () => {
 
   it("drops the selection when the section changes, so switching back starts empty", () => {
     setReviewCommentTarget(scope, target);
-    setReviewSelectedSectionId("env:thread", "turn:2");
+    setReviewSelectedSectionId("env:thread", "git:working-tree");
     setReviewSelectedSectionId("env:thread", "git:branch-range");
 
     expect(selectReviewCommentSelection(getReviewCommentSelection(), scope).target).toBeNull();

@@ -10,7 +10,7 @@ import {
 function makeSection(id: string): ReviewSectionItem {
   return {
     id,
-    kind: id.startsWith("turn:") ? "turn" : "branch-range",
+    kind: id === "git:working-tree" ? "working-tree" : "branch-range",
     title: id,
     subtitle: null,
     diff: null,
@@ -19,16 +19,18 @@ function makeSection(id: string): ReviewSectionItem {
 }
 
 describe("resolveReviewSelectedSectionId", () => {
-  const turn = makeSection("turn:2");
+  const workingTree = makeSection("git:working-tree");
   const changes = makeSection("git:branch-range");
 
   it("shows Changes before anything is picked, not the first section", () => {
-    expect(resolveReviewSelectedSectionId([turn, changes], null)).toBe("git:branch-range");
+    expect(resolveReviewSelectedSectionId([workingTree, changes], null)).toBe("git:branch-range");
   });
 
   it("shows the default while the picked section loads and returns to the pick once it does", () => {
-    expect(resolveReviewSelectedSectionId([changes], "turn:2")).toBe("git:branch-range");
-    expect(resolveReviewSelectedSectionId([turn, changes], "turn:2")).toBe("turn:2");
+    expect(resolveReviewSelectedSectionId([changes], "git:working-tree")).toBe("git:branch-range");
+    expect(resolveReviewSelectedSectionId([workingTree, changes], "git:working-tree")).toBe(
+      "git:working-tree",
+    );
   });
 });
 

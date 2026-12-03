@@ -1,4 +1,5 @@
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
@@ -6,6 +7,12 @@ import * as FileSystem from "effect/FileSystem";
 import {
   GitManagerError,
   GitCommandError,
+  type ReviewBranchCommitsInput,
+  type ReviewBranchCommitsResult,
+  type ReviewDiffFileContentsInput,
+  type ReviewDiffFileContentsResult,
+  type ReviewDiffPreviewInput,
+  type ReviewDiffPreviewResult,
   type VcsSwitchRefInput,
   type VcsSwitchRefResult,
   type VcsCreateRefInput,
@@ -148,6 +155,15 @@ export class GitWorkflowService extends Context.Service<
       readonly oldBranch: string;
       readonly newBranch: string;
     }) => Effect.Effect<{ readonly branch: string }, GitManagerServiceError>;
+    readonly getReviewBranchCommits: (
+      input: ReviewBranchCommitsInput,
+    ) => Effect.Effect<ReviewBranchCommitsResult, GitCommandError>;
+    readonly getReviewDiffPreview: (
+      input: ReviewDiffPreviewInput,
+    ) => Effect.Effect<ReviewDiffPreviewResult, GitCommandError>;
+    readonly getReviewDiffFileContents: (
+      input: ReviewDiffFileContentsInput,
+    ) => Effect.Effect<ReviewDiffFileContentsResult, GitCommandError>;
   }
 >()("t3/git/GitWorkflowService") {}
 
@@ -549,6 +565,43 @@ export const make = Effect.gen(function* () {
         Effect.andThen(git.renameBranch(input)),
       );
     }),
+    getReviewBranchCommits: Effect.fn("GitWorkflowService.getReviewBranchCommits")(
+      function* (input) {
+        if (
+          !(yield* detectGitRepositoryForCommand(
+            "GitWorkflowService.getReviewBranchCommits",
+            input.cwd,
+          ))
+        ) {
+          return { commits: [], truncated: false };
+        }
+        return yield* git.getReviewBranchCommits(input);
+      },
+    ),
+    getReviewDiffPreview: Effect.fn("GitWorkflowService.getReviewDiffPreview")(function* (input) {
+      if (
+        !(yield* detectGitRepositoryForCommand(
+          "GitWorkflowService.getReviewDiffPreview",
+          input.cwd,
+        ))
+      ) {
+        return { cwd: input.cwd, generatedAt: yield* DateTime.now, sources: [] };
+      }
+      return yield* git.getReviewDiffPreview(input);
+    }),
+    getReviewDiffFileContents: Effect.fn("GitWorkflowService.getReviewDiffFileContents")(
+      function* (input) {
+        if (
+          !(yield* detectGitRepositoryForCommand(
+            "GitWorkflowService.getReviewDiffFileContents",
+            input.cwd,
+          ))
+        ) {
+          return { oldContents: "", newContents: "" };
+        }
+        return yield* git.getReviewDiffFileContents(input);
+      },
+    ),
   });
 });
 
