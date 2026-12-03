@@ -1,4 +1,9 @@
-import type { RunId, ScopedThreadRef, ThreadLinkedPullRequest } from "@t3tools/contracts";
+import type {
+  OrchestrationV2ThreadContentChangeEntry,
+  RunId,
+  ScopedThreadRef,
+  ThreadLinkedPullRequest,
+} from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { useEffect, useRef } from "react";
 import { useDiffPanelStore } from "../diffPanelStore";
@@ -7,7 +12,6 @@ import {
   pullRequestSurface,
   useRightPanelStore,
 } from "../rightPanelStore";
-import type { TurnDiffSummary } from "../types";
 import {
   observeProactivePanelUserChoice,
   resolveProactiveTurnDiffAction,
@@ -34,8 +38,7 @@ export function useProactivePanels(input: {
   readonly runningTurnId: RunId | null;
   readonly latestRun: { readonly runId: RunId; readonly status: string } | null;
   readonly latestRunSettled: boolean;
-  readonly turnDiffSummaries: ReadonlyArray<TurnDiffSummary>;
-  readonly isGitRepo: boolean | undefined;
+  readonly threadContentChanges: ReadonlyArray<OrchestrationV2ThreadContentChangeEntry> | undefined;
   readonly linkedPullRequest: ThreadLinkedPullRequest | null;
   readonly hasLinkedPullRequestDetail: boolean;
   readonly pullRequestsKey: string | null;
@@ -53,8 +56,7 @@ export function useProactivePanels(input: {
     runningTurnId: activeRunningTurnId,
     latestRun: activeLatestRun,
     latestRunSettled,
-    turnDiffSummaries,
-    isGitRepo,
+    threadContentChanges,
     linkedPullRequest: linkedThreadPullRequest,
     hasLinkedPullRequestDetail,
     pullRequestsKey: proactivePullRequestsKey,
@@ -160,18 +162,22 @@ export function useProactivePanels(input: {
         proactivePullRequestsKey !== null &&
         (!pullRequestsCapabilityKnown || supportsPullRequests || pullRequestsSurfaceAvailable)
       );
-    const completedCheckpoint = eligibleCompletion
-      ? turnDiffSummaries.find((checkpoint) => checkpoint.runId === newlyCompletedTurnId)
-      : undefined;
+    const completedTurnChanges =
+      eligibleCompletion && threadContentChanges !== undefined
+        ? threadContentChanges.filter(
+            (entry) =>
+              entry.latestRunId === newlyCompletedTurnId ||
+              entry.runIds.includes(newlyCompletedTurnId),
+          )
+        : undefined;
     const diffAction = eligibleCompletion
       ? resolveProactiveTurnDiffAction({
-          checkpoint: completedCheckpoint,
-          isGitRepo,
+          turnContentChanges: completedTurnChanges,
         })
       : "ignore";
     proactivePanelObservationRef.current = {
       ...proactivePanelObservationRef.current,
-      // Preserve first-entry eligibility while capabilities, checkpoint or repository load.
+      // Preserve first-entry eligibility while capabilities or content changes load.
       runningTurnId:
         diffAction === "defer" || shouldDeferLink ? previousRunningTurnId : activeRunningTurnId,
     };
@@ -185,7 +191,7 @@ export function useProactivePanels(input: {
     ) {
       return;
     }
-    useDiffPanelStore.getState().selectGitScope(threadRef, "branch");
+    useDiffPanelStore.getState().selectTurn(threadRef, newlyCompletedTurnId);
     onDiffPanelOpen?.();
   }, [
     activeLatestRun?.runId,
@@ -193,7 +199,6 @@ export function useProactivePanels(input: {
     activeRunningTurnId,
     clientSettingsHydrated,
     hasLinkedPullRequestDetail,
-    isGitRepo,
     latestRunSettled,
     linkedThreadPullRequest,
     onDiffPanelOpen,
@@ -202,10 +207,10 @@ export function useProactivePanels(input: {
     pullRequestsCapabilityKnown,
     pullRequestsSurfaceAvailable,
     supportsPullRequests,
+    threadContentChanges,
     threadDetailLoading,
     threadKey,
     threadRef,
-    turnDiffSummaries,
     visiblePullRequestCount,
   ]);
 }

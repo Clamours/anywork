@@ -20,8 +20,6 @@ const sourceModules = [
   "provider/ProviderRuntimeIngestion.ts",
   "persistence/ProjectionSnapshotQuery.ts",
   "persistence/OrchestrationEventStore.ts",
-  "checkpointing/CheckpointStore.ts",
-  "checkpointing/CheckpointDiffQuery.ts",
   "server.ts",
 ] as const;
 

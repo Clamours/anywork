@@ -14,12 +14,9 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
-import * as CheckpointDiffQuery from "../checkpointing/CheckpointDiffQuery.ts";
-import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { checkpointRefForScopeOrdinal } from "./CheckpointService.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import * as ThreadManagement from "./ThreadManagementService.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 const layerProjection = Layer.mergeAll(
   ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory)),
@@ -74,8 +71,6 @@ it.effect("resolves the thread baseline after a second root run replaces scope o
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
         lastVisitedAt: null,
         deletedAt: null,
       },
@@ -211,29 +206,5 @@ it.effect("resolves the thread baseline after a second root run replaces scope o
     );
     assert.equal(context.checkpointScopes.length, 1);
     assert.equal(context.checkpointScopes[0]?.runId, secondRunId);
-
-    const layerQuery = CheckpointDiffQuery.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          Layer.mock(ThreadManagement.ThreadManagementService)({
-            getCheckpointContext: () => Effect.succeed(context),
-          }),
-          Layer.mock(CheckpointStore.CheckpointStore)({
-            listAuthoredPaths: () => Effect.succeed(null),
-            diffCheckpoints: (input) => {
-              assert.equal(input.cwd, "/prepared-repo");
-              assert.equal(input.fromCheckpointRef, checkpointRefs[0]);
-              assert.equal(input.toCheckpointRef, checkpointRefs[2]);
-              return Effect.succeed("two-run diff");
-            },
-          }),
-        ),
-      ),
-    );
-    const result = yield* Effect.gen(function* () {
-      const query = yield* CheckpointDiffQuery.CheckpointDiffQuery;
-      return yield* query.getFullThreadDiff({ threadId, toTurnCount: 2 });
-    }).pipe(Effect.provide(layerQuery));
-    assert.equal(result.diff, "two-run diff");
   }).pipe(Effect.provide(layerProjection)),
 );

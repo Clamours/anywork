@@ -35,6 +35,7 @@ export class VcsDriverRegistry extends Context.Service<
     readonly detect: (
       input: VcsDriverResolveInput,
     ) => Effect.Effect<VcsDriverHandle | null, VcsError>;
+    readonly isGitRepository: (cwd: string) => Effect.Effect<boolean, VcsError>;
     readonly resolve: (input: VcsDriverResolveInput) => Effect.Effect<VcsDriverHandle, VcsError>;
   }
 >()("t3/vcs/VcsDriverRegistry") {}
@@ -86,7 +87,6 @@ export const make = Effect.gen(function* () {
     cwd: string,
   ) {
     // Status, review and source control show a repository Git cannot read as none at all.
-    // Checkpoints need the failure, so CheckpointStore asks the driver directly.
     const repository = yield* driver.detectRepository(cwd).pipe(
       Effect.catchTags({
         VcsProcessExitError: (error) =>
@@ -182,6 +182,14 @@ export const make = Effect.gen(function* () {
     },
   );
 
+  // The registry reads an unreadable repository as none; ask Git directly so that fails here.
+  const isGitRepository: VcsDriverRegistry["Service"]["isGitRepository"] = Effect.fn(
+    "VcsDriverRegistry.isGitRepository",
+  )(function* (cwd) {
+    if ((yield* detect({ cwd, requestedKind: "git" })) !== null) return true;
+    return (yield* git.detectRepository(cwd)) !== null;
+  });
+
   const resolve: VcsDriverRegistry["Service"]["resolve"] = Effect.fn("VcsDriverRegistry.resolve")(
     function* (input) {
       const detected = yield* detect(input);
@@ -204,6 +212,7 @@ export const make = Effect.gen(function* () {
   return VcsDriverRegistry.of({
     get,
     detect,
+    isGitRepository,
     resolve,
   });
 });

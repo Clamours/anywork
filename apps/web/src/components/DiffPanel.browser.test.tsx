@@ -43,7 +43,8 @@ const state = vi.hoisted(() => ({
   remoteRefs: null as unknown as ResultAtom<VcsListRefsResult>,
   commits: null as unknown as ResultAtom<ReviewBranchCommitsResult>,
   checkpoints: [] as unknown[],
-  checkpointDiff: null as { diff: string } | null,
+  visibleTurnItems: [] as unknown[],
+  turnItemDetails: [] as unknown[],
 }));
 
 vi.mock("~/state/server", () => ({
@@ -69,7 +70,7 @@ vi.mock("~/state/entities", () => ({
   useQuietThreadShell: () => state.thread,
   useProject: () => state.project,
   useThreadCheckpointSummaries: () => state.checkpoints,
-  useQuietThreadVisibleTurnItems: () => [],
+  useQuietThreadVisibleTurnItems: () => state.visibleTurnItems,
 }));
 vi.mock("~/state/filesystem", () => ({
   useFilesystemReadAccess: () => ({ canReadFiles: true, isPending: false, error: null }),
@@ -86,9 +87,13 @@ vi.mock("~/hooks/useTheme", () => ({
   subscribeRenderedAppearance: () => () => {},
 }));
 vi.mock("~/state/queries", () => ({
-  useCheckpointDiff: () => ({ data: state.checkpointDiff, error: null, isPending: false }),
   useTurnItemDetail: () => ({
     data: state.toolCallItem ? { item: state.toolCallItem } : null,
+    error: null,
+    isPending: false,
+  }),
+  useTurnItemDetails: () => ({
+    items: state.turnItemDetails,
     error: null,
     isPending: false,
   }),
@@ -144,7 +149,8 @@ function setup(failedBaseRef: string | null) {
   state.project = { workspaceRoot: "/project", repositoryIdentity: null };
   state.toolCallItem = null;
   state.checkpoints = [];
-  state.checkpointDiff = null;
+  state.visibleTurnItems = [];
+  state.turnItemDetails = [];
   const patch = Atom.make<AsyncResult.AsyncResult<ReviewDiffPreviewSource, Error>>(
     AsyncResult.initial(),
   );
@@ -317,22 +323,49 @@ it.each([false, true])(
   },
 );
 
-it("says a turn diff cut off at the server's size limit is incomplete", async () => {
+it("says a turn diff cut off at the transport size limit is incomplete", async () => {
   using context = setup("origin/orphan");
+  const itemId = TurnItemId.make("fc-truncated");
+  const updatedAt = DateTime.makeUnsafe("2026-01-01T00:00:00Z");
   state.checkpoints = [
     {
       runId: "run",
       checkpointTurnCount: 1,
       checkpointRef: "ref",
-      status: "ready",
+      status: "missing",
       files: [],
       assistantMessageId: null,
       completedAt: "2026-01-01T00:00:00Z",
     },
   ];
-  state.checkpointDiff = {
-    diff: "diff --git a/first.txt b/first.txt\n--- a/first.txt\n+++ b/first.txt\n@@ -0,0 +1 @@\n+visible\n\n[truncated]",
-  };
+  state.visibleTurnItems = [
+    {
+      sourceThreadId: context.threadRef.threadId,
+      sourceItemId: itemId,
+      item: {
+        id: itemId,
+        type: "file_change",
+        runId: RunId.make("run"),
+        status: "completed",
+        ordinal: 1,
+        fileName: "first.txt",
+        updatedAt,
+      },
+    },
+  ];
+  state.turnItemDetails = [
+    {
+      id: itemId,
+      type: "file_change",
+      runId: RunId.make("run"),
+      status: "completed",
+      ordinal: 1,
+      fileName: "first.txt",
+      diffStr:
+        "diff --git a/first.txt b/first.txt\n--- a/first.txt\n+++ b/first.txt\n@@ -0,0 +1 @@\n+visible\n… output truncated for transport",
+      updatedAt,
+    },
+  ];
   useDiffPanelStore.getState().selectTurn(context.threadRef, RunId.make("run"));
   await using screen = await render(
     <RegistryContext.Provider value={context.registry}>
@@ -347,27 +380,53 @@ it("says a turn diff cut off at the server's size limit is incomplete", async ()
     .toBeVisible();
 });
 
-// Paths as git's numstat reports them; the parsed patch keeps their edge whitespace.
+// Paths with edge whitespace stay revealable when picked from a turn's changed files.
 it.each([
   { path: " leading.ts", name: " leading.ts" },
   { path: "src/trailing.ts ", name: "src/trailing.ts " },
 ])("reveals the turn file $path picked from the changed files", async ({ path, name }) => {
   using context = setup("origin/orphan");
   state.diffFilesCollapsed = true;
+  const itemId = TurnItemId.make("fc-reveal");
+  const updatedAt = DateTime.makeUnsafe("2026-01-01T00:00:00Z");
   state.checkpoints = [
     {
       runId: "run",
       checkpointTurnCount: 1,
       checkpointRef: "ref",
-      status: "ready",
+      status: "missing",
       files: [],
       assistantMessageId: null,
       completedAt: "2026-01-01T00:00:00Z",
     },
   ];
-  state.checkpointDiff = {
-    diff: `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\t\n@@ -0,0 +1 @@\n+revealed\n`,
-  };
+  state.visibleTurnItems = [
+    {
+      sourceThreadId: context.threadRef.threadId,
+      sourceItemId: itemId,
+      item: {
+        id: itemId,
+        type: "file_change",
+        runId: RunId.make("run"),
+        status: "completed",
+        ordinal: 1,
+        fileName: path,
+        updatedAt,
+      },
+    },
+  ];
+  state.turnItemDetails = [
+    {
+      id: itemId,
+      type: "file_change",
+      runId: RunId.make("run"),
+      status: "completed",
+      ordinal: 1,
+      fileName: path,
+      diffStr: `diff --git a/${path} b/${path}\nnew file mode 100644\n--- /dev/null\n+++ b/${path}\t\n@@ -0,0 +1 @@\n+revealed\n`,
+      updatedAt,
+    },
+  ];
   useDiffPanelStore.getState().selectTurn(context.threadRef, RunId.make("run"), path);
   await using screen = await render(
     <RegistryContext.Provider value={context.registry}>

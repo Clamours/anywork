@@ -1,19 +1,14 @@
 import { parsePatchFiles } from "@pierre/diffs/utils/parsePatchFiles";
 import type { ChangeTypes, FileDiffMetadata } from "@pierre/diffs/types";
-import {
-  checkpointFileTotals,
-  type ThreadCheckpointSummary,
-} from "@t3tools/client-runtime/state/thread-checkpoints";
 import type { ReviewDiffPreviewSource } from "@t3tools/contracts";
 import { quoteGitPatchPath } from "@t3tools/shared/gitPatchPath";
 import * as Arr from "effect/Array";
 import { pipe } from "effect/Function";
-import * as Order from "effect/Order";
 import { msg } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 
-export type ReviewSectionKind = "turn" | "working-tree" | "branch-range";
+export type ReviewSectionKind = "working-tree" | "branch-range";
 
 const CHANGES_SECTION_ID = "git:branch-range";
 const CHANGES_TITLE = msg("Changes", { $context: "diff section: branch changes" });
@@ -112,37 +107,6 @@ export type ReviewParsedDiff =
       readonly deletions: number;
       readonly notice: string | null;
     };
-
-function checkpointTitle(checkpoint: ThreadCheckpointSummary, resolve: MessageResolver): string {
-  return resolve(msg("Turn {count}", { count: checkpoint.checkpointTurnCount }));
-}
-
-function checkpointSubtitle(checkpoint: ThreadCheckpointSummary, resolve: MessageResolver): string {
-  const fileCount = checkpointFileTotals(checkpoint).count;
-  if (checkpoint.status !== "ready") {
-    return resolve(msg("Diff {status}", { status: checkpoint.status }));
-  }
-  return resolve(
-    msg("{count, plural, one {{count} file changed} other {{count} files changed}}", {
-      count: fileCount,
-    }),
-  );
-}
-
-function compareCheckpointTurnCountDescending(
-  left: ThreadCheckpointSummary,
-  right: ThreadCheckpointSummary,
-): -1 | 0 | 1 {
-  if (left.checkpointTurnCount === right.checkpointTurnCount) {
-    return 0;
-  }
-
-  return left.checkpointTurnCount > right.checkpointTurnCount ? -1 : 1;
-}
-
-const readyCheckpointOrder = Order.make<ThreadCheckpointSummary>(
-  compareCheckpointTurnCountDescending,
-);
 
 function gitSubtitle(section: ReviewDiffPreviewSource, resolve: MessageResolver): string | null {
   if (section.kind === "working-tree") {
@@ -501,55 +465,12 @@ function mapRenderableFile(
   };
 }
 
-export function getReviewSectionIdForCheckpoint(
-  checkpoint: Pick<ThreadCheckpointSummary, "checkpointTurnCount">,
-): string {
-  return `turn:${checkpoint.checkpointTurnCount}`;
-}
-
-export function getReadyReviewCheckpoints(
-  checkpoints: ReadonlyArray<ThreadCheckpointSummary>,
-): ReadonlyArray<ThreadCheckpointSummary> {
-  return pipe(
-    checkpoints,
-    Arr.filter((checkpoint) => checkpoint.status === "ready"),
-    Arr.sort(readyCheckpointOrder),
-  );
-}
-
-export function reviewTurnDiffsBySectionId(
-  checkpoints: ReadonlyArray<Pick<ThreadCheckpointSummary, "checkpointTurnCount">>,
-  diffByTurnCount: Readonly<Record<number, string | undefined>>,
-): Readonly<Record<string, string | undefined>> {
-  return Object.fromEntries(
-    checkpoints.map((checkpoint) => [
-      getReviewSectionIdForCheckpoint(checkpoint),
-      diffByTurnCount[checkpoint.checkpointTurnCount],
-    ]),
-  );
-}
-
 export function buildReviewSectionItems(input: {
-  readonly checkpoints: ReadonlyArray<ThreadCheckpointSummary>;
   readonly gitSections: ReadonlyArray<ReviewDiffPreviewSource>;
-  readonly turnDiffById: Readonly<Record<string, string | undefined>>;
   readonly loadingGitSections: boolean;
   readonly resolve?: MessageResolver;
 }): ReadonlyArray<ReviewSectionItem> {
   const resolve = input.resolve ?? m;
-  const turnItems = getReadyReviewCheckpoints(input.checkpoints).map<ReviewSectionItem>(
-    (checkpoint) => {
-      const id = getReviewSectionIdForCheckpoint(checkpoint);
-      return {
-        id,
-        kind: "turn",
-        title: checkpointTitle(checkpoint, resolve),
-        subtitle: checkpointSubtitle(checkpoint, resolve),
-        diff: input.turnDiffById[id] ?? null,
-        isLoading: false,
-      };
-    },
-  );
 
   const gitItems = input.gitSections
     .filter(
@@ -568,22 +489,19 @@ export function buildReviewSectionItems(input: {
       isLoading: false,
     }));
   const hasChangesItem = gitItems.some((item) => item.id === CHANGES_SECTION_ID);
-  const visibleGitItems =
-    input.loadingGitSections && !hasChangesItem
-      ? [
-          {
-            id: CHANGES_SECTION_ID,
-            kind: "branch-range",
-            title: resolve(CHANGES_TITLE),
-            subtitle: null,
-            diff: null,
-            isLoading: true,
-          } satisfies ReviewSectionItem,
-          ...gitItems,
-        ]
-      : gitItems;
-
-  return [...turnItems, ...visibleGitItems];
+  return input.loadingGitSections && !hasChangesItem
+    ? [
+        {
+          id: CHANGES_SECTION_ID,
+          kind: "branch-range",
+          title: resolve(CHANGES_TITLE),
+          subtitle: null,
+          diff: null,
+          isLoading: true,
+        } satisfies ReviewSectionItem,
+        ...gitItems,
+      ]
+    : gitItems;
 }
 
 export function getDefaultReviewSectionId(

@@ -9,27 +9,19 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
-import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Hex from "effect/encoding/Hex";
-import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
-import { isGitImport, parseTurnDiffFilesFromNumstat } from "../checkpointing/Diffs.ts";
-import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 
-const CHECKPOINT_REFS_PREFIX = "refs/t3/orchestration-v2/checkpoints";
+const CHECKPOINT_REFS_PREFIX = "checkpoint-meta";
 const ROOT_CHECKPOINT_SCOPE_NAME = "root";
-// The provider turn waits on the baseline, so a workspace too slow for this starts without one.
-// It bounds only the snapshot: waiting on the lock lets an in-flight capture finish the same ref.
-const BASELINE_CAPTURE_BUDGET = "5 seconds";
 
 export class CheckpointRootScopePrepareError extends Schema.TaggedError<CheckpointRootScopePrepareError>()(
   "CheckpointRootScopePrepareError",
@@ -44,19 +36,6 @@ export class CheckpointRootScopePrepareError extends Schema.TaggedError<Checkpoi
   }
 }
 
-export class CheckpointBaselineCaptureError extends Schema.TaggedError<CheckpointBaselineCaptureError>()(
-  "CheckpointBaselineCaptureError",
-  {
-    scopeId: CheckpointScopeId,
-    ordinalWithinScope: Schema.Number,
-    cause: Schema.Defect(),
-  },
-) {
-  override get message(): string {
-    return `Failed to capture checkpoint baseline ${this.ordinalWithinScope} for scope ${this.scopeId}.`;
-  }
-}
-
 export class CheckpointCaptureError extends Schema.TaggedError<CheckpointCaptureError>()(
   "CheckpointCaptureError",
   {
@@ -66,46 +45,15 @@ export class CheckpointCaptureError extends Schema.TaggedError<CheckpointCapture
   },
 ) {
   override get message(): string {
-    return `Failed to capture checkpoint for scope ${this.scopeId}.`;
-  }
-}
-
-export class CheckpointRestoreError extends Schema.TaggedError<CheckpointRestoreError>()(
-  "CheckpointRestoreError",
-  {
-    scopeId: CheckpointScopeId,
-    checkpointId: CheckpointId,
-    cause: Schema.Defect(),
-  },
-) {
-  override get message(): string {
-    return `Failed to restore checkpoint ${this.checkpointId} for scope ${this.scopeId}.`;
-  }
-}
-
-export class CheckpointDeleteStaleRefsError extends Schema.TaggedError<CheckpointDeleteStaleRefsError>()(
-  "CheckpointDeleteStaleRefsError",
-  {
-    scopeId: CheckpointScopeId,
-    checkpointIds: Schema.Array(CheckpointId),
-    cause: Schema.Defect(),
-  },
-) {
-  override get message(): string {
-    return `Failed to delete stale checkpoint refs for scope ${this.scopeId}.`;
+    return `Failed to record checkpoint metadata for scope ${this.scopeId}.`;
   }
 }
 
 export const CheckpointServiceV2Error = Schema.Union([
   CheckpointRootScopePrepareError,
-  CheckpointBaselineCaptureError,
   CheckpointCaptureError,
-  CheckpointRestoreError,
-  CheckpointDeleteStaleRefsError,
 ]);
 export type CheckpointServiceV2Error = typeof CheckpointServiceV2Error.Type;
-
-const isCheckpointRestoreError = Schema.is(CheckpointRestoreError);
 
 export interface CheckpointServiceV2Shape {
   readonly prepareRootRunScope: (input: {
@@ -116,18 +64,12 @@ export interface CheckpointServiceV2Shape {
     readonly cwd: string;
     readonly createdAt: DateTime.Utc;
   }) => Effect.Effect<OrchestrationV2CheckpointScope, CheckpointServiceV2Error>;
-  readonly captureBaseline: (input: {
-    readonly scope: OrchestrationV2CheckpointScope;
-    readonly ordinalWithinScope: number;
-  }) => Effect.Effect<void, CheckpointServiceV2Error>;
   readonly materializeBaselineCheckpoint: (input: {
     readonly scope: OrchestrationV2CheckpointScope;
     readonly ordinalWithinScope: number;
     /** The run materializing the baseline: its root node, and when it was requested. */
     readonly nodeId: NodeId;
     readonly capturedAt: DateTime.Utc;
-    /** Records a missing checkpoint without touching git, for side chats sharing a parent's worktree. */
-    readonly forceMissing?: boolean;
   }) => Effect.Effect<OrchestrationV2Checkpoint, CheckpointServiceV2Error>;
   readonly capture: (input: {
     readonly scope: OrchestrationV2CheckpointScope;
@@ -136,16 +78,7 @@ export interface CheckpointServiceV2Shape {
     readonly ordinalWithinScope: number;
     readonly appRunOrdinal: number | null;
     readonly capturedAt: DateTime.Utc;
-    readonly forceMissing?: boolean;
   }) => Effect.Effect<OrchestrationV2Checkpoint, CheckpointServiceV2Error>;
-  readonly restore: (input: {
-    readonly scope: OrchestrationV2CheckpointScope;
-    readonly checkpoint: OrchestrationV2Checkpoint;
-  }) => Effect.Effect<void, CheckpointServiceV2Error>;
-  readonly deleteStaleRefs: (input: {
-    readonly scope: OrchestrationV2CheckpointScope;
-    readonly checkpoints: ReadonlyArray<OrchestrationV2Checkpoint>;
-  }) => Effect.Effect<void, CheckpointServiceV2Error>;
 }
 
 export class CheckpointServiceV2 extends Context.Service<
@@ -216,8 +149,6 @@ function makeCheckpoint(input: {
   readonly ordinalWithinScope: number;
   readonly appRunOrdinal: number | null;
   readonly ref: CheckpointRef;
-  readonly status: OrchestrationV2Checkpoint["status"];
-  readonly files: OrchestrationV2Checkpoint["files"];
   readonly capturedAt: DateTime.Utc;
 }): OrchestrationV2Checkpoint {
   return {
@@ -230,8 +161,9 @@ function makeCheckpoint(input: {
     ordinalWithinScope: input.ordinalWithinScope,
     appRunOrdinal: input.appRunOrdinal,
     ref: input.ref,
-    status: input.status,
-    files: input.files,
+    // Metadata-only checkpoint for conversation rewind; filesystem snapshots are not captured.
+    status: "missing",
+    files: [],
     capturedAt: input.capturedAt,
   };
 }
@@ -239,146 +171,82 @@ function makeCheckpoint(input: {
 export const layer: Layer.Layer<
   CheckpointServiceV2,
   never,
-  CheckpointStore.CheckpointStore | Digest.Digest | IdAllocator.IdAllocatorV2
+  Digest.Digest | IdAllocator.IdAllocatorV2
 > = Layer.effect(
   CheckpointServiceV2,
   Effect.gen(function* () {
-    const checkpointStore = yield* CheckpointStore.CheckpointStore;
     const crypto = yield* Digest.Digest;
     const checkpointRefFor = (input: Parameters<typeof checkpointRefForScopeOrdinal>[0]) =>
       checkpointRefForScopeOrdinal(input).pipe(Effect.provideService(Digest.Digest, crypto));
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
-    const workspaceLocks = yield* KeyedLock.make<string>();
-    const withWorkspaceLock = <A, E, R>(cwd: string, effect: Effect.Effect<A, E, R>) =>
-      workspaceLocks.withLock(cwd, effect);
 
-    const captureTimeouts = yield* Cache.make<string, number>({
-      capacity: 128,
-      lookup: () => Effect.succeed(0),
-    });
-    // Both callers hold the workspace lock; post-turn captures always probe for recovery.
-    const captureWorkspaceCheckpoint = Effect.fn("CheckpointService.captureWorkspaceCheckpoint")(
-      function* (input: CheckpointStore.CaptureCheckpointInput, baseline = false) {
-        const capture = checkpointStore.captureCheckpoint(input);
-        yield* (baseline ? capture.pipe(Effect.timeout(BASELINE_CAPTURE_BUDGET)) : capture).pipe(
-          Effect.tap(() => Cache.invalidate(captureTimeouts, input.cwd)),
-          Effect.tapError((error) =>
-            error._tag === "VcsProcessTimeoutError" || error._tag === "TimeoutError"
-              ? Effect.gen(function* () {
-                  const previous = yield* Cache.get(captureTimeouts, input.cwd);
-                  yield* Cache.set(captureTimeouts, input.cwd, previous + 1);
-                })
-              : Cache.invalidate(captureTimeouts, input.cwd),
-          ),
-        );
-      },
-    );
-
-    // A failed probe is an operational error, not proof that the workspace has no repository.
-    const probeRepository = (scope: OrchestrationV2CheckpointScope) =>
-      checkpointStore.isGitRepository(scope.cwd).pipe(
-        Effect.map((isGit) => (isGit ? ("repository" as const) : ("missing" as const))),
-        Effect.catch((cause) =>
-          Effect.logWarning("orchestration V2 checkpoint repository probe failed", {
-            scopeId: scope.id,
-            cause: String(cause),
-          }).pipe(Effect.as("error" as const)),
-        ),
-      );
-
-    const captureBaseline: CheckpointServiceV2Shape["captureBaseline"] = (input) =>
-      withWorkspaceLock(
-        input.scope.cwd,
-        Effect.gen(function* () {
-          if (!(yield* checkpointStore.isGitRepository(input.scope.cwd))) {
-            return;
-          }
-
+    const materializeBaselineCheckpoint: CheckpointServiceV2Shape["materializeBaselineCheckpoint"] =
+      Effect.fn("CheckpointServiceV2.materializeBaselineCheckpoint")(
+        function* (input) {
           const checkpointRef = yield* checkpointRefFor({
             scopeId: input.scope.id,
             ordinalWithinScope: input.ordinalWithinScope,
           });
-          const exists = yield* checkpointStore.hasCheckpointRef({
-            cwd: input.scope.cwd,
-            checkpointRef,
+          const checkpointId = yield* checkpointIdForScopeOrdinal(idAllocator, {
+            scopeId: input.scope.id,
+            ordinalWithinScope: input.ordinalWithinScope,
           });
-          if (exists) {
-            return;
-          }
-
-          const timeouts = yield* Cache.getOption(captureTimeouts, input.scope.cwd);
-          if (Option.isSome(timeouts) && timeouts.value >= 2) {
-            return yield* Effect.logWarning(
-              "orchestration V2 checkpoint baseline skipped after repeated capture timeouts",
-              { scopeId: input.scope.id, ordinalWithinScope: input.ordinalWithinScope },
-            );
-          }
-
-          yield* captureWorkspaceCheckpoint({ cwd: input.scope.cwd, checkpointRef }, true).pipe(
-            Effect.catchTags({
-              VcsUnsupportedOperationError: () => Effect.void,
-            }),
-          );
-        }),
-      ).pipe(
-        Effect.mapError(
-          (cause) =>
-            new CheckpointBaselineCaptureError({
-              scopeId: input.scope.id,
-              ordinalWithinScope: input.ordinalWithinScope,
-              cause,
-            }),
-        ),
+          return makeCheckpoint({
+            id: checkpointId,
+            scope: input.scope,
+            runId: null,
+            nodeId: input.nodeId,
+            parentCheckpointId: null,
+            ordinalWithinScope: input.ordinalWithinScope,
+            appRunOrdinal: null,
+            ref: checkpointRef,
+            capturedAt: input.capturedAt,
+          });
+        },
+        (effect, input) =>
+          effect.pipe(
+            Effect.mapError(
+              (cause) =>
+                new CheckpointCaptureError({
+                  scopeId: input.scope.id,
+                  cause,
+                }),
+            ),
+          ),
       );
 
-    const materializeBaselineCheckpoint: CheckpointServiceV2Shape["materializeBaselineCheckpoint"] =
-      (input) =>
-        withWorkspaceLock(
-          input.scope.cwd,
-          Effect.gen(function* () {
-            const checkpointRef = yield* checkpointRefFor({
-              scopeId: input.scope.id,
-              ordinalWithinScope: input.ordinalWithinScope,
-            });
-            const checkpointId = yield* checkpointIdForScopeOrdinal(idAllocator, {
-              scopeId: input.scope.id,
-              ordinalWithinScope: input.ordinalWithinScope,
-            });
-            const repository =
-              input.forceMissing === true ? "missing" : yield* probeRepository(input.scope);
-            const status =
-              repository === "repository"
-                ? yield* checkpointStore
-                    .hasCheckpointRef({
-                      cwd: input.scope.cwd,
-                      checkpointRef,
-                    })
-                    .pipe(
-                      Effect.map((exists) => (exists ? ("ready" as const) : ("missing" as const))),
-                      Effect.catch((cause) =>
-                        Effect.logWarning("orchestration V2 baseline ref lookup failed", {
-                          scopeId: input.scope.id,
-                          checkpointRef,
-                          cause: String(cause),
-                        }).pipe(Effect.as("error" as const)),
-                      ),
-                    )
-                : repository;
-            return makeCheckpoint({
-              id: checkpointId,
-              scope: input.scope,
-              runId: null,
-              nodeId: input.nodeId,
-              parentCheckpointId: null,
-              ordinalWithinScope: input.ordinalWithinScope,
-              appRunOrdinal: null,
-              ref: checkpointRef,
-              status,
-              files: [],
-              capturedAt: input.capturedAt,
-            });
-          }),
-        ).pipe(
+    const capture: CheckpointServiceV2Shape["capture"] = Effect.fn("CheckpointServiceV2.capture")(
+      function* (input) {
+        const checkpointId = yield* checkpointIdForScopeOrdinal(idAllocator, {
+          scopeId: input.scope.id,
+          ordinalWithinScope: input.ordinalWithinScope,
+        });
+        const parentCheckpointId =
+          input.ordinalWithinScope > 0
+            ? yield* checkpointIdForScopeOrdinal(idAllocator, {
+                scopeId: input.scope.id,
+                ordinalWithinScope: input.ordinalWithinScope - 1,
+              })
+            : null;
+        const checkpointRef = yield* checkpointRefFor({
+          scopeId: input.scope.id,
+          ordinalWithinScope: input.ordinalWithinScope,
+        });
+
+        return makeCheckpoint({
+          id: checkpointId,
+          scope: input.scope,
+          runId: input.runId,
+          nodeId: input.nodeId,
+          parentCheckpointId,
+          ordinalWithinScope: input.ordinalWithinScope,
+          appRunOrdinal: input.appRunOrdinal,
+          ref: checkpointRef,
+          capturedAt: input.capturedAt,
+        });
+      },
+      (effect, input) =>
+        effect.pipe(
           Effect.mapError(
             (cause) =>
               new CheckpointCaptureError({
@@ -386,238 +254,31 @@ export const layer: Layer.Layer<
                 cause,
               }),
           ),
-        );
+        ),
+    );
 
-    const capture: CheckpointServiceV2Shape["capture"] = (input) =>
-      withWorkspaceLock(
-        input.scope.cwd,
-        Effect.gen(function* () {
-          const checkpointId = yield* checkpointIdForScopeOrdinal(idAllocator, {
-            scopeId: input.scope.id,
-            ordinalWithinScope: input.ordinalWithinScope,
-          });
-          const parentCheckpointId =
-            input.ordinalWithinScope > 0
-              ? yield* checkpointIdForScopeOrdinal(idAllocator, {
-                  scopeId: input.scope.id,
-                  ordinalWithinScope: input.ordinalWithinScope - 1,
-                })
-              : null;
-          const checkpointRef = yield* checkpointRefFor({
-            scopeId: input.scope.id,
-            ordinalWithinScope: input.ordinalWithinScope,
-          });
-          const previousCheckpointRef = yield* checkpointRefFor({
-            scopeId: input.scope.id,
-            ordinalWithinScope: Math.max(0, input.ordinalWithinScope - 1),
-          });
-
-          const repository =
-            input.forceMissing === true ? "missing" : yield* probeRepository(input.scope);
-          if (repository !== "repository") {
-            return makeCheckpoint({
-              id: checkpointId,
-              scope: input.scope,
-              runId: input.runId,
-              nodeId: input.nodeId,
-              parentCheckpointId,
-              ordinalWithinScope: input.ordinalWithinScope,
-              appRunOrdinal: input.appRunOrdinal,
-              ref: checkpointRef,
-              status: repository,
-              files: [],
-              capturedAt: input.capturedAt,
-            });
-          }
-
-          const captureStatus = yield* captureWorkspaceCheckpoint({
-            cwd: input.scope.cwd,
-            checkpointRef,
-            ...(input.ordinalWithinScope > 0 ? { previousCheckpointRef } : {}),
-          }).pipe(
-            Effect.as("ready" as const),
-            Effect.catchTags({
-              VcsUnsupportedOperationError: () => Effect.succeed("missing" as const),
-            }),
-            Effect.catch((cause) =>
-              Effect.logWarning("orchestration V2 checkpoint capture failed", {
-                scopeId: input.scope.id,
-                checkpointRef,
-                cause: String(cause),
-              }).pipe(Effect.as("error" as const)),
-            ),
-          );
-
-          if (captureStatus !== "ready") {
-            return makeCheckpoint({
-              id: checkpointId,
-              scope: input.scope,
-              runId: input.runId,
-              nodeId: input.nodeId,
-              parentCheckpointId,
-              ordinalWithinScope: input.ordinalWithinScope,
-              appRunOrdinal: input.appRunOrdinal,
-              ref: checkpointRef,
-              status: captureStatus,
-              files: [],
-              capturedAt: input.capturedAt,
-            });
-          }
-
-          const previousExists = yield* checkpointStore
-            .hasCheckpointRef({
-              cwd: input.scope.cwd,
-              checkpointRef: previousCheckpointRef,
-            })
-            .pipe(
-              Effect.catch((cause) =>
-                Effect.logWarning("orchestration V2 previous checkpoint ref lookup failed", {
-                  scopeId: input.scope.id,
-                  checkpointRef: previousCheckpointRef,
-                  cause: String(cause),
-                }).pipe(Effect.as(false)),
-              ),
-            );
-          const refs = {
-            cwd: input.scope.cwd,
-            fromCheckpointRef: previousCheckpointRef,
-            toCheckpointRef: checkpointRef,
-          };
-          // A pull or rebase can change thousands of files the turn did not write.
-          const files = previousExists
-            ? yield* Effect.all([
-                checkpointStore.diffCheckpoints({
-                  ...refs,
-                  fallbackFromToHead: false,
-                  ignoreWhitespace: false,
-                  format: "numstat",
-                }),
-                checkpointStore.listAuthoredPaths(refs).pipe(
-                  Effect.catch((cause) =>
-                    Effect.logWarning("orchestration V2 checkpoint authored paths failed", {
-                      scopeId: input.scope.id,
-                      checkpointRef,
-                      cause: String(cause),
-                    }).pipe(Effect.as(null)),
-                  ),
-                ),
-              ]).pipe(
-                Effect.map(([diff, authoredPaths]) =>
-                  parseTurnDiffFilesFromNumstat(diff)
-                    .filter((file) => !isGitImport(file, authoredPaths))
-                    .map((file) => ({
-                      path: file.path,
-                      kind: "modified",
-                      additions: file.additions,
-                      deletions: file.deletions,
-                    })),
-                ),
-                Effect.catch((cause) =>
-                  Effect.logWarning("orchestration V2 checkpoint diff summary failed", {
-                    scopeId: input.scope.id,
-                    checkpointRef,
-                    cause: String(cause),
-                  }).pipe(Effect.as([])),
-                ),
-              )
-            : [];
-
-          return makeCheckpoint({
-            id: checkpointId,
-            scope: input.scope,
-            runId: input.runId,
-            nodeId: input.nodeId,
-            parentCheckpointId,
-            ordinalWithinScope: input.ordinalWithinScope,
-            appRunOrdinal: input.appRunOrdinal,
-            ref: checkpointRef,
-            status: "ready",
-            files,
-            capturedAt: input.capturedAt,
-          });
-        }),
-      ).pipe(
+    const prepareRootRunScope: CheckpointServiceV2Shape["prepareRootRunScope"] = Effect.fn(
+      "CheckpointServiceV2.prepareRootRunScope",
+    )((input) =>
+      makeRootRunScope({
+        idAllocator,
+        ...input,
+      }).pipe(
         Effect.mapError(
           (cause) =>
-            new CheckpointCaptureError({
-              scopeId: input.scope.id,
+            new CheckpointRootScopePrepareError({
+              threadId: input.threadId,
+              runId: input.runId,
               cause,
             }),
         ),
-      );
-
-    const restore: CheckpointServiceV2Shape["restore"] = (input) =>
-      withWorkspaceLock(
-        input.scope.cwd,
-        Effect.gen(function* () {
-          if (input.checkpoint.status !== "ready") {
-            return yield* new CheckpointRestoreError({
-              scopeId: input.scope.id,
-              checkpointId: input.checkpoint.id,
-              cause: `Checkpoint status is ${input.checkpoint.status}.`,
-            });
-          }
-
-          const restored = yield* checkpointStore.restoreCheckpoint({
-            cwd: input.scope.cwd,
-            checkpointRef: input.checkpoint.ref,
-            fallbackToHead: false,
-          });
-          if (!restored) {
-            return yield* new CheckpointRestoreError({
-              scopeId: input.scope.id,
-              checkpointId: input.checkpoint.id,
-              cause: "Checkpoint ref is unavailable.",
-            });
-          }
-        }),
-      ).pipe(
-        Effect.mapError((cause) =>
-          isCheckpointRestoreError(cause)
-            ? cause
-            : new CheckpointRestoreError({
-                scopeId: input.scope.id,
-                checkpointId: input.checkpoint.id,
-                cause,
-              }),
-        ),
-      );
-
-    const deleteStaleRefs: CheckpointServiceV2Shape["deleteStaleRefs"] = (input) =>
-      withWorkspaceLock(
-        input.scope.cwd,
-        checkpointStore.deleteCheckpointRefs({
-          cwd: input.scope.cwd,
-          checkpointRefs: input.checkpoints.map((checkpoint) => checkpoint.ref),
-        }),
-      ).pipe(
-        Effect.mapError(
-          (cause) =>
-            new CheckpointDeleteStaleRefsError({
-              scopeId: input.scope.id,
-              checkpointIds: input.checkpoints.map((checkpoint) => checkpoint.id),
-              cause,
-            }),
-        ),
-      );
+      ),
+    );
 
     return CheckpointServiceV2.of({
-      prepareRootRunScope: (input) =>
-        makeRootRunScope({ ...input, idAllocator }).pipe(
-          Effect.mapError(
-            (cause) =>
-              new CheckpointRootScopePrepareError({
-                threadId: input.threadId,
-                runId: input.runId,
-                cause,
-              }),
-          ),
-        ),
-      captureBaseline,
+      prepareRootRunScope,
       materializeBaselineCheckpoint,
       capture,
-      restore,
-      deleteStaleRefs,
-    } satisfies CheckpointServiceV2Shape);
+    });
   }),
 );

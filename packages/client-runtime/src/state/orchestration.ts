@@ -5,7 +5,6 @@ import {
   type EnvironmentId,
   type ThreadId,
   type OrchestrationV2ThreadLinkMetadata,
-  type OrchestrationGetTurnDiffResult,
   type OrchestrationV2GetTurnItemInput,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -27,7 +26,6 @@ import {
   createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
   createEnvironmentCommand,
-  type QueryAnswerHandler,
 } from "./runtime.ts";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
@@ -44,17 +42,8 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
     readonly shellState?: (
       environmentId: EnvironmentId,
     ) => Atom.Atom<Pick<EnvironmentShellState, "removedAt">>;
-    /** Runs on each turn-range and full-thread diff the server answers. */
-    readonly onCheckpointDiffAnswer?: QueryAnswerHandler<
-      { readonly ignoreWhitespace?: boolean },
-      OrchestrationGetTurnDiffResult
-    >;
   } = {},
 ) {
-  const onCheckpointDiffAnswer =
-    options.onCheckpointDiffAnswer === undefined
-      ? {}
-      : { onAnswer: options.onCheckpointDiffAnswer };
   const shellState = options.shellState;
   const liveTurnItem = createEnvironmentRpcQueryAtomFamily(runtime, {
     label: "environment-data:orchestration:turn-item",
@@ -182,11 +171,6 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
         idleTtlMs: 0,
       }),
     },
-    turnDiff: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:orchestration:turn-diff",
-      tag: ORCHESTRATION_V2_WS_METHODS.getTurnDiff,
-      ...onCheckpointDiffAnswer,
-    }),
     workflowScript: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:workflow-script",
       tag: ORCHESTRATION_V2_WS_METHODS.getWorkflowScript,
@@ -215,11 +199,6 @@ export function createOrchestrationEnvironmentAtoms<R, E>(
       target.input.revision === undefined || target.input.revision === "live"
         ? liveTurnItem(target)
         : settledTurnItem(target),
-    fullThreadDiff: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:orchestration:full-thread-diff",
-      tag: ORCHESTRATION_V2_WS_METHODS.getFullThreadDiff,
-      ...onCheckpointDiffAnswer,
-    }),
     threadContentChanges: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:orchestration:thread-content-changes",
       tag: ORCHESTRATION_V2_WS_METHODS.getThreadContentChanges,
