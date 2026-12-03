@@ -1,4 +1,5 @@
 import type {
+  BotMemoryDistillationOutput,
   BranchNamingOptions,
   ChatAttachment,
   ModelSelection,
@@ -114,10 +115,23 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+export interface BotMemoryDistillationInput {
+  cwd: string;
+  prompt: string;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
+}
+
+export type BotMemoryDistillationResult = BotMemoryDistillationOutput;
+
 export interface ProviderTextGeneration {
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;
+
+  readonly generateBotMemoryDistillation: (
+    input: BotMemoryDistillationInput,
+  ) => Effect.Effect<BotMemoryDistillationResult, TextGenerationError>;
 
   readonly generateCommitMessage: (
     input: CommitMessageGenerationInput,

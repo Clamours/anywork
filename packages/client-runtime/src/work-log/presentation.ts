@@ -667,9 +667,14 @@ function summaryActionPriority(action: ToolGroupAction | T3McpToolSummaryAction)
     case "workflow-stop":
     case "background-wait":
     case "schedule-create":
+    case "schedule-propose":
     case "schedule-update":
     case "schedule-delete":
     case "schedule-run":
+    case "bot-memory-update":
+    case "bot-memory-delete":
+    case "bot-soul-update":
+    case "thread-watch":
     case "thread-configure":
     case "thread-fork":
     case "thread-merge":
@@ -690,6 +695,9 @@ function summaryActionPriority(action: ToolGroupAction | T3McpToolSummaryAction)
     case "attachment-prepare":
     case "attachment-discard":
     case "attachment-send":
+    case "present-files":
+    case "office-document-preview":
+    case "office-document-check":
       return 0;
     case "other":
     case "update":

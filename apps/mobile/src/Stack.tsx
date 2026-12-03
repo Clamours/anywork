@@ -52,6 +52,7 @@ import { ArchivedThreadsRouteScreen } from "./features/archive/ArchivedThreadsRo
 import { ConnectOnboardingRouteScreen } from "./features/cloud/ConnectOnboardingRouteScreen";
 import { AttachmentFileScreen } from "./features/files/AttachmentFileScreen";
 import { ThreadFilesTreeScreen, ThreadFileScreen } from "./features/files/ThreadFilesRouteScreen";
+import { BotsRouteScreen } from "./features/work/BotsRouteScreen";
 import { CustomizeRouteScreen } from "./features/work/CustomizeRouteScreen";
 import { OutputsRouteScreen } from "./features/work/OutputsRouteScreen";
 import { SpacesRouteScreen } from "./features/work/SpacesRouteScreen";
@@ -210,6 +211,7 @@ const ROUTE_TITLES: Readonly<Record<string, string>> = {
   NewTaskBranch: msg("Branch"),
   AddProject: msg("Add project"),
   Spaces: msg("Projects"),
+  Bots: msg("Bots"),
   Outputs: msg("Outputs"),
   ThreadFiles: msg("Files"),
   SettingsLegal: msg("Legal"),
@@ -587,6 +589,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
     Spaces: createNativeStackScreen({
       screen: SpacesRouteScreen,
       linking: "spaces",
+      options: pageRoute({ header: "solid" }),
+    }),
+    Bots: createNativeStackScreen({
+      screen: BotsRouteScreen,
+      linking: "bots",
       options: pageRoute({ header: "solid" }),
     }),
     Outputs: createNativeStackScreen({

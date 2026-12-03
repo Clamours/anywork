@@ -1,11 +1,13 @@
 import * as Schema from "effect/Schema";
 
 import {
+  BotId,
   CommandId,
   ForwardCompatibleArray,
   IsoDateTime,
   ProjectId,
   ScheduledTaskId,
+  ScheduledTaskRunId,
   SecretRef,
   ThreadId,
   TrimmedNonEmptyString,
@@ -247,6 +249,8 @@ export const ScheduledTask = Schema.Struct({
   projectId: ProjectId,
   threadId: Schema.NullOr(ThreadId),
   threadMode: Schema.optional(ScheduledTaskThreadMode),
+  botId: Schema.optional(Schema.NullOr(BotId)),
+  silentUnlessSent: Schema.optional(Schema.Boolean),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -265,6 +269,40 @@ export const ScheduledTask = Schema.Struct({
   blockedByPolicy: Schema.optionalKey(Schema.String),
 });
 export type ScheduledTask = typeof ScheduledTask.Type;
+
+export const ScheduledTaskProposalSchedule = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("interval"),
+    everyMs: ScheduledTaskIntervalMs.check(
+      Schema.isGreaterThanOrEqualTo(MIN_SCHEDULED_TASK_INTERVAL_MS),
+    ).annotate({
+      description: "Min 60000.",
+    }),
+  }),
+  ScheduledTaskFixedTimeSchedule,
+  ScheduledTaskOnceSchedule,
+]);
+export type ScheduledTaskProposalSchedule = typeof ScheduledTaskProposalSchedule.Type;
+
+export const ScheduledTaskProposal = Schema.Struct({
+  proposalId: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  prompt: TrimmedNonEmptyString,
+  rationale: Schema.optional(Schema.String),
+  schedule: ScheduledTaskProposalSchedule,
+  projectId: ProjectId,
+  projectName: Schema.optional(Schema.String),
+  threadId: Schema.NullOr(ThreadId),
+  threadMode: ScheduledTaskThreadMode,
+  botId: Schema.optional(Schema.NullOr(BotId)),
+  botName: Schema.optional(Schema.String),
+  silentUnlessSent: Schema.optional(Schema.Boolean),
+  workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  modelSelection: ModelSelection,
+  runtimeMode: RuntimeMode,
+  interactionMode: ProviderInteractionMode,
+});
+export type ScheduledTaskProposal = typeof ScheduledTaskProposal.Type;
 
 export const ScheduledTaskListInput = Schema.Struct({});
 export type ScheduledTaskListInput = typeof ScheduledTaskListInput.Type;
@@ -293,6 +331,10 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   unbindThread: Schema.optional(Schema.Boolean),
   /** Omitted: keep the stored mode, or derive it from `threadId` for a new or rebound task. */
   threadMode: Schema.optional(ScheduledTaskThreadMode),
+  /** Optional Bot that runs this routine, injecting its soul, memory, and connector policy. */
+  botId: Schema.optional(Schema.NullOr(BotId)),
+  /** When true, runs that do not call `send_to_user` archive quietly instead of flagging attention. */
+  silentUnlessSent: Schema.optional(Schema.Boolean),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
@@ -412,6 +454,39 @@ export const ScheduledTaskRunNowResult = Schema.Struct({
   task: ScheduledTask,
 });
 export type ScheduledTaskRunNowResult = typeof ScheduledTaskRunNowResult.Type;
+
+export const ScheduledTaskRunTrigger = Schema.Literals(["scheduled", "manual", "webhook"]);
+export type ScheduledTaskRunTrigger = typeof ScheduledTaskRunTrigger.Type;
+
+export const ScheduledTaskRunOutcomeStatus = Schema.Literals(["running", "succeeded", "failed"]);
+export type ScheduledTaskRunOutcomeStatus = typeof ScheduledTaskRunOutcomeStatus.Type;
+
+export const ScheduledTaskRunRecord = Schema.Struct({
+  id: ScheduledTaskRunId,
+  taskId: ScheduledTaskId,
+  botId: Schema.NullOr(BotId),
+  threadId: Schema.NullOr(ThreadId),
+  trigger: ScheduledTaskRunTrigger,
+  status: ScheduledTaskRunOutcomeStatus,
+  delivered: Schema.Boolean,
+  deliveredSummary: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+  startedAt: IsoDateTime,
+  completedAt: Schema.NullOr(IsoDateTime),
+});
+export type ScheduledTaskRunRecord = typeof ScheduledTaskRunRecord.Type;
+
+export const ScheduledTaskListRunsInput = Schema.Struct({
+  taskId: Schema.optional(ScheduledTaskId),
+  botId: Schema.optional(BotId),
+  limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
+});
+export type ScheduledTaskListRunsInput = typeof ScheduledTaskListRunsInput.Type;
+
+export const ScheduledTaskListRunsResult = Schema.Struct({
+  runs: ForwardCompatibleArray(ScheduledTaskRunRecord),
+});
+export type ScheduledTaskListRunsResult = typeof ScheduledTaskListRunsResult.Type;
 
 export class ScheduledTaskError extends Schema.TaggedError<ScheduledTaskError>()(
   "ScheduledTaskError",

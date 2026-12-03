@@ -17,6 +17,7 @@ import {
 import { Link, useNavigate } from "@tanstack/react-router";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
 import {
+  BotIcon,
   Clock3Icon,
   FileSpreadsheetIcon,
   FileTextIcon,
@@ -42,6 +43,7 @@ import { useProjects, useQuietThreadShell } from "../../state/entities";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
+import { botsEnvironment } from "../../state/bots";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -54,6 +56,7 @@ import {
 } from "../settings/ScheduledTasksSettings";
 import { scheduleLabel } from "../settings/scheduledTasksSettings.logic";
 import { settingsScopeEnvironmentLabel } from "../settings/settingsScopeAxis";
+import { Alert, AlertDescription } from "../ui/alert";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
@@ -91,6 +94,10 @@ const workScheduledTasksListAtom = environmentAtomList(
   (environmentId) => serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
 );
 
+const workBotsListAtom = environmentAtomList("web-work-scheduled-bots-list", (environmentId) =>
+  botsEnvironment.list({ environmentId, input: { includeArchived: true } }),
+);
+
 const workScheduledTaskWritePermissionsAtom = environmentAtomList(
   "web-work-scheduled-task-write-permissions",
   (environmentId) => serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
@@ -122,6 +129,7 @@ function ScheduledTaskRow(props: {
   readonly timeZone: string | null;
   readonly spaceName: string | null;
   readonly spaceRouteKey: string | null;
+  readonly botName: string | null;
   readonly onEdit: () => void;
 }) {
   const gt = useGT();
@@ -259,20 +267,52 @@ function ScheduledTaskRow(props: {
                 {messages(RUN_STATUS_LABELS[props.task.lastRunStatus])}
               </Badge>
             ) : null}
+            {props.task.botId ? (
+              <Badge
+                size="sm"
+                variant="outline"
+                render={
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetBotId = props.task.botId;
+                      if (!targetBotId) return;
+                      void navigate({
+                        to: "/bots",
+                        search: { bot: targetBotId, env: props.environmentId },
+                      });
+                    }}
+                  />
+                }
+              >
+                <BotIcon aria-hidden />
+                <span>{props.botName ?? gt("Bot")}</span>
+              </Badge>
+            ) : null}
+            {props.task.silentUnlessSent ? (
+              <Badge size="sm" variant="outline">
+                <T>Quiet</T>
+              </Badge>
+            ) : null}
             {props.spaceName ? (
               props.spaceRouteKey ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void navigate({
-                      to: "/projects/$projectKey",
-                      params: { projectKey: props.spaceRouteKey! },
-                    })
+                <Badge
+                  size="sm"
+                  variant="outline"
+                  render={
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void navigate({
+                          to: "/projects/$projectKey",
+                          params: { projectKey: props.spaceRouteKey! },
+                        })
+                      }
+                    />
                   }
-                  className="cursor-pointer rounded-full border border-border/55 bg-background/70 px-2 py-0.5 text-2xs font-medium text-muted-foreground transition-colors hover:border-border hover:text-foreground"
                 >
                   {props.spaceName}
-                </button>
+                </Badge>
               ) : (
                 <Badge size="sm" variant="outline">
                   {props.spaceName}
@@ -290,7 +330,7 @@ function ScheduledTaskRow(props: {
           </p>
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-0.5 text-2xs text-muted-foreground">
             {props.task.blockedByPolicy !== undefined ? (
-              <span className="text-warning">{props.task.blockedByPolicy}</span>
+              <span className="text-warning-foreground">{props.task.blockedByPolicy}</span>
             ) : !props.task.enabled ? (
               <span>
                 <T>Paused</T>
@@ -327,7 +367,7 @@ function ScheduledTaskRow(props: {
         <div className="flex shrink-0 items-center gap-2">
           {!isWebhook ? (
             <Button
-              size="sm-pill"
+              size="xs"
               variant="outline"
               disabled={busy || !canOperate}
               onClick={() => void handleRunNow()}
@@ -424,7 +464,17 @@ export function ScheduledWorkspacePage(props: {
   const connectedEnvIds = connectedEnvironments.map((env) => env.environmentId);
   const connectedEnvKey = environmentIdsKey(connectedEnvIds);
   const taskQueries = useAtomValue(workScheduledTasksListAtom(connectedEnvKey));
+  const botQueries = useAtomValue(workBotsListAtom(connectedEnvKey));
   const writePermissions = useAtomValue(workScheduledTaskWritePermissionsAtom(connectedEnvKey));
+  const botNameByKey = new Map<string, string>();
+  for (let index = 0; index < connectedEnvironments.length; index += 1) {
+    const env = connectedEnvironments[index];
+    const queryResult = botQueries[index];
+    if (!env || queryResult?._tag !== "Success") continue;
+    for (const bot of queryResult.value.bots) {
+      botNameByKey.set(`${env.environmentId}:${bot.id}`, bot.name);
+    }
+  }
   const canWriteByEnvId = new Map<EnvironmentId, boolean>(
     connectedEnvIds.map((envId, index) => [envId, writePermissions[index] === true]),
   );
@@ -775,7 +825,7 @@ export function ScheduledWorkspacePage(props: {
                 onValueChange={setSelectedSpaceFilter}
               />
             ) : null}
-            <Button size="pill" disabled={!canCreateTask} onClick={() => openCreateDialog()}>
+            <Button disabled={!canCreateTask} onClick={() => openCreateDialog()}>
               <T>New task</T>
             </Button>
           </>
@@ -799,26 +849,25 @@ export function ScheduledWorkspacePage(props: {
       ) : null}
 
       {queryErrors.length > 0 ? (
-        <div
-          role="status"
-          className="space-y-1 rounded-2xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-xs text-destructive"
-        >
-          {queryErrors.map((entry) => (
-            <p key={entry.environmentLabel}>
-              {environments.length > 1
-                ? `${entry.environmentLabel}: ${entry.message}`
-                : entry.message}
-            </p>
-          ))}
-        </div>
+        <Alert variant="error">
+          <AlertDescription>
+            {queryErrors.map((entry) => (
+              <p key={entry.environmentLabel}>
+                {environments.length > 1
+                  ? `${entry.environmentLabel}: ${entry.message}`
+                  : entry.message}
+              </p>
+            ))}
+          </AlertDescription>
+        </Alert>
       ) : null}
 
       {environments.length === 0 ? (
         <Empty size="compact">
+          <EmptyMedia variant="icon">
+            <Clock3Icon />
+          </EmptyMedia>
           <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <Clock3Icon />
-            </EmptyMedia>
             <EmptyTitle>
               <T>No environments available</T>
             </EmptyTitle>
@@ -832,16 +881,20 @@ export function ScheduledWorkspacePage(props: {
           <T>Loading scheduled tasks…</T>
         </div>
       ) : filteredTasks.length === 0 ? (
-        <div className="flex flex-col items-center justify-center gap-3 py-14 text-center">
-          <Clock3Icon className="size-10 stroke-1 text-muted-foreground/55" aria-hidden />
-          <p className="text-sm text-muted-foreground">
-            {connectedEnvironments.length === 0 && disconnectedEnvironments.length > 0 ? (
-              <T>Reconnect an environment to view its scheduled tasks.</T>
-            ) : (
-              <T>No scheduled tasks yet</T>
-            )}
-          </p>
-        </div>
+        <Empty size="compact">
+          <EmptyMedia variant="icon">
+            <Clock3Icon />
+          </EmptyMedia>
+          <EmptyHeader>
+            <EmptyTitle>
+              {connectedEnvironments.length === 0 && disconnectedEnvironments.length > 0 ? (
+                <T>Reconnect an environment to view its scheduled tasks.</T>
+              ) : (
+                <T>No scheduled tasks yet</T>
+              )}
+            </EmptyTitle>
+          </EmptyHeader>
+        </Empty>
       ) : (
         <div
           data-testid="scheduled-tasks-list"
@@ -860,6 +913,11 @@ export function ScheduledWorkspacePage(props: {
                 timeZone={row.timeZone}
                 spaceName={spaceInfo?.displayName ?? null}
                 spaceRouteKey={spaceInfo?.routeKey ?? null}
+                botName={
+                  row.task.botId
+                    ? (botNameByKey.get(`${row.environmentId}:${row.task.botId}`) ?? null)
+                    : null
+                }
                 onEdit={() =>
                   setEditorState({
                     environmentId: row.environmentId,

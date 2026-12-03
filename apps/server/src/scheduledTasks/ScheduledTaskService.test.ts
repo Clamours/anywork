@@ -4,9 +4,17 @@ import * as NodeUtil from "node:util";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it, vi } from "@effect/vitest";
 import {
+  BotId,
+  BotSlug,
   CommandId,
+  DEFAULT_BOT_AVATAR,
+  DEFAULT_BOT_CONNECTOR_POLICY,
+  DEFAULT_BOT_TOOLKIT_POLICY,
+  IsoDateTime,
+  type OrchestrationV2ServerCommand,
   ProjectId,
   ProviderInstanceId,
+  RunId,
   ScheduledTaskError,
   ScheduledTaskId,
   type ScheduledTaskUpsertInput,
@@ -34,6 +42,9 @@ import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as BotNotificationService from "../bots/BotNotificationService.ts";
+import * as BotRoutineHooks from "../bots/BotRoutineHooks.ts";
+import * as BotStore from "../bots/BotStore.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 
@@ -1225,4 +1236,292 @@ it.effect("a run interrupted right after it reserves the task does not block the
       assert.equal(yield* Ref.get(launches), 1);
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect(
+  "blocks routines for paused bots and delivers ephemeral bot send_to_user directly without a second LLM turn",
+  () =>
+    Effect.gen(function* () {
+      const launches = yield* Ref.make(0);
+      const launchedMessageIdRef = yield* Ref.make<string | null>(null);
+      const sendToThreadCalls = yield* Ref.make(0);
+      const launchedBotOwnerships = yield* Ref.make<
+        ReadonlyArray<ThreadLaunchService.ThreadLaunchInput["botOwnership"]>
+      >([]);
+      const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2ServerCommand>>([]);
+      const notifications = yield* Ref.make<
+        ReadonlyArray<{
+          readonly botId: BotId;
+          readonly event: string;
+          readonly title: string;
+          readonly message: string;
+          readonly threadId?: ThreadId | null;
+        }>
+      >([]);
+      const delivered = yield* Deferred.make<void>();
+      const ephemeralThreadId = ThreadId.make("thread:bot-ephemeral-run");
+      const primaryThreadId = ThreadId.make("thread:bot-primary-dm");
+      const projectId = ProjectId.make("project:bot-home");
+      const botId = BotId.make("bot:routine-test");
+      const nowIso = IsoDateTime.make("2026-11-30T00:00:00.000Z");
+
+      const mockNotificationsLayer = Layer.mock(BotNotificationService.BotNotificationService)({
+        dispatchEvent: (input) =>
+          Ref.update(notifications, (items) => [...items, input]).pipe(
+            Effect.as({ attempted: 0, succeeded: 0, failed: 0 }),
+          ),
+      });
+
+      const layer = ScheduledTaskService.layer.pipe(
+        Layer.provide(BotRoutineHooks.layer),
+        Layer.provideMerge(BotStore.layer),
+        Layer.provide(
+          Layer.mergeAll(
+            mockNotificationsLayer,
+            ManagedPolicy.layerTest(),
+            Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+              launch: (input) =>
+                Ref.update(launches, (n) => n + 1).pipe(
+                  Effect.andThen(
+                    Ref.update(launchedBotOwnerships, (items) => [...items, input.botOwnership]),
+                  ),
+                  Effect.andThen(
+                    Ref.set(launchedMessageIdRef, input.initialMessage?.messageId ?? null),
+                  ),
+                  Effect.as({
+                    threadId: input.threadId ?? ephemeralThreadId,
+                    resumed: false,
+                  } as never),
+                ),
+            }),
+            Layer.mock(ThreadManagementService.ThreadManagementService)({
+              getThreadShell: (threadId: ThreadId) =>
+                Effect.succeed(threadShell(projectId) as never).pipe(
+                  Effect.map((shell) => ({ ...(shell as object), id: threadId }) as never),
+                ),
+              getProjectThreadRecords: (_thread: unknown, fields: ReadonlyArray<string>) =>
+                Effect.gen(function* () {
+                  if (fields.includes("runs")) {
+                    const msgId = yield* Ref.get(launchedMessageIdRef);
+                    return {
+                      runs: [{ id: RunId.make("run:ephemeral-1"), userMessageId: msgId ?? "" }],
+                    } as never;
+                  }
+                  return {
+                    turnItems: [
+                      {
+                        type: "dynamic_tool",
+                        toolName: "send_to_user",
+                        output: { sentMessage: "Upstream merged 2 breaking PRs." },
+                      },
+                      {
+                        type: "dynamic_tool",
+                        toolName: "propose_scheduled_task",
+                        output: {
+                          scheduledTaskProposal: {
+                            proposalId: "proposal:track-prs",
+                            title: "Track upstream breaking PRs",
+                            prompt: "Monitor upstream PRs daily and report regressions.",
+                            schedule: { type: "fixed_time", timeOfDay: "09:00" },
+                            projectId,
+                            threadId: null,
+                            threadMode: "new_thread",
+                            botId,
+                            silentUnlessSent: true,
+                            workspaceStrategy: { type: "root" },
+                            modelSelection: {
+                              instanceId: ProviderInstanceId.make("codex"),
+                              model: "gpt-5.4",
+                            },
+                            runtimeMode: "full-access",
+                            interactionMode: "default",
+                          },
+                        },
+                      },
+                    ],
+                  } as never;
+                }),
+              waitForThread: () =>
+                Effect.succeed({
+                  run: { id: RunId.make("run:ephemeral-1"), status: "completed" },
+                } as never),
+              sendToThread: () =>
+                Ref.update(sendToThreadCalls, (n) => n + 1).pipe(Effect.as({} as never)),
+              dispatch: (command: OrchestrationV2ServerCommand) =>
+                Ref.update(dispatched, (items) => [...items, command]).pipe(
+                  Effect.tap(() =>
+                    command.type === "thread.archive"
+                      ? Deferred.succeed(delivered, undefined)
+                      : Effect.void,
+                  ),
+                  Effect.as({ sequence: 1 } as never),
+                ),
+            }),
+            Layer.mock(SecretRequests.SecretRequests)({}),
+            Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+              namedProjectsRoot: "/projects",
+              isScratchProject: () => Effect.succeed(false),
+            }),
+            NodeCrypto.layer,
+            Layer.succeed(Scheduler.Scheduler, { register: () => Effect.void }),
+          ),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const bots = yield* BotStore.BotStore;
+        const service = yield* ScheduledTaskService.ScheduledTaskService;
+
+        yield* bots.upsert({
+          id: botId,
+          slug: BotSlug.make("watcher-bot"),
+          name: "Watcher Bot",
+          description: "",
+          avatar: DEFAULT_BOT_AVATAR,
+          status: "paused",
+          homeProjectId: projectId,
+          managedWorkspaceProjectId: projectId,
+          primaryThreadId,
+          lastReadAt: null,
+          modelSelection: null,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          connectorPolicy: DEFAULT_BOT_CONNECTOR_POLICY,
+          toolkitPolicy: DEFAULT_BOT_TOOLKIT_POLICY,
+          isolateNativeMcp: true,
+          autoMemory: true,
+          browserProfileId: null,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+
+        const { task } = yield* service.upsert({
+          id: ScheduledTaskId.make("task:bot-routine-check"),
+          title: "Upstream check",
+          prompt: "Check upstream changes",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId,
+          threadId: null,
+          threadMode: "new_thread",
+          botId,
+          silentUnlessSent: true,
+          workspaceStrategy: { type: "root" },
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+
+        // 1. Paused bot refuses routine execution and launches nothing.
+        const blocked = yield* service.runNow({ id: task.id }).pipe(Effect.flip);
+        assert.include(blocked.message, "paused or archived");
+        assert.equal(yield* Ref.get(launches), 0);
+
+        // 2. Resuming bot allows routine execution; ephemeral send_to_user delivers directly
+        //    to primaryThreadId via thread.assistant-message.append with 0 sendToThread relay calls.
+        yield* bots.setStatus(botId, "active");
+        const runRecorded = yield* service.subscribeList().pipe(
+          Stream.mapEffect(() => service.listRuns({ botId })),
+          Stream.filter(({ runs }) => runs.some((run) => run.status === "succeeded")),
+          Stream.runHead,
+          Effect.forkChild,
+        );
+        const launched = yield* service.runNow({ id: task.id });
+        assert.isNotNull(launched.threadId);
+        assert.equal(yield* Ref.get(launches), 1);
+
+        yield* Deferred.await(delivered);
+        const recordedHead = yield* Fiber.join(runRecorded);
+        const recordedRuns = Option.isSome(recordedHead) ? recordedHead.value.runs : [];
+        const commands = yield* Ref.get(dispatched);
+        const appended = commands.find(
+          (command) => command.type === "thread.assistant-message.append",
+        );
+        assert.isDefined(appended);
+        if (appended?.type === "thread.assistant-message.append") {
+          assert.equal(appended.threadId, primaryThreadId);
+          assert.equal(appended.text, "Upstream merged 2 breaking PRs.");
+          assert.equal(appended.scheduledTaskId, task.id);
+          assert.equal(appended.toolOutputs?.length, 1);
+          assert.equal(appended.toolOutputs?.[0]?.toolName, "propose_scheduled_task");
+          assert.equal(appended.toolOutputs?.[0]?.title, "Track upstream breaking PRs");
+        }
+        assert.equal(yield* Ref.get(sendToThreadCalls), 0);
+
+        // 3. Ephemeral routine thread was archived and Run History records the delivered summary.
+        const archivedCmd = commands.find(
+          (command) => command.type === "thread.archive" && command.threadId === launched.threadId,
+        );
+        assert.isDefined(archivedCmd);
+        assert.equal(recordedRuns.length, 1);
+        assert.equal(recordedRuns[0]?.taskId, task.id);
+        assert.equal(recordedRuns[0]?.threadId, launched.threadId);
+        assert.equal(recordedRuns[0]?.status, "succeeded");
+        assert.equal(recordedRuns[0]?.delivered, true);
+        assert.equal(recordedRuns[0]?.deliveredSummary, "Upstream merged 2 breaking PRs.");
+        assert.deepEqual(yield* Ref.get(launchedBotOwnerships), [{ botId, role: "scheduled" }]);
+        assert.deepEqual(yield* Ref.get(notifications), [
+          {
+            botId,
+            event: "routine_report",
+            title: "Upstream check",
+            message: "Upstream merged 2 breaking PRs.",
+            threadId: primaryThreadId,
+          },
+        ]);
+
+        // 4. syncBotModelSelection updates routines tracking the previous bot model while leaving
+        //    routines with a customized model untouched.
+        const customModel = {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-haiku-4-5",
+        };
+        const { task: customTask } = yield* service.upsert({
+          id: ScheduledTaskId.make("task:bot-routine-custom-model"),
+          title: "Custom model check",
+          prompt: "Run with Haiku",
+          enabled: true,
+          schedule: { type: "interval", everyMs: 60_000 },
+          projectId,
+          threadId: null,
+          threadMode: "new_thread",
+          botId,
+          silentUnlessSent: true,
+          workspaceStrategy: { type: "root" },
+          modelSelection: customModel,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        const nextModel = {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-sonnet-4-6",
+        };
+        const syncedCount = yield* service.syncBotModelSelection({
+          botId,
+          previousModelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-5.4",
+          },
+          nextModelSelection: nextModel,
+        });
+        assert.equal(syncedCount, 1);
+        const { tasks: afterSync } = yield* service.list();
+        assert.deepEqual(
+          afterSync.find((entry) => entry.id === task.id)?.modelSelection,
+          nextModel,
+        );
+        assert.deepEqual(
+          afterSync.find((entry) => entry.id === customTask.id)?.modelSelection,
+          customModel,
+        );
+
+        // 5. deleteForBot removes all routines and run history bound to the bot.
+        const removedTasks = yield* service.deleteForBot(botId);
+        assert.equal(removedTasks, 2);
+        const { tasks: afterDelete } = yield* service.list();
+        assert.equal(afterDelete.filter((entry) => entry.botId === botId).length, 0);
+        const { runs: runsAfterDelete } = yield* service.listRuns({ botId });
+        assert.equal(runsAfterDelete.length, 0);
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

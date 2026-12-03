@@ -23,7 +23,7 @@ import {
   deliverableFileNameOf,
   type DeliverableCategory,
 } from "@t3tools/shared/deliverables";
-import { filePreviewKind, officePreviewKind } from "@t3tools/shared/filePreview";
+import { filePreviewKind } from "@t3tools/shared/filePreview";
 import { isHttpDocumentUrl, normalizeLocalDocumentPath } from "@t3tools/shared/officeToolSummary";
 import { isHostPath } from "@t3tools/shared/path";
 import { useNavigate } from "@tanstack/react-router";
@@ -42,6 +42,7 @@ import {
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
 import { useProjects } from "../state/entities";
+import { useAllEnvironmentBotTriage } from "../state/bots";
 import { environmentAtomList, environmentIdsKey } from "../state/environmentAtomList";
 import {
   useEnvironmentProviders,
@@ -65,6 +66,7 @@ import {
 } from "./CommandPalette.logic";
 import { scheduleLabel } from "./settings/scheduledTasksSettings.logic";
 import { settingsScopeEnvironmentLabel } from "./settings/settingsScopeAxis";
+import { BotAvatar } from "./work/BotAvatar";
 import { SkillIcon } from "./work/SkillIcon";
 import { isScratchSpaceGroup } from "./work/workOutputModel";
 
@@ -73,6 +75,12 @@ const MAX_SEARCH_FILE_SPACES = 8;
 const EMPTY_FILE_ENTRIES_LIMIT = 12;
 const SEARCH_FILE_ENTRIES_LIMIT = 16;
 const FILE_SEARCH_DEBOUNCE_MS = 120;
+const MAX_SEARCH_TERM_LENGTH = 256;
+const MAX_SEARCH_ARRAY_TERMS = 24;
+
+function truncateSearchTerm(value: string, maxLength = MAX_SEARCH_TERM_LENGTH): string {
+  return value.length > maxLength ? value.slice(0, maxLength) : value;
+}
 
 const paletteScheduledTasksAtom = environmentAtomList(
   "web-palette-scheduled-tasks",
@@ -165,6 +173,7 @@ function buildPaletteFileRecords(input: {
     const parentDir = slash === -1 ? "" : filePath.slice(0, slash);
     const previewKind = filePreviewKind({ name: filePath });
     const deliverableCategory =
+      tracked?.category ??
       classifyDeliverableCategory(filePath, previewKind) ??
       (tracked?.hostApp ? deliverableCategoryForHostApp(tracked.hostApp) : null);
     records.push({
@@ -205,6 +214,7 @@ function buildPaletteFileRecords(input: {
     const extSource = output.title?.trim() || output.relativePath;
     const previewKind = filePreviewKind({ name: extSource });
     const deliverableCategory =
+      output.category ??
       classifyDeliverableCategory(extSource, previewKind) ??
       deliverableCategoryForHostApp(output.hostApp);
     records.push({
@@ -244,9 +254,13 @@ function PaletteSpaceFilesLoader(props: {
   const messages = useMessages();
   const access = useFilesystemReadAccess(props.space.environmentId, messages);
   const ready = access.canReadFiles;
+  const entriesQueryAtom =
+    props.searchQuery.length > 0
+      ? projectEnvironment.searchEntriesLive
+      : projectEnvironment.searchEntries;
   const entriesQuery = useEnvironmentQuery(
     ready
-      ? projectEnvironment.searchEntries({
+      ? entriesQueryAtom({
           environmentId: props.space.environmentId,
           input: {
             cwd: props.space.workspaceRoot,
@@ -346,12 +360,12 @@ export function useCommandPaletteWorkItems(input: {
     });
 
   const maxSpaces =
-    input.category === "files" || rawQuery.length > 0
+    input.category === "files" || debouncedFileQuery.length > 0
       ? MAX_SEARCH_FILE_SPACES
       : MAX_EMPTY_FILE_SPACES;
   const scannedSpaces = loadFiles ? spaceTargets.slice(0, maxSpaces) : [];
   const fileEntriesLimit =
-    rawQuery.length > 0 ? SEARCH_FILE_ENTRIES_LIMIT : EMPTY_FILE_ENTRIES_LIMIT;
+    debouncedFileQuery.length > 0 ? SEARCH_FILE_ENTRIES_LIMIT : EMPTY_FILE_ENTRIES_LIMIT;
 
   const [fileBucketsByKey, setFileBucketsByKey] = useState<
     Readonly<Record<string, SpaceFileBucket>>
@@ -404,7 +418,7 @@ export function useCommandPaletteWorkItems(input: {
     const localPath =
       normalizeLocalDocumentPath(record.documentUrl) ??
       (isHostPath(record.path) ? record.path : null);
-    if (localPath && officePreviewKind({ name: localPath }) !== null) {
+    if (localPath && filePreviewKind({ name: localPath }) !== "unsupported") {
       await navigate({
         to: "/projects/$projectKey",
         params: { projectKey: record.routeProjectKey },
@@ -498,7 +512,10 @@ export function useCommandPaletteWorkItems(input: {
   });
 
   // Scheduled tasks across all connected environments.
-  const loadTasks = input.enabled && (input.category === "all" || input.category === "tasks");
+  // Empty "all" view does not display tasks, so load lazily on search or tasks tab.
+  const loadTasks =
+    input.enabled &&
+    (input.category === "tasks" || (input.category === "all" && debouncedFileQuery.length > 0));
   const connectedEnvironments = environments.filter(
     (env) => env.connection.phase === "connected" && env.serverConfig !== null,
   );
@@ -544,7 +561,7 @@ export function useCommandPaletteWorkItems(input: {
             value: `scheduled-task:${env.environmentId}:${task.id}`,
             searchTerms: [
               task.title,
-              task.prompt,
+              truncateSearchTerm(task.prompt),
               spaceName ?? "",
               scheduleText,
               envLabel ?? "",
@@ -570,7 +587,10 @@ export function useCommandPaletteWorkItems(input: {
     : [];
 
   // Skills, MCP connectors, and installed plugins.
-  const loadSkills = input.enabled && (input.category === "all" || input.category === "skills");
+  // Empty "all" view does not display skills/connectors, so load lazily on search or skills tab.
+  const loadSkills =
+    input.enabled &&
+    (input.category === "skills" || (input.category === "all" && debouncedFileQuery.length > 0));
   const activeEnvId =
     primaryEnvironmentId ??
     connectedEnvironments[0]?.environmentId ??
@@ -635,7 +655,7 @@ export function useCommandPaletteWorkItems(input: {
             skill.displayName,
             skill.slug,
             `/${skill.slug}`,
-            skill.description,
+            truncateSearchTerm(skill.description),
             skill.pluginId ?? "",
           ].filter((term) => term.length > 0),
           title: skill.displayName,
@@ -685,7 +705,7 @@ export function useCommandPaletteWorkItems(input: {
               displayName,
               entry.skill.name,
               `/${entry.skill.name}`,
-              desc,
+              truncateSearchTerm(desc),
               ...entry.providers.map((provider) => provider.providerDisplayName),
             ].filter((term) => term.length > 0),
             title: displayName,
@@ -733,8 +753,8 @@ export function useCommandPaletteWorkItems(input: {
             searchTerms: [
               connector.name,
               connector.id,
-              connector.description ?? "",
-              ...connector.tools.map((tool) => tool.name),
+              truncateSearchTerm(connector.description ?? ""),
+              ...connector.tools.slice(0, MAX_SEARCH_ARRAY_TERMS).map((tool) => tool.name),
             ].filter((term) => term.length > 0),
             title: connector.name,
             description: [status, connector.description ?? null]
@@ -764,8 +784,8 @@ export function useCommandPaletteWorkItems(input: {
             searchTerms: [
               pkg.name,
               pkg.id,
-              pkg.description,
-              ...pkg.skills.map((skill) => skill.slug),
+              truncateSearchTerm(pkg.description),
+              ...pkg.skills.slice(0, MAX_SEARCH_ARRAY_TERMS).map((skill) => skill.slug),
             ].filter((term) => term.length > 0),
             title: pkg.name,
             description: [summary, pkg.description || null]
@@ -787,10 +807,71 @@ export function useCommandPaletteWorkItems(input: {
       ]
     : [];
 
+  const botTriage = useAllEnvironmentBotTriage();
+  const environmentLabelById = new Map<EnvironmentId, string>();
+  if (environments.length > 1) {
+    for (const env of environments) {
+      environmentLabelById.set(env.environmentId, settingsScopeEnvironmentLabel(env, environments));
+    }
+  }
+  const allBotEntries = [...botTriage.active, ...botTriage.paused, ...botTriage.archived];
+  const botSearchItems: CommandPaletteActionItem[] = allBotEntries.map(
+    (entry): CommandPaletteActionItem => {
+      const envLabel = environmentLabelById.get(entry.environmentId) ?? null;
+      const statusLabel =
+        entry.bot.status === "archived"
+          ? gt("Archived")
+          : entry.bot.status === "paused"
+            ? gt("Paused")
+            : entry.needsAttention
+              ? gt("Needs attention")
+              : entry.isRunning
+                ? gt("Working…")
+                : entry.isUnread
+                  ? gt("Unread")
+                  : null;
+      const description = [
+        `@${entry.bot.slug}`,
+        statusLabel,
+        entry.bot.description.trim() || null,
+        envLabel,
+      ]
+        .filter((part): part is string => Boolean(part))
+        .join(" · ");
+      return {
+        kind: "action",
+        value: `bot:${entry.environmentId}:${entry.bot.id}`,
+        searchTerms: [
+          entry.bot.name,
+          entry.bot.slug,
+          `@${entry.bot.slug}`,
+          truncateSearchTerm(entry.bot.description),
+          envLabel ?? "",
+          "bot",
+        ].filter((term) => term.length > 0),
+        title: entry.bot.name,
+        description,
+        icon: (
+          <BotAvatar avatar={entry.bot.avatar} size="xs" dimmed={entry.bot.status !== "active"} />
+        ),
+        run: async () => {
+          await navigate({
+            to: "/bots",
+            search: {
+              bot: entry.bot.id,
+              env: entry.environmentId,
+            },
+          });
+        },
+      };
+    },
+  );
+
   return {
     fileLoaders,
     fileSearchItems,
     isFilesPending,
+    botSearchItems,
     taskSearchItems,
     skillSearchItems,
     connectorSearchItems,

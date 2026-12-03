@@ -4,6 +4,7 @@ import * as Option from "effect/Option";
 import { describe, expect, it } from "vite-plus/test";
 
 import { PrimaryConnectionTarget } from "../connection/model.ts";
+import { projectKey } from "./entities.ts";
 import { createEnvironmentProjectAtoms } from "./projectEntities.ts";
 import { v2Project, v2ShellSnapshot } from "./orchestrationV2TestFixtures.ts";
 
@@ -26,8 +27,12 @@ function makeHarness(withConfig = true) {
     }),
   );
   const configAtom = Atom.family((_environmentId: EnvironmentId) =>
-    Atom.make<(Pick<ServerConfig, "scratchWorkspaceRoot"> & { revision?: number }) | null>(null),
+    Atom.make<
+      | (Pick<ServerConfig, "scratchWorkspaceRoot" | "botWorkspacesRoot"> & { revision?: number })
+      | null
+    >(null),
   );
+  const hiddenBotWorkspaceKeysAtom = Atom.make(new Set<string>() as ReadonlySet<string>);
   const catalogValueAtom = Atom.make({
     isReady: true,
     entries: new Map(
@@ -50,8 +55,16 @@ function makeHarness(withConfig = true) {
     catalogValueAtom,
     snapshotAtom,
     ...(withConfig ? { serverConfigValueAtom: configAtom } : {}),
+    hiddenBotWorkspaceKeysAtom,
   });
-  return { registry: AtomRegistry.make(), projects, configAtom, snapshotAtom, catalogValueAtom };
+  return {
+    registry: AtomRegistry.make(),
+    projects,
+    configAtom,
+    snapshotAtom,
+    catalogValueAtom,
+    hiddenBotWorkspaceKeysAtom,
+  };
 }
 
 describe("project scratch identity", () => {
@@ -116,6 +129,75 @@ describe("project scratch identity", () => {
 
       registry.set(configAtom(environmentId), null);
       expect(registry.get(projects.projectsAtom).every((project) => !project.isScratch)).toBe(true);
+    } finally {
+      registry.dispose();
+    }
+  });
+
+  it("hides bot workspaces matched by botWorkspacesRoot or fallback keys while preserving point reads", () => {
+    const { registry, projects, configAtom, snapshotAtom, hiddenBotWorkspaceKeysAtom } =
+      makeHarness();
+    const botRootProjectId = ProjectId.make("bot-workspace-by-root");
+    const legacyBotProjectId = ProjectId.make("bot-workspace-legacy");
+    const userProjectId = ProjectId.make("user-repo");
+    try {
+      registry.set(snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        projects: [
+          {
+            ...v2Project,
+            id: userProjectId,
+            title: "User Repo",
+            workspaceRoot: "/repos/user-repo",
+          },
+          {
+            ...v2Project,
+            id: botRootProjectId,
+            title: "Upstream Bot",
+            workspaceRoot: "/state/bots/workspaces/upstream-bot",
+          },
+          {
+            ...v2Project,
+            id: legacyBotProjectId,
+            title: "Legacy Bot",
+            workspaceRoot: "/projects/legacy-bot",
+          },
+        ],
+      });
+      registry.set(configAtom(environmentId), {
+        botWorkspacesRoot: "/state/bots/workspaces",
+      });
+      registry.set(
+        hiddenBotWorkspaceKeysAtom,
+        new Set([projectKey({ environmentId, projectId: legacyBotProjectId })]),
+      );
+
+      const listed = registry
+        .get(projects.projectsAtom)
+        .filter((project) => project.environmentId === environmentId);
+      expect(listed.map((project) => project.id)).toEqual([userProjectId]);
+
+      const all = registry
+        .get(projects.allProjectsAtom)
+        .filter((project) => project.environmentId === environmentId);
+      expect(all.map((project) => project.id)).toEqual([
+        userProjectId,
+        botRootProjectId,
+        legacyBotProjectId,
+      ]);
+
+      expect(
+        registry.get(projects.projectAtom({ environmentId, projectId: botRootProjectId }))
+          ?.isBotWorkspace,
+      ).toBe(true);
+      expect(
+        registry.get(projects.projectAtom({ environmentId, projectId: legacyBotProjectId }))
+          ?.isBotWorkspace,
+      ).toBe(true);
+      expect(
+        registry.get(projects.projectAtom({ environmentId, projectId: userProjectId }))
+          ?.isBotWorkspace,
+      ).toBeUndefined();
     } finally {
       registry.dispose();
     }

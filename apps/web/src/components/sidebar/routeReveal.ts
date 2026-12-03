@@ -70,7 +70,7 @@ export function useActiveRowReveal(
   return revealRow;
 }
 
-const TOP_LEVEL_WORK_ROUTES = new Set(["/spaces", "/outputs", "/scheduled", "/customize"]);
+const TOP_LEVEL_WORK_ROUTES = new Set(["/spaces", "/bots", "/outputs", "/scheduled", "/customize"]);
 
 /**
  * Derive the route-reveal key for the sidebar. Top-level Work pages produce a

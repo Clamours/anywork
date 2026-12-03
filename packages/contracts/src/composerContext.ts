@@ -10,6 +10,7 @@ import {
   GuestShareId,
   NonNegativeInt,
   PositiveInt,
+  ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
   TurnItemId,
@@ -28,6 +29,7 @@ export const COMPOSER_CONTEXT_KINDS = [
   "mention",
   "skill",
   "thread",
+  "project",
   "environment",
   "response",
 ] as const;
@@ -219,6 +221,20 @@ export const ThreadContextRecord = Schema.Struct({
 export type ThreadContextRecord = typeof ThreadContextRecord.Type;
 
 /**
+ * A project/space attached as context so an agent (or Bot) can inspect its workspace,
+ * list its threads, or launch new work in it without guessing paths.
+ */
+export const ProjectContextRecord = Schema.Struct({
+  ...recordBase,
+  kind: Schema.Literal("project"),
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  title: ContextLabel,
+  workspaceRoot: TrimmedNonEmptyString.check(Schema.isMaxLength(2_048)),
+});
+export type ProjectContextRecord = typeof ProjectContextRecord.Type;
+
+/**
  * One of the user's machines (an AnyWork environment), mentioned so the agent
  * links it or works there. Only identity travels: the agent links it by id,
  * and the user's client supplies its addresses.
@@ -284,6 +300,7 @@ export const KnownComposerContextRecord = Schema.Union([
   MentionContextRecord,
   SkillContextRecord,
   ThreadContextRecord,
+  ProjectContextRecord,
   EnvironmentContextRecord,
   ResponseContextRecord,
 ]);

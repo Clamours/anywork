@@ -1,7 +1,12 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import { type ChatAttachment, type ModelSelection, TextGenerationError } from "@t3tools/contracts";
+import {
+  BotMemoryDistillationOutput,
+  type ChatAttachment,
+  type ModelSelection,
+  TextGenerationError,
+} from "@t3tools/contracts";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
@@ -182,6 +187,17 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
       });
     });
 
+  const generateBotMemoryDistillation: ProviderTextGeneration["generateBotMemoryDistillation"] =
+    Effect.fn(`${name}.generateBotMemoryDistillation`)(function* (input) {
+      return yield* run({
+        operation: "generateBotMemoryDistillation",
+        cwd: input.cwd,
+        prompt: input.prompt,
+        outputSchema: BotMemoryDistillationOutput,
+        modelSelection: input.modelSelection,
+      });
+    });
+
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = Effect.fn(
     `${name}.generateReviewGuide`,
   )(function* (input) {
@@ -201,5 +217,6 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    generateBotMemoryDistillation,
   } satisfies ProviderTextGeneration;
 }

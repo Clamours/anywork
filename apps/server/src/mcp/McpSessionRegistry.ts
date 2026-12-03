@@ -1,4 +1,4 @@
-import { ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { type BotId, type McpConnectorId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -21,7 +21,12 @@ export interface McpCredentialRequest {
   /** False omits the office capability wherever the token is honored. Defaults to full access. */
   readonly officeToolsAvailable?: boolean;
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
+  /** When true, `capabilities` is used verbatim instead of merging default base capabilities. */
+  readonly replaceCapabilities?: boolean;
   readonly subagent?: boolean;
+  readonly botId?: BotId;
+  readonly allowedConnectorIds?: ReadonlySet<McpConnectorId> | null;
+  readonly exposeReadOnlyConnectorToolsDirectly?: boolean;
 }
 
 export interface McpIssuedCredential {
@@ -132,6 +137,19 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
         ...(browserToolsAvailable ? (["preview"] as const) : []),
         ...(officeToolsAvailable ? (["office"] as const) : []),
       ];
+      const capabilities =
+        request.replaceCapabilities === true && request.capabilities !== undefined
+          ? new Set<McpInvocationContext.McpCapability>(request.capabilities)
+          : new Set<McpInvocationContext.McpCapability>([
+              "orchestration",
+              "worktree",
+              "pull-requests",
+              "issues",
+              ...(request.capabilities ?? defaultOptionalCapabilities),
+            ]);
+      if (request.botId !== undefined) {
+        capabilities.add("bot-memory");
+      }
       const scope: McpInvocationContext.McpThreadInvocationScope = {
         environmentId,
         requestNamespace: providerSessionId,
@@ -140,15 +158,16 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           providerSessionId,
           providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
           subagent: request.subagent === true,
+          ...(request.botId !== undefined ? { botId: request.botId } : {}),
         },
         client: undefined,
-        capabilities: new Set<McpInvocationContext.McpCapability>([
-          "orchestration",
-          "worktree",
-          "pull-requests",
-          "issues",
-          ...(request.capabilities ?? defaultOptionalCapabilities),
-        ]),
+        capabilities,
+        ...(request.allowedConnectorIds !== undefined
+          ? { allowedConnectorIds: request.allowedConnectorIds }
+          : {}),
+        ...(request.exposeReadOnlyConnectorToolsDirectly !== undefined
+          ? { exposeReadOnlyConnectorToolsDirectly: request.exposeReadOnlyConnectorToolsDirectly }
+          : {}),
         issuedAt: issuedAlive.wallMs,
       };
       yield* SynchronizedRef.update(state, ({ records }) => {

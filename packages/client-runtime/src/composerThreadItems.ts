@@ -2,6 +2,7 @@ import {
   isListedThreadLineage,
   type EnvironmentId,
   type EnvironmentMachineKind,
+  type ProjectId,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -84,6 +85,94 @@ export function matchComposerThreadItems(
             : resolve(msg("Thread on {machine}", { machine })),
       };
     });
+}
+
+export interface ComposerProjectCandidate {
+  readonly environmentId: EnvironmentId;
+  readonly id: ProjectId;
+  readonly title: string;
+  readonly workspaceRoot: string;
+  readonly archivedAt?: string | null | undefined;
+  readonly isScratch?: true | undefined;
+}
+
+export interface ComposerProjectItem {
+  readonly id: string;
+  readonly type: "project";
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly workspaceRoot: string;
+  readonly label: string;
+  readonly description: string;
+}
+
+const COMPOSER_PROJECT_RESULT_LIMIT = 5;
+
+/**
+ * Projects to reference from the composer `@` picker so agents and Bots can inspect
+ * or coordinate work across projects without switching threads.
+ */
+export function matchComposerProjectItems(
+  input: {
+    projects: ReadonlyArray<ComposerProjectCandidate>;
+    environmentId: EnvironmentId;
+    linkedEnvironments: ReadonlyMap<EnvironmentId, string>;
+    excludeProjectId?: ProjectId | null;
+    query: string;
+  },
+  resolve: MFunctionType = mFallback,
+): ComposerProjectItem[] {
+  const query = foldSearchQuery(input.query);
+  if (query.length === 0) return [];
+  const matches: Array<{ readonly project: ComposerProjectCandidate; readonly rank: number }> = [];
+  for (const project of input.projects) {
+    if (project.archivedAt != null || project.isScratch === true) continue;
+    if (
+      project.environmentId !== input.environmentId &&
+      !input.linkedEnvironments.has(project.environmentId)
+    ) {
+      continue;
+    }
+    if (
+      input.excludeProjectId != null &&
+      project.environmentId === input.environmentId &&
+      project.id === input.excludeProjectId
+    ) {
+      continue;
+    }
+    const nameLower = foldSearchQuery(project.title);
+    const cwdLower = foldSearchQuery(project.workspaceRoot);
+    let rank = -1;
+    if (nameLower === query) rank = 3;
+    else if (nameLower.startsWith(query)) rank = 2;
+    else if (nameLower.includes(query)) rank = 1;
+    else if (cwdLower.includes(query)) rank = 0;
+    if (rank >= 0) {
+      matches.push({ project, rank });
+    }
+  }
+  matches.sort(
+    (left, right) =>
+      right.rank - left.rank || left.project.title.localeCompare(right.project.title),
+  );
+  return matches.slice(0, COMPOSER_PROJECT_RESULT_LIMIT).map(({ project }) => {
+    const machine =
+      project.environmentId === input.environmentId
+        ? undefined
+        : input.linkedEnvironments.get(project.environmentId);
+    return {
+      id: `project:${project.environmentId}:${project.id}`,
+      type: "project",
+      environmentId: project.environmentId,
+      projectId: project.id,
+      workspaceRoot: project.workspaceRoot,
+      label: project.title,
+      description:
+        machine === undefined
+          ? resolve(msg("Project", { $context: "noun, search result type" }))
+          : resolve(msg("Project on {machine}", { machine })),
+    };
+  });
 }
 
 export interface ComposerEnvironmentCandidate {

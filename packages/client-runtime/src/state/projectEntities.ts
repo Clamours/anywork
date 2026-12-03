@@ -10,7 +10,7 @@ import { Atom } from "effect/reactivity";
 
 import type { EnvironmentProject } from "./models.ts";
 import { scopeProject } from "./models.ts";
-import { isScratchProject } from "./projects.ts";
+import { isBotWorkspaceProject, isScratchProject } from "./projects.ts";
 import { type EnvironmentCatalogState, enabledEnvironmentIds } from "./connections.ts";
 import { arrayElementsEqual, parseProjectKey, projectKey, projectRefsEqual } from "./entities.ts";
 
@@ -24,7 +24,9 @@ export function createEnvironmentProjectAtoms(input: {
   ) => Atom.Atom<OrchestrationV2ShellSnapshot | null>;
   readonly serverConfigValueAtom?: (
     environmentId: EnvironmentId,
-  ) => Atom.Atom<Pick<ServerConfig, "scratchWorkspaceRoot"> | null>;
+  ) => Atom.Atom<Pick<ServerConfig, "scratchWorkspaceRoot" | "botWorkspacesRoot"> | null>;
+  /** Legacy fallback keys (`projectKey`) for Bot managed workspaces created before `botWorkspacesRoot`. */
+  readonly hiddenBotWorkspaceKeysAtom?: Atom.Atom<ReadonlySet<string>>;
 }) {
   const environmentProjectsAtom = Atom.family((environmentId: EnvironmentId) =>
     Atom.make(
@@ -62,28 +64,38 @@ export function createEnvironmentProjectAtoms(input: {
     const ref = parseProjectKey(key);
     let previousSource: OrchestrationProjectShell | null = null;
     let previousIsScratch = false;
+    let previousIsBotWorkspace = false;
     let previousValue: EnvironmentProject | null = null;
     return Atom.make((get) => {
       const source = get(environmentProjectIndexAtom(ref.environmentId)).get(ref.projectId) ?? null;
+      const serverConfig = input.serverConfigValueAtom
+        ? get(input.serverConfigValueAtom(ref.environmentId))
+        : null;
       const scratch =
+        source !== null && isScratchProject(source, serverConfig?.scratchWorkspaceRoot);
+      const legacyHiddenBot =
+        input.hiddenBotWorkspaceKeysAtom !== undefined &&
+        get(input.hiddenBotWorkspaceKeysAtom).has(key);
+      const botWorkspace =
         source !== null &&
-        isScratchProject(
-          source,
-          input.serverConfigValueAtom
-            ? get(input.serverConfigValueAtom(ref.environmentId))?.scratchWorkspaceRoot
-            : null,
-        );
-      if (source === previousSource && scratch === previousIsScratch) {
+        (legacyHiddenBot || isBotWorkspaceProject(source, serverConfig?.botWorkspacesRoot));
+      if (
+        source === previousSource &&
+        scratch === previousIsScratch &&
+        botWorkspace === previousIsBotWorkspace
+      ) {
         return previousValue;
       }
       previousSource = source;
       previousIsScratch = scratch;
+      previousIsBotWorkspace = botWorkspace;
       previousValue =
         source === null
           ? null
           : {
               ...scopeProject(ref.environmentId, source),
               ...(scratch ? { isScratch: true as const } : {}),
+              ...(botWorkspace ? { isBotWorkspace: true as const } : {}),
             };
       return previousValue;
     }).pipe(Atom.withLabel(`environment-project:${key}`));
@@ -102,12 +114,24 @@ export function createEnvironmentProjectAtoms(input: {
     return refs;
   }).pipe(Atom.withLabel("environment-project-refs"));
 
-  let previousProjects: ReadonlyArray<EnvironmentProject> = [];
-  const projectsAtom = Atom.make((get) => {
+  let previousAllProjects: ReadonlyArray<EnvironmentProject> = [];
+  const allProjectsAtom = Atom.make((get) => {
     const next = get(projectRefsAtom).flatMap((ref) => {
       const project = get(projectAtomFamily(projectKey(ref)));
       return project === null ? [] : [project];
     });
+    if (arrayElementsEqual(previousAllProjects, next)) {
+      return previousAllProjects;
+    }
+    previousAllProjects = next;
+    return previousAllProjects;
+  }).pipe(Atom.withLabel("environment-all-project-list"));
+
+  /** User-facing project list, excluding internal Bot-owned private workspaces. */
+  let previousProjects: ReadonlyArray<EnvironmentProject> = [];
+  const projectsAtom = Atom.make((get) => {
+    const all = get(allProjectsAtom);
+    const next = all.filter((project) => project.isBotWorkspace !== true);
     if (arrayElementsEqual(previousProjects, next)) {
       return previousProjects;
     }
@@ -131,6 +155,7 @@ export function createEnvironmentProjectAtoms(input: {
     environmentProjectIndexAtom,
     environmentProjectRefsAtom,
     projectRefsAtom,
+    allProjectsAtom,
     projectsAtom,
     projectConfigsReadyAtom,
     projectAtom: (ref: ScopedProjectRef) => projectAtomFamily(projectKey(ref)),

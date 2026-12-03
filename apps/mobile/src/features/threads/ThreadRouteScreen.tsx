@@ -25,6 +25,7 @@ import {
 import { useGT, useMessages } from "gt-react-native";
 import * as Option from "effect/Option";
 import {
+  type AssistantCitation,
   AuthOrchestrationOperateScope,
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
@@ -35,6 +36,7 @@ import {
   ThreadId,
   type ProjectScript,
 } from "@t3tools/contracts";
+import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
 import {
   projectScriptCwd,
   projectScriptRuntimeEnv,
@@ -104,6 +106,9 @@ import {
   threadErrorText,
 } from "@t3tools/client-runtime/state/threads";
 import { useProjects } from "../../state/entities";
+import { refreshEnvironmentBots, useBotForThread } from "../../state/bots";
+import { MobileBotInspectorSheet } from "../work/bots/MobileBotInspectorSheet";
+import { isMobileScratchProject } from "../work/mobileWorkModel";
 import {
   projectThreadContentPresentation,
   threadSyncStatusLabel,
@@ -821,7 +826,6 @@ function ThreadRouteContent(
         worktreePath: preferredWorktreePath,
         env,
         initialInput: projectScriptTerminalInput(script.command),
-        stopOnSettle: script.stopOnSettle ?? false,
       },
     });
 
@@ -1016,9 +1020,16 @@ function ThreadRouteContent(
     selectedThread === null ? "" : scopedThreadKey(selectedThread.environmentId, selectedThread.id),
     connectionStatusLabel !== null ? connectionStatusLabel : threadSyncLabel,
   );
+  const activeThreadRef =
+    selectedThread !== null
+      ? scopeThreadRef(selectedThread.environmentId, selectedThread.id)
+      : null;
+  const botEntry = useBotForThread(activeThreadRef);
+  const [botInspectorOpen, setBotInspectorOpen] = useState(false);
+  const allProjects = useProjects();
   const inspectorHeader = props.inspectorPresentation ? (
     <ThreadInspectorHeader
-      title={selectedThread?.title ?? gt("Thread")}
+      title={botEntry ? botEntry.bot.name : (selectedThread?.title ?? gt("Thread"))}
       subtitle={threadStatusLabel ?? undefined}
       {...props.inspectorPresentation}
     />
@@ -1033,6 +1044,19 @@ function ThreadRouteContent(
   }
 
   const serverConfig = routeEnvironmentRuntime?.serverConfig ?? null;
+  const botPresentation =
+    botEntry !== null ? { name: botEntry.bot.name, avatar: botEntry.bot.avatar } : null;
+  const botEnvProjects =
+    botEntry !== null
+      ? allProjects
+          .filter(
+            (project) =>
+              project.environmentId === botEntry.environmentId &&
+              !project.archivedAt &&
+              !isMobileScratchProject(project),
+          )
+          .sort((left, right) => left.title.localeCompare(right.title))
+      : [];
   const renderThreadRouteBody = () => (
     <>
       <GitActionProgressOverlay
@@ -1043,15 +1067,20 @@ function ThreadRouteContent(
 
       <>
         <ThreadScreenBinding
+          botPresentation={botPresentation}
           header={
             props.inspectorPresentation ? null : (
               <ThreadHeader
-                title={selectedThread.title}
-                subtitle={threadStatusLabel ?? headerSubtitle}
+                title={botEntry ? botEntry.bot.name : selectedThread.title}
+                subtitle={
+                  threadStatusLabel ??
+                  (botEntry ? botEntry.bot.description || gt("Bot") : headerSubtitle)
+                }
                 gitControls={threadGitControlProps}
-                hasThreadCwd={selectedThreadCwd !== null}
+                hasThreadCwd={selectedThreadCwd !== null && botEntry === null}
                 inspectorMode={inspectorMode}
                 onOpenFilesInspector={handleOpenFilesInspector}
+                onOpenBotInspector={botEntry ? () => setBotInspectorOpen(true) : undefined}
                 onReturnToThread={props.onReturnToThread}
               />
             )
@@ -1136,6 +1165,20 @@ function ThreadRouteContent(
           onResumeQueue={composer.canResume ? handleResumeQueue : null}
           onSendMessage={composer.onSendMessage}
           offersSideChat={composer.sideChatUnavailableReason === null}
+          onAskSideQuestion={
+            composer.sideChatUnavailableReason === null
+              ? (citation: AssistantCitation) => {
+                  void startSideChat(
+                    { environmentId: selectedThread.environmentId, threadId: selectedThread.id },
+                    { draftPrompt: `${serializeAssistantCitation(citation)} ` },
+                    {
+                      runtimeMode: composer.runtimeMode,
+                      modelSelection: composer.modelSelection ?? undefined,
+                    },
+                  );
+                }
+              : undefined
+          }
           onSendCommand={composer.onSendCommand}
           onReconnectEnvironment={handleReconnectEnvironment}
           canSwitchThreadProvider={composer.canSwitchThreadProvider}
@@ -1146,6 +1189,25 @@ function ThreadRouteContent(
           onDismissUserInput={requests.onDismissUserInput}
         />
       </>
+      {botEntry !== null && botInspectorOpen ? (
+        <MobileBotInspectorSheet
+          key={`${botEntry.environmentId}:${botEntry.bot.id}`}
+          environmentId={botEntry.environmentId}
+          bot={botEntry.bot}
+          envProjects={botEnvProjects}
+          onClose={() => setBotInspectorOpen(false)}
+          onMutated={() => refreshEnvironmentBots(botEntry.environmentId)}
+          onDeleted={() => {
+            setBotInspectorOpen(false);
+            refreshEnvironmentBots(botEntry.environmentId);
+            if (navigation.canGoBack()) {
+              navigation.goBack();
+            } else {
+              navigation.dispatch(StackActions.replace("Home"));
+            }
+          }}
+        />
+      ) : null}
     </>
   );
 

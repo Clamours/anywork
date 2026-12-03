@@ -12,6 +12,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { Link } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
 import { ChevronDownIcon } from "lucide-react";
 import {
@@ -29,6 +30,7 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { toastManager } from "../ui/toast";
 import { useThreadActionMenu } from "~/hooks/useThreadActionMenu";
 import { readLocalApi } from "~/localApi";
+import { useBotForThread } from "../../state/bots";
 import { threadEnvironment } from "../../state/threads";
 import { canShareWithGuestAtom } from "./guestShareAvailability";
 import { useAtomValue } from "@effect/atom-react";
@@ -48,6 +50,7 @@ import { useClientSettings } from "../../hooks/useSettings";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { GuestShareIndicator } from "./GuestShareControls";
 import { ThreadOfficeDocumentMenu } from "./ThreadOfficeDocumentMenu";
+import { BotAvatar } from "../work/BotAvatar";
 
 const EMPTY_OFFICE_DOCUMENTS: ReadonlyArray<ThreadOfficeDocument> = [];
 
@@ -101,6 +104,7 @@ export const ChatHeader = memo(function ChatHeader({
   const breadcrumbContainerRef = useRef<HTMLDivElement>(null);
   const [collapseParentTitle, setCollapseParentTitle] = useState(false);
   const activeThreadRef = scopeThreadRef(activeThreadEnvironmentId, activeThreadId);
+  const botEntry = useBotForThread(activeThreadRef);
   const canOperateThread = useEnvironmentScope(
     activeThreadEnvironmentId,
     AuthOrchestrationOperateScope,
@@ -258,6 +262,30 @@ export const ChatHeader = memo(function ChatHeader({
       setRenaming(null);
     }
   };
+  if (botEntry !== null) {
+    return (
+      <div
+        ref={breadcrumbContainerRef}
+        className={cn(
+          "flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
+          rightPanelOpen ? "pr-10" : "pr-24",
+        )}
+        onContextMenu={handleHeaderContextMenu}
+      >
+        <Link
+          to="/bots"
+          search={{ bot: botEntry.bot.id, env: botEntry.environmentId }}
+          className="inline-flex min-w-0 max-w-full items-center gap-2 rounded-full border border-border/60 bg-muted/40 py-1 pr-3 pl-1.5 text-sm font-medium text-foreground transition-colors hover:bg-muted/80"
+        >
+          <BotAvatar avatar={botEntry.bot.avatar} size="xs" />
+          <span className="truncate">{botEntry.bot.name}</span>
+          <span className="shrink-0 text-xs font-normal text-muted-foreground">
+            <T>Bot</T>
+          </span>
+        </Link>
+      </div>
+    );
+  }
   return (
     <div
       ref={breadcrumbContainerRef}

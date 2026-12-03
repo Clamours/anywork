@@ -131,6 +131,7 @@ import {
   AssistantTimelineRow,
   AssistantMetaTimelineRow,
   ProposedPlanTimelineRow,
+  ScheduledTaskProposalTimelineRow,
   HtmlRenderTimelineRow,
   SentMessageTimelineRow,
   McpAppTimelineRow,
@@ -147,6 +148,11 @@ import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
+import {
+  deriveBotTimelineDecorations,
+  type BotTimelinePresentation,
+} from "./botTimelineDecorations";
+import { formatDayAwareTimestamp } from "../../timestampFormat";
 
 function timelineListStateFor(identity: string): {
   readonly identity: string;
@@ -237,7 +243,10 @@ interface MessagesTimelineProps {
     citation: AssistantCitation,
     sourceAnchor: AssistantCitationSourceAnchor,
   ) => boolean;
+  onSideQuestionAssistantText?: ((citation: AssistantCitation) => void) | undefined;
+  sideQuestionShortcutLabel?: string | null | undefined;
   onReplyToResponse?: TimelineRowSharedState["onReplyToResponse"];
+  onAddToMainChat?: TimelineRowSharedState["onAddToMainChat"];
   isWorking: boolean;
   /** The thread is catching up from a cached copy, whose working state may be stale. */
   syncing?: boolean;
@@ -338,6 +347,8 @@ interface MessagesTimelineProps {
   findQuery?: string;
   activeFindMatch?: ThreadFindMatch | null;
   findNavigationId?: number;
+  /** Enables Bot IM conversation presentation (bubbles, date/unread dividers, quiet activity). */
+  botPresentation?: BotTimelinePresentation | undefined;
 }
 
 export function MessagesTimeline(props: MessagesTimelineProps) {
@@ -362,7 +373,10 @@ const ConversationTimeline = memo(function ConversationTimeline({
   citationHistory = CITED_HISTORY_LOADING,
   outputRevealRequest = null,
   onCiteAssistantText,
+  onSideQuestionAssistantText,
+  sideQuestionShortcutLabel,
   onReplyToResponse,
+  onAddToMainChat,
   isWorking,
   syncing = false,
   runlessWorkActive = false,
@@ -435,6 +449,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   emptyPlaceholderInset,
   topFadeEnabled = false,
   historyControls,
+  botPresentation,
 }: MessagesTimelineProps) {
   const gt = useGT();
   const listIdentityKey = displayThreadKey ?? routeThreadKey;
@@ -1137,6 +1152,13 @@ const ConversationTimeline = memo(function ConversationTimeline({
       .filter(isVisiblePendingApproval)
       .map((approval) => [approval.requestId, approval]),
   );
+  const botDecorations = botPresentation
+    ? deriveBotTimelineDecorations({
+        rows,
+        timelineEntries,
+        unreadBeforeIso: botPresentation.unreadBeforeIso,
+      })
+    : undefined;
   const sharedState: TimelineRowSharedState = {
     pendingApprovals: pendingApprovalsByRequestId,
     respondingRequestIds,
@@ -1144,6 +1166,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onRespondToApproval,
     citationRequest: readyCitationRequest,
     onReplyToResponse,
+    onAddToMainChat,
     listRef,
     timestampFormat,
     routeThreadKey,
@@ -1196,6 +1219,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
+    botPresentation,
+    botDecorations,
   };
   const compactionAwaitingRow =
     isCompacting &&
@@ -1484,6 +1509,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
                 viewport={timelineViewportElement}
                 threadRef={citationThreadRef}
                 onCite={onCiteAssistantText}
+                onSideQuestion={onSideQuestionAssistantText}
+                sideQuestionShortcutLabel={sideQuestionShortcutLabel}
               />
             ) : null}
             <LegendList<MessagesTimelineRow>
@@ -1663,6 +1690,10 @@ function getItemType(item: MessagesTimelineRow) {
 }
 
 const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: TimelineRow }) {
+  const ctx = use(TimelineRowCtx);
+  const m = useMessages();
+  const isBotMode = ctx.botPresentation !== undefined;
+  const botDecoration = ctx.botDecorations?.get(row.id);
   const isExpandedToolGroup = row.kind === "work" && row.isExpandedToolGroup;
   const isSubagentGroup = row.kind === "event" && row.projectedItem.item.type === "subagent";
   const isWorkLogRow =
@@ -1678,10 +1709,14 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
     <div
       className={cn(
         isWorkLogRow || isSubagentGroup
-          ? undefined
+          ? isBotMode && (row.kind === "work-live" || row.kind === "thinking")
+            ? "pb-2"
+            : undefined
           : row.kind === "turn-fold" || row.kind === "working"
-            ? "pb-1.5"
-            : row.kind === "message" && row.groupedWithNext
+            ? isBotMode
+              ? "pb-1"
+              : "pb-1.5"
+            : (row.kind === "message" && row.groupedWithNext) || botDecoration?.groupedWithNextBot
               ? "pb-1"
               : (row.kind === "message" &&
                     row.message.role === "assistant" &&
@@ -1691,6 +1726,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
                   row.kind === "attempt-fold" ||
                   row.kind === "html-render" ||
                   row.kind === "sent-message" ||
+                  row.kind === "scheduled-task-proposal" ||
                   row.kind === "mcp-app" ||
                   row.kind === "viewed-images"
                 ? "pb-2"
@@ -1707,29 +1743,65 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       }
       data-message-role={row.kind === "message" ? row.message.role : undefined}
     >
-      {isWorkLogRow ? (
-        <WorkLogBlock
-          continues={row.continuesWorkLog}
-          layout={
-            isExpandedToolGroup
-              ? "group-content"
-              : isExpandedToolGroupHeader
-                ? "group-header"
-                : "standalone"
-          }
+      {botDecoration?.timeDividerIso ? (
+        <div
+          data-bot-time-divider="true"
+          className="flex items-center justify-center py-2.5 select-none"
         >
-          {row.kind === "work" ? (
-            <WorkGroupSection
-              anchorKey={row.id}
-              groupedEntries={row.groupedEntries}
-              isExpandedToolGroup={row.isExpandedToolGroup}
-              displayLabel={row.displayLabel}
-            />
-          ) : null}
-          {row.kind === "work-live" ? <LiveWorkEntryTimelineRow row={row} /> : null}
-          {row.kind === "work-toggle" ? <WorkGroupToggleTimelineRow row={row} /> : null}
-          {row.kind === "thinking" ? <ThinkingTimelineRow row={row} /> : null}
-        </WorkLogBlock>
+          <span className="rounded-full bg-muted/45 px-2.5 py-0.5 text-2xs font-medium text-muted-foreground/80 tabular-nums">
+            {formatDayAwareTimestamp(
+              botDecoration.timeDividerIso,
+              ctx.timestampFormat,
+              undefined,
+              undefined,
+              m,
+            )}
+          </span>
+        </div>
+      ) : null}
+      {botDecoration?.showUnreadDivider ? (
+        <div
+          role="separator"
+          data-bot-unread-divider="true"
+          className="flex items-center gap-3 py-2 text-2xs font-medium text-info select-none"
+        >
+          <span aria-hidden="true" className="h-px flex-1 bg-info/30" />
+          <span>
+            <T>New messages</T>
+          </span>
+          <span aria-hidden="true" className="h-px flex-1 bg-info/30" />
+        </div>
+      ) : null}
+      {isWorkLogRow ? (
+        isBotMode && (row.kind === "thinking" || row.kind === "work-live") ? (
+          <>
+            {row.kind === "work-live" ? <LiveWorkEntryTimelineRow row={row} /> : null}
+            {row.kind === "thinking" ? <ThinkingTimelineRow row={row} /> : null}
+          </>
+        ) : (
+          <WorkLogBlock
+            continues={row.continuesWorkLog}
+            layout={
+              isExpandedToolGroup
+                ? "group-content"
+                : isExpandedToolGroupHeader
+                  ? "group-header"
+                  : "standalone"
+            }
+          >
+            {row.kind === "work" ? (
+              <WorkGroupSection
+                anchorKey={row.id}
+                groupedEntries={row.groupedEntries}
+                isExpandedToolGroup={row.isExpandedToolGroup}
+                displayLabel={row.displayLabel}
+              />
+            ) : null}
+            {row.kind === "work-live" ? <LiveWorkEntryTimelineRow row={row} /> : null}
+            {row.kind === "work-toggle" ? <WorkGroupToggleTimelineRow row={row} /> : null}
+            {row.kind === "thinking" ? <ThinkingTimelineRow row={row} /> : null}
+          </WorkLogBlock>
+        )
       ) : null}
       {row.kind === "turn-fold" ? <TurnFoldTimelineRow key={row.id} row={row} /> : null}
       {row.kind === "attempt-fold" ? <AttemptFoldTimelineRow row={row} /> : null}
@@ -1742,6 +1814,9 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "proposed-plan" ? <ProposedPlanTimelineRow row={row} /> : null}
       {row.kind === "html-render" ? <HtmlRenderTimelineRow row={row} /> : null}
       {row.kind === "sent-message" ? <SentMessageTimelineRow row={row} /> : null}
+      {row.kind === "scheduled-task-proposal" ? (
+        <ScheduledTaskProposalTimelineRow row={row} />
+      ) : null}
       {row.kind === "viewed-images" ? <ViewedImagesTimelineRow row={row} /> : null}
       {row.kind === "mcp-app" ? <McpAppTimelineRow row={row} /> : null}
       {row.kind === "working" ? <WorkingTimelineRow row={row} /> : null}
@@ -1901,6 +1976,35 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
     ctx.onToggleTurnFold(row.runId),
   );
+
+  if (ctx.botPresentation !== undefined) {
+    return (
+      <div className="group/timeline-row ps-7 pt-0.5">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-expanded={row.expanded}
+            data-scroll-anchor-ignore
+            data-bot-activity-disclosure="true"
+            onClick={toggle}
+            aria-busy={loading}
+            className="inline-flex cursor-pointer select-none items-center gap-1 rounded-full px-2 py-0.5 text-2xs text-muted-foreground/75 tabular-nums transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+          >
+            <span>
+              {row.label}
+              {error ? ` · ${error}` : ""}
+            </span>
+            {row.expanded ? (
+              <ChevronDownIcon className="size-3" />
+            ) : (
+              <ChevronRightIcon className="size-3" />
+            )}
+          </button>
+        </div>
+        {loading ? <WorkHistorySkeleton /> : null}
+      </div>
+    );
+  }
 
   return (
     <div className="group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1">

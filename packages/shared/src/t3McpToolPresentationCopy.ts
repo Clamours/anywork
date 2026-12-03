@@ -36,6 +36,7 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Get delegated task status", msg("Get delegated task status")],
   ["Cancel a delegated task", msg("Cancel a delegated task")],
   ["Schedule a task", msg("Schedule a task")],
+  ["Propose a scheduled task", msg("Propose a scheduled task")],
   ["List scheduled tasks", msg("List scheduled tasks")],
   ["Update a scheduled task", msg("Update a scheduled task")],
   ["Delete a scheduled task", msg("Delete a scheduled task")],
@@ -118,7 +119,15 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Send attachments", msg("Send attachments")],
   ["Preview an HTML page", msg("Preview an HTML page")],
   ["Render an HTML page", msg("Render an HTML page")],
+  ["Present deliverable files", msg("Present deliverable files")],
+  ["Render Office document preview", msg("Render Office document preview")],
+  ["Validate Office document", msg("Validate Office document")],
   ["Send a message", msg("Send a message")],
+  ["Save bot memory", msg("Save bot memory")],
+  ["Remove bot memory", msg("Remove bot memory")],
+  ["Recall bot memory", msg("Recall bot memory")],
+  ["Update bot instructions", msg("Update bot instructions")],
+  ["Watch a thread", msg("Watch a thread")],
 ]);
 
 /** @public */

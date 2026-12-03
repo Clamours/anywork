@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import {
@@ -30,6 +31,7 @@ import {
   toSafeThreadAttachmentSegment,
 } from "../../../attachmentStore.ts";
 import { resolveAttachmentRelativePath } from "../../../attachmentPaths.ts";
+import * as BotStore from "../../../bots/BotStore.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -199,11 +201,27 @@ const handlers = {
   // Models often pass a dev server as both `url` and `target`; the target knows the environment.
   preview_open: McpToolAccess.actsAsCaller(({ target, url, ...input }) =>
     Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      let resolvedProfileId = input.profileId;
+      if (resolvedProfileId === undefined && scope.thread?.botId !== undefined) {
+        const botStoreOpt = yield* Effect.serviceOption(BotStore.BotStore);
+        if (Option.isSome(botStoreOpt)) {
+          const botOpt = yield* botStoreOpt.value
+            .getById(scope.thread.botId)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isSome(botOpt) && botOpt.value.browserProfileId !== null) {
+            resolvedProfileId = botOpt.value.browserProfileId;
+          }
+        }
+      }
+      const openInput: PreviewAutomationOpenInput = {
+        ...input,
+        ...(resolvedProfileId === undefined ? {} : { profileId: resolvedProfileId }),
+        ...(target === undefined && url !== undefined ? { url } : {}),
+      };
       const opened = yield* invokeTargeted<PreviewAutomationStatus>(
         "open",
-        normalizePreviewOpenInput(
-          target === undefined && url !== undefined ? { ...input, url } : input,
-        ),
+        normalizePreviewOpenInput(openInput),
       );
       if (target === undefined || opened.tabId === null) return opened;
       return yield* invokeTargeted<PreviewAutomationStatus>("navigate", {

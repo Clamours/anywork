@@ -104,6 +104,11 @@ export function installCommandPaletteCommands(
         dispatchCommandPalette({ _tag: "SetOpen", open: false });
         void router.navigate({ to: "/spaces" });
       },
+      "work.bots": (event) => {
+        consume(event);
+        dispatchCommandPalette({ _tag: "SetOpen", open: false });
+        void router.navigate({ to: "/bots" });
+      },
       "work.outputs": (event) => {
         consume(event);
         dispatchCommandPalette({ _tag: "SetOpen", open: false });

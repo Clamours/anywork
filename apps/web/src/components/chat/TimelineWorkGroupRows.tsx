@@ -62,6 +62,7 @@ import {
   workEntryIconName,
 } from "./TimelineWorkEntryRow.logic";
 import { formatWorkingTimerNow } from "./TimelineWorkGroupRows.logic";
+import { BotAvatar } from "../work/BotAvatar";
 
 export const WorkGroupSection = memo(function WorkGroupSection({
   anchorKey,
@@ -349,9 +350,13 @@ function ExpandedWorkGroupEntries({
 const workEntryKey = (entry: TimelineWorkEntry) => entry.id;
 
 export function WorkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "working" }> }) {
+  const ctx = use(TimelineRowCtx);
   const { isCompacting, isPreparingWorktree, backgroundWorktreeSetup } =
     use(TimelineRowActivityCtx);
   const compacting = row.compacting === true || isCompacting;
+  if (ctx.botPresentation !== undefined && !isPreparingWorktree && !compacting) {
+    return null;
+  }
   const shimmer = isPreparingWorktree || compacting;
   const label = isPreparingWorktree ? (
     <T>Setting up worktree…</T>
@@ -448,18 +453,56 @@ export function ThinkingTimelineRow({ row }: { row: Extract<TimelineRow, { kind:
   if (isPreparingWorktree || isCompacting) return <WorkLogRow label="" />;
   // A failed group keeps this disclosure while an approval waits, but nothing is thinking then.
   const live = ctx.pendingApprovals.size === 0;
+  const statusLabel =
+    (providerStartingLabel === null ? null : m(providerStartingLabel)) ??
+    row.label ??
+    liveAnswerPreview ??
+    gt("Thinking");
+
+  if (ctx.botPresentation !== undefined) {
+    const decoration = ctx.botDecorations?.get(row.id);
+    const bubbleContent = (
+      <span
+        data-bot-live-status="true"
+        className="inline-flex max-w-[min(85%,36rem)] items-center gap-2 rounded-2xl rounded-tl-md border border-border/55 bg-card/80 px-3 py-1.5 text-xs text-muted-foreground"
+      >
+        <span
+          aria-hidden="true"
+          className={cn(
+            "size-1.5 shrink-0 rounded-full",
+            live ? "animate-pulse bg-info" : "bg-muted-foreground/50",
+          )}
+        />
+        <span className="truncate">{statusLabel}</span>
+      </span>
+    );
+    return (
+      <div className="flex min-w-0 items-start gap-2.5 px-0.5 py-0.5">
+        <div className="w-6 shrink-0 pt-0.5">
+          {decoration?.showBotAvatar ? (
+            <BotAvatar avatar={ctx.botPresentation.avatar} size="xs" />
+          ) : null}
+        </div>
+        <div className="min-w-0 flex-1">
+          {row.groupId !== undefined ? (
+            <button
+              type="button"
+              className="cursor-pointer rounded-2xl text-left transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              aria-expanded={row.expanded === true}
+              onClick={() => ctx.onToggleWorkGroup(row.groupId!, row.id)}
+            >
+              {bubbleContent}
+            </button>
+          ) : (
+            bubbleContent
+          )}
+        </div>
+      </div>
+    );
+  }
+
   const activity = (
-    <LiveActivityRow
-      label={
-        (providerStartingLabel === null ? null : m(providerStartingLabel)) ??
-        row.label ??
-        liveAnswerPreview ??
-        gt("Thinking")
-      }
-      iconName="brain"
-      active={live}
-      shimmer={live}
-    />
+    <LiveActivityRow label={statusLabel} iconName="brain" active={live} shimmer={live} />
   );
   const { groupId } = row;
   if (groupId === undefined) return activity;
@@ -603,6 +646,49 @@ export function LiveWorkEntryTimelineRow({
       ? liveThoughtLine((row.thought.detail ?? "").slice(0, THOUGHT_PREVIEW_SOURCE_MAX_LENGTH))
       : "";
   const thoughtIsStatus = thoughtLine !== "" && row.entry === row.thought;
+
+  if (ctx.botPresentation !== undefined) {
+    const decoration = ctx.botDecorations?.get(row.id);
+    const botLiveLabel = thoughtIsStatus
+      ? row.active
+        ? gt("Thinking")
+        : gt("Thought")
+      : (threadLabel?.text ?? label);
+    return (
+      <div className="flex min-w-0 items-start gap-2.5 px-0.5 py-0.5">
+        <div className="w-6 shrink-0 pt-0.5">
+          {decoration?.showBotAvatar ? (
+            <BotAvatar avatar={ctx.botPresentation.avatar} size="xs" />
+          ) : null}
+        </div>
+        <div className="min-w-0 flex-1">
+          <button
+            type="button"
+            data-bot-live-status="true"
+            aria-expanded={row.expanded}
+            onClick={() => ctx.onToggleWorkGroup(row.groupId, row.id)}
+            className={cn(
+              "inline-flex max-w-[min(85%,36rem)] cursor-pointer items-center gap-2 rounded-2xl rounded-tl-md border border-border/55 bg-card/80 px-3 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+              failed && "border-destructive/40 text-destructive",
+            )}
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                "size-1.5 shrink-0 rounded-full",
+                failed
+                  ? "bg-destructive"
+                  : row.active
+                    ? "animate-pulse bg-info"
+                    : "bg-muted-foreground/50",
+              )}
+            />
+            <span className="truncate">{botLiveLabel}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <button

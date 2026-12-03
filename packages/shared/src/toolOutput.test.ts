@@ -1,9 +1,23 @@
+import {
+  BotId,
+  CommandId,
+  ProjectId,
+  ProviderInstanceId,
+  type ScheduledTaskProposal,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  PROPOSE_SCHEDULED_TASK_TOOL_NAME,
+  SCHEDULED_TASK_PROPOSAL_PROMPT_MAX_LENGTH,
+  scheduledTaskIdForProposal,
+  scheduledTaskProposalToUpsertInput,
+} from "./scheduledTaskProposal.ts";
 import {
   compactDynamicToolOutput,
   MAX_TOOL_OUTPUT_IMAGES,
   mcpToolResultOutput,
+  scheduledTaskProposalFromToolItem,
   SEND_TO_USER_MAX_LENGTH,
   sentMessageFromToolItem,
   toolOutputImages,
@@ -35,6 +49,76 @@ describe("compactDynamicToolOutput", () => {
     // OpenCode 2 Code Mode reports a script's nested send_to_user call as one `execute` item.
     const output = JSON.stringify({ sentMessage: "Draft", message: "Shown to the user." });
     expect(sentMessageFromToolItem({ toolName: "execute", output })).toBe("Draft");
+  });
+
+  it("extracts scheduled task proposals across tool envelopes, CJK payloads, and OpenCode execute", () => {
+    const proposal: ScheduledTaskProposal = {
+      proposalId: "proposal:track-upstream",
+      title: "Track upstream T3 Code releases",
+      prompt: "每日检查 pingdotgg/t3code 的新 release 与关键 PR，若有变化调用 send_to_user 汇报。",
+      rationale: "Keeps your fork synced without manual checking.",
+      schedule: { type: "fixed_time", timeOfDay: "09:30", weekdays: [1, 2, 3, 4, 5] },
+      projectId: ProjectId.make("project-1"),
+      projectName: "t3code",
+      threadId: null,
+      threadMode: "new_thread",
+      botId: BotId.make("bot-1"),
+      botName: "Upstream Tracker",
+      silentUnlessSent: true,
+      workspaceStrategy: { type: "root" },
+      modelSelection: { instanceId: ProviderInstanceId.make("claude-1"), model: "claude-sonnet" },
+      runtimeMode: "auto",
+      interactionMode: "default",
+    };
+    const json = JSON.stringify({ scheduledTaskProposal: proposal, message: "Card shown." });
+    expect(compactDynamicToolOutput([{ type: "text", text: json }])).toEqual({
+      scheduledTaskProposal: proposal,
+    });
+    expect(
+      scheduledTaskProposalFromToolItem({
+        toolName: `mcp__t3-code__${PROPOSE_SCHEDULED_TASK_TOOL_NAME}`,
+        output: { structuredContent: { scheduledTaskProposal: proposal }, content: [] },
+      }),
+    ).toEqual(proposal);
+    expect(
+      scheduledTaskProposalFromToolItem({
+        toolName: "execute",
+        output: json,
+      }),
+    ).toEqual(proposal);
+    expect(
+      scheduledTaskProposalFromToolItem({
+        toolName: PROPOSE_SCHEDULED_TASK_TOOL_NAME,
+        output: { isError: true, scheduledTaskProposal: proposal },
+      }),
+    ).toBeUndefined();
+    expect(
+      scheduledTaskProposalFromToolItem({
+        toolName: PROPOSE_SCHEDULED_TASK_TOOL_NAME,
+        output: {
+          scheduledTaskProposal: {
+            ...proposal,
+            prompt: "界".repeat(SCHEDULED_TASK_PROPOSAL_PROMPT_MAX_LENGTH + 1),
+          },
+        },
+      }),
+    ).toBeUndefined();
+    expect(scheduledTaskIdForProposal(proposal.proposalId)).toBe(
+      "scheduled-task:proposal:track-upstream",
+    );
+    expect(
+      scheduledTaskProposalToUpsertInput(proposal, { enabled: true, creationSource: "web" }),
+    ).toMatchObject({
+      commandId: CommandId.make("proposal:track-upstream"),
+      title: proposal.title,
+      prompt: proposal.prompt,
+      enabled: true,
+      projectId: proposal.projectId,
+      botId: proposal.botId,
+      silentUnlessSent: true,
+      createdBy: "user",
+      creationSource: "web",
+    });
   });
 
   it("keeps nested thread identity and scalar task IDs without result bodies", () => {

@@ -227,6 +227,8 @@ export interface CommandPaletteItem {
   /** Thread rows rank by this, with use history, instead of by `searchTerms`. */
   readonly threadSearch?: ThreadSearchSubject;
   readonly threadRef?: ScopedThreadRef;
+  /** Thread summary for rendering search-matching PR badges only on mounted rows. */
+  readonly pullRequestSearchThread?: SidebarThreadSummary;
   /** Shown in place of the description when the match is not in the title. */
   readonly matchHint?: SearchMatchHint;
   readonly icon: ReactNode;
@@ -474,6 +476,8 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
     environmentLabelOf?: (thread: TThread) => string | null;
     /** Tasks linked environments run for a listed thread; they open from under that thread. */
     delegatedUnderParent?: ReadonlySet<string>;
+    /** Provides the full summary so only mounted rows evaluate PR badge search matches. */
+    pullRequestSearchThreadOf?: (thread: TThread) => SidebarThreadSummary;
   },
   resolve: MessageResolver = m,
 ): CommandPaletteActionItem[] {
@@ -513,6 +517,7 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
     const description = input.renderDescription
       ? input.renderDescription(thread, { projectTitle })
       : descriptionParts.join(` · `);
+    const pullRequestSearchThread = input.pullRequestSearchThreadOf?.(thread);
 
     return Object.assign(
       {
@@ -520,15 +525,8 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
         value: `thread:${thread.environmentId}:${thread.id}`,
         threadRef: { environmentId: thread.environmentId, threadId: thread.id },
         searchTerms: [thread.title],
-        threadSearch: threadSearchSubject(
-          {
-            ...thread,
-            latestUserMessageAt: thread.latestUserMessageAt ?? null,
-            opens: thread.opens ?? null,
-          },
-          projectTitle,
-          input.environmentLabelOf?.(thread),
-        ),
+        // Pass the original thread object so `threadSearchSubject` hits its WeakMap cache.
+        threadSearch: threadSearchSubject(thread, projectTitle, input.environmentLabelOf?.(thread)),
         title: thread.title,
         description,
         timestamp: formatRelativeTimeLabel(
@@ -538,6 +536,7 @@ export function buildThreadActionItems<TThread extends BuildThreadActionItemsThr
         ),
         icon: input.icon,
       },
+      pullRequestSearchThread ? { pullRequestSearchThread } : {},
       leadingContent ? { titleLeadingContent: leadingContent } : {},
       trailingContent ? { titleTrailingContent: trailingContent } : {},
       // Last in its group: picking the thread already open does nothing.
@@ -610,6 +609,7 @@ export function filterCommandPaletteGroups(
       readonly nestedItems: ReadonlyArray<CommandPaletteActionItem>;
     };
     projectSearchItems: ReadonlyArray<CommandPaletteActionItem>;
+    botSearchItems?: ReadonlyArray<CommandPaletteActionItem>;
     fileSearchItems?: ReadonlyArray<CommandPaletteActionItem>;
     taskSearchItems?: ReadonlyArray<CommandPaletteActionItem>;
     skillSearchItems?: ReadonlyArray<CommandPaletteActionItem>;
@@ -679,6 +679,13 @@ export function filterCommandPaletteGroups(
           items: input.allOptions.nestedItems,
         });
       }
+    }
+    if (includes("chats") && input.botSearchItems && input.botSearchItems.length > 0) {
+      searchableGroups.push({
+        value: "bots-search",
+        label: resolve(msg("Bots")),
+        items: input.botSearchItems,
+      });
     }
     if (includes("chats") && input.threadSearchItems.length > 0) {
       searchableGroups.push({
@@ -900,6 +907,7 @@ export function buildRootGroups(
     readonly quickActionItems?: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
     readonly recentThreadItems: ReadonlyArray<CommandPaletteActionItem>;
     readonly projectItems?: ReadonlyArray<CommandPaletteActionItem>;
+    readonly botItems?: ReadonlyArray<CommandPaletteActionItem>;
     readonly fileItems?: ReadonlyArray<CommandPaletteActionItem>;
     readonly fileActionItems?: ReadonlyArray<CommandPaletteActionItem>;
     readonly taskItems?: ReadonlyArray<CommandPaletteActionItem>;
@@ -919,6 +927,13 @@ export function buildRootGroups(
   }
 
   if (category === "chats") {
+    if (input.botItems && input.botItems.length > 0) {
+      groups.push({
+        value: "bots-root",
+        label: resolve(msg("Bots")),
+        items: input.botItems,
+      });
+    }
     if (input.recentThreadItems.length > 0) {
       groups.push({
         value: "recent-threads",

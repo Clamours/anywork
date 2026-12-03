@@ -54,6 +54,7 @@ import {
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
+  BotIcon,
   CalendarClockIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
@@ -67,7 +68,9 @@ import {
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
+  MessagesSquareIcon,
   PaletteIcon,
+  PlusIcon,
   RotateCcwIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
@@ -134,9 +137,11 @@ import {
   useHiddenThreadKeys,
   useEnvironmentThreadRefs,
   useProjects,
+  useSideChats,
   useVisibleThreadShells,
   waitForProject,
 } from "../state/entities";
+import { dispatchNewSideChat, focusSideChatComposer } from "../lib/sideChatPane";
 import { isShownUnderParent, visibleLinkedThreads } from "@t3tools/client-runtime/state/threads";
 import {
   resolveThreadActionProjectRef,
@@ -168,7 +173,6 @@ import {
   useRightPanelStore,
 } from "../rightPanelStore";
 import { getLatestThreadForProject, sortThreads } from "@t3tools/client-runtime/state/thread-sort";
-import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import {
   cn,
   getLocalFileManagerName,
@@ -675,13 +679,20 @@ function OpenCommandPaletteDialog(props: {
       desktopLocalBootstraps.find((bootstrap) => bootstrap.httpBaseUrl === displayUrl)?.id ?? null
     );
   })();
+  const shouldDiscoverSourceControl =
+    browseEnvironmentId !== null &&
+    (addProjectEnvironmentId !== null ||
+      currentView?.groups[0]?.value === ADD_PROJECT_ENTRY_GROUP ||
+      currentView?.groups[0]?.value.startsWith("sources:") === true ||
+      addProjectCloneFlow !== null ||
+      newProjectFlow !== null);
   const sourceControlDiscovery = useEnvironmentQuery(
-    browseEnvironmentId === null
-      ? null
-      : sourceControlEnvironment.discovery({
+    shouldDiscoverSourceControl
+      ? sourceControlEnvironment.discovery({
           environmentId: browseEnvironmentId,
           input: {},
-        }),
+        })
+      : null,
   );
   const browseEnvironmentPlatform = getEnvironmentBrowsePlatform(
     browseEnvironment?.serverConfig?.environment.platform.os,
@@ -711,20 +722,38 @@ function OpenCommandPaletteDialog(props: {
 
   const { projectByKey } = useProjectLookups();
 
-  const activeThreadKey = activeThread
-    ? scopedThreadKey(scopeThreadRef(activeThread.environmentId, activeThread.id))
-    : null;
-  const previewPanelThreadRef = activeThread
+  const activeServerThreadRef = activeThread
     ? scopeThreadRef(activeThread.environmentId, activeThread.id)
-    : activeDraftThread
+    : null;
+  const activeThreadKey = activeServerThreadRef ? scopedThreadKey(activeServerThreadRef) : null;
+  const canOperateActiveThread = useEnvironmentScope(
+    activeThread?.environmentId ?? null,
+    AuthOrchestrationOperateScope,
+  );
+  const previewPanelThreadRef =
+    activeServerThreadRef ??
+    (activeDraftThread
       ? scopeThreadRef(activeDraftThread.environmentId, activeDraftThread.threadId)
-      : null;
+      : null);
   const activeThreadPreviewOpen = useRightPanelStore(
     (state) => selectActiveRightPanel(state.byThreadKey, previewPanelThreadRef) === "preview",
   );
-  const supportsThreadFind =
-    environments.find((environment) => environment.environmentId === activeThread?.environmentId)
-      ?.serverConfig?.threadFind === true;
+  const activeEnvironmentConfig = environments.find(
+    (environment) => environment.environmentId === activeThread?.environmentId,
+  )?.serverConfig;
+  const supportsThreadFind = activeEnvironmentConfig?.threadFind === true;
+  const supportsSideChats = activeEnvironmentConfig?.environment.capabilities.sideChats === true;
+  const canStartActiveThreadSideChat =
+    activeThread !== null &&
+    activeThreadKey !== null &&
+    activeThread.lineage.sideChat !== true &&
+    activeThread.lineage.relationshipToParent !== "subagent" &&
+    activeThread.delegatedFrom === null &&
+    canOperateActiveThread &&
+    supportsSideChats;
+  const activeThreadSideChats = useSideChats(
+    canStartActiveThreadSideChat ? activeServerThreadRef : null,
+  );
   const currentProjectEnvironmentId =
     activeThread?.environmentId ?? activeDraftThread?.environmentId ?? null;
   const currentProjectId = activeThread?.projectId ?? activeDraftThread?.projectId ?? null;
@@ -837,14 +866,9 @@ function OpenCommandPaletteDialog(props: {
           ),
         )
       : null;
-    // oxlint-disable-next-line react/purity -- runs in an event handler (oxc#27309)
-    const now = new Date().toISOString();
-    const openableThreads = threads.filter(
-      (thread) => thread.settledOverride !== "settled" && !effectiveSnoozed(thread, { now }),
-    );
     const latestThread = groupedProjectKeys
       ? (sortThreads(
-          openableThreads.filter(
+          threads.filter(
             (thread) =>
               thread.archivedAt === null &&
               groupedProjectKeys.has(`${thread.environmentId}:${thread.projectId}`),
@@ -852,7 +876,7 @@ function OpenCommandPaletteDialog(props: {
           clientSettings.sidebarThreadSortOrder,
         )[0] ?? null)
       : getLatestThreadForProject(
-          openableThreads.filter((thread) => thread.environmentId === project.environmentId),
+          threads.filter((thread) => thread.environmentId === project.environmentId),
           project.id,
           clientSettings.sidebarThreadSortOrder,
         );
@@ -967,14 +991,17 @@ function OpenCommandPaletteDialog(props: {
   const activeThreadValue = activeThread
     ? `thread:${activeThread.environmentId}:${activeThread.id}`
     : null;
-  const recentThreadItems = allThreadItems
-    .filter((item) => item.value !== activeThreadValue)
-    .toSorted(
-      (left, right) =>
-        (right.threadSearch ? threadRecentUse(right.threadSearch) : 0) -
-        (left.threadSearch ? threadRecentUse(left.threadSearch) : 0),
-    )
-    .slice(0, CATEGORY_CHAT_LIMIT);
+  const recentThreadItems =
+    deferredQuery.trim().length > 0
+      ? []
+      : allThreadItems
+          .filter((item) => item.value !== activeThreadValue)
+          .toSorted(
+            (left, right) =>
+              (right.threadSearch ? threadRecentUse(right.threadSearch) : 0) -
+              (left.threadSearch ? threadRecentUse(left.threadSearch) : 0),
+          )
+          .slice(0, CATEGORY_CHAT_LIMIT);
 
   const workItemsEnabled =
     currentView === null &&
@@ -1325,6 +1352,48 @@ function OpenCommandPaletteDialog(props: {
     });
   }
 
+  if (canStartActiveThreadSideChat) {
+    actionItems.push({
+      kind: "action",
+      value: "action:new-side-question",
+      title: gt("New side question"),
+      searchTerms: ["side", "question", "side chat", "btw", "ask", "panel"],
+      icon: <MessagesSquareIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "sideChat.new",
+      run: async () => {
+        dispatchNewSideChat(activeThreadKey);
+      },
+    });
+    if (activeServerThreadRef !== null && activeThreadSideChats.length > 0) {
+      const parentRef = activeServerThreadRef;
+      actionItems.push({
+        kind: "submenu",
+        value: "action:open-side-question",
+        title: gt("Open side question..."),
+        searchTerms: ["side", "question", "side chat", "history", "saved"],
+        icon: <MessagesSquareIcon className={ITEM_ICON_CLASS} />,
+        addonIcon: <MessagesSquareIcon className={ADDON_ICON_CLASS} />,
+        groups: [
+          {
+            value: "side-questions",
+            label: gt("Side questions"),
+            items: activeThreadSideChats.map((sideChat) => ({
+              kind: "action" as const,
+              value: `side-question:${sideChat.id}`,
+              title: sideChat.title,
+              searchTerms: ["side", "question", "side chat"],
+              icon: <MessagesSquareIcon className={ITEM_ICON_CLASS} />,
+              run: async () => {
+                useRightPanelStore.getState().openSideChat(parentRef, sideChat.id);
+                focusSideChatComposer(sideChat.id);
+              },
+            })),
+          },
+        ],
+      });
+    }
+  }
+
   if (activeThreadPreviewOpen && previewBridge) {
     actionItems.push({
       kind: "action",
@@ -1561,6 +1630,27 @@ function OpenCommandPaletteDialog(props: {
     },
     {
       kind: "action",
+      value: "action:bots",
+      searchTerms: ["bots", "assistants", "agents", "memory", "soul", "persistent"],
+      title: gt("Open bots"),
+      icon: <BotIcon className={ITEM_ICON_CLASS} />,
+      shortcutCommand: "work.bots",
+      run: async () => {
+        await navigate({ to: "/bots" });
+      },
+    },
+    {
+      kind: "action",
+      value: "action:new-bot",
+      searchTerms: ["new bot", "create bot", "assistant", "soul", "persistent"],
+      title: gt("New bot"),
+      icon: <PlusIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/bots", search: { create: "1" } });
+      },
+    },
+    {
+      kind: "action",
       value: "action:outputs",
       searchTerms: ["outputs", "artifacts", "documents", "files", "library", "slides", "sheets"],
       title: gt("Open outputs"),
@@ -1709,6 +1799,7 @@ function OpenCommandPaletteDialog(props: {
       quickActionItems,
       recentThreadItems,
       projectItems: projectSearchItems,
+      botItems: workItems.botSearchItems,
       fileItems: workItems.fileSearchItems,
       fileActionItems,
       taskItems: workItems.taskSearchItems,
@@ -1792,6 +1883,7 @@ function OpenCommandPaletteDialog(props: {
           }
         : {}),
       projectSearchItems: projectSearchItems,
+      botSearchItems: workItems.botSearchItems,
       fileSearchItems: workItems.fileSearchItems,
       taskSearchItems: workItems.taskSearchItems,
       skillSearchItems: workItems.skillSearchItems,
@@ -1907,7 +1999,7 @@ function OpenCommandPaletteDialog(props: {
         existing.id,
         clientSettings.sidebarThreadSortOrder,
       );
-      if (latestThread && latestThread.settledOverride !== "settled") {
+      if (latestThread) {
         await navigate({
           to: "/$environmentId/$threadId",
           params: buildThreadRouteParams(
@@ -2609,6 +2701,17 @@ function OpenCommandPaletteDialog(props: {
         });
       return;
     }
+    if (
+      command === "sideChat.new" &&
+      canStartActiveThreadSideChat &&
+      !event.nativeEvent.isComposing
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+      dispatchNewSideChat(activeThreadKey);
+      return;
+    }
 
     if (addProjectCloneFlow?.step === "repository" && event.key === "Enter") {
       event.preventDefault();
@@ -3135,6 +3238,7 @@ function OpenCommandPaletteDialog(props: {
           rows={resultRows.rows}
           listRef={resultListRef}
           highlightedItemValue={highlightedItemValue}
+          searchQuery={threadSearchQuery}
           isActionsOnly={isActionsOnly}
           keybindings={keybindings}
           onExecuteItem={executeItem}

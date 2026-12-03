@@ -269,6 +269,12 @@ function useSettingsIndexSections(): SettingsListSection[] {
           onPress: () => navigation.navigate("Spaces"),
         },
         {
+          id: "Bots",
+          icon: "brain",
+          label: gt("Bots"),
+          onPress: () => navigation.navigate("Bots"),
+        },
+        {
           id: "Outputs",
           icon: "doc.text",
           label: gt("Outputs"),

@@ -12,6 +12,7 @@ export type T3McpToolSummaryAction =
   | "task-cancel"
   | "schedule-run"
   | "schedule-create"
+  | "schedule-propose"
   | "schedule-list"
   | "schedule-update"
   | "schedule-delete"
@@ -89,7 +90,15 @@ export type T3McpToolSummaryAction =
   | "device"
   | "html-preview"
   | "html-render"
-  | "send-to-user";
+  | "present-files"
+  | "office-document-preview"
+  | "office-document-check"
+  | "send-to-user"
+  | "bot-memory-update"
+  | "bot-memory-delete"
+  | "bot-memory-recall"
+  | "bot-soul-update"
+  | "thread-watch";
 
 export interface T3McpToolDefinition {
   readonly displayName: string;
@@ -236,6 +245,10 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     "task-cancel",
   ),
   schedule_task: tool(["Schedule", "Scheduling", "Scheduled", "a task"], "schedule-create"),
+  propose_scheduled_task: tool(
+    ["Propose", "Proposing", "Proposed", "a scheduled task"],
+    "schedule-propose",
+  ),
   list_scheduled_tasks: tool(["List", "Listing", "Listed", "scheduled tasks"], "schedule-list"),
   update_scheduled_task: tool(
     ["Update", "Updating", "Updated", "a scheduled task"],
@@ -458,7 +471,21 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   t3_thread_send_attachments: tool(["Send", "Sending", "Sent", "attachments"], "attachment-send"),
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
+  present_files: tool(["Present", "Presenting", "Presented", "deliverable files"], "present-files"),
+  office_document_preview: tool(
+    ["Render", "Rendering", "Rendered", "Office document preview"],
+    "office-document-preview",
+  ),
+  office_document_check: tool(
+    ["Validate", "Validating", "Validated", "Office document"],
+    "office-document-check",
+  ),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
+  bot_memory_update: tool(["Save", "Saving", "Saved", "bot memory"], "bot-memory-update"),
+  bot_memory_delete: tool(["Remove", "Removing", "Removed", "bot memory"], "bot-memory-delete"),
+  bot_memory_recall: tool(["Recall", "Recalling", "Recalled", "bot memory"], "bot-memory-recall"),
+  bot_soul_update: tool(["Update", "Updating", "Updated", "bot instructions"], "bot-soul-update"),
+  t3_thread_watch: tool(["Watch", "Watching", "Watching", "a thread"], "thread-watch"),
 };
 
 export const T3_MCP_TOOL_NAMES: ReadonlySet<string> = new Set(Object.keys(T3_MCP_TOOLS));

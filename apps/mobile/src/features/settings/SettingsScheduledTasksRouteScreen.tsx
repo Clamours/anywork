@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { readEnvironmentScope } from "../../state/session";
 import type {
+  BotId,
   EnvironmentId,
   ProjectId,
   ScheduledTask,
@@ -63,9 +64,10 @@ import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { usePreparedConnection } from "../../state/session";
+import { botsEnvironment } from "../../state/bots";
 import { buildModelOptions } from "../../lib/modelOptions";
 import { withImplicitFastModeSelection } from "../../lib/providerOptions";
-import { useProjects, useEnvironmentServerConfig } from "../../state/entities";
+import { useAllProjects, useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { usePaginatedBranches } from "../../state/queries";
 import { serverEnvironment } from "../../state/server";
@@ -683,6 +685,7 @@ function SettingsScheduledTaskEditorScreen({ title }: { readonly title: string }
                         prompt: current.draft.prompt,
                         schedule: current.draft.schedule,
                         enabled: current.draft.enabled,
+                        silentUnlessSent: current.draft.silentUnlessSent,
                       },
                     },
               );
@@ -737,11 +740,14 @@ function TaskForm({
   const tasks = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
-  // Pinned first. The chosen project stays listed after it is archived.
-  const projects = useProjects()
+  // Pinned first. The chosen project stays listed after it is archived or belongs to a Bot workspace.
+  const projects = useAllProjects()
     .filter(
       (project) =>
         project.environmentId === environmentId &&
+        (project.isBotWorkspace !== true ||
+          project.id === draft.projectId ||
+          project.id === draft.task?.projectId) &&
         (project.archivedAt == null ||
           project.id === draft.projectId ||
           project.id === draft.task?.projectId),
@@ -789,6 +795,12 @@ function TaskForm({
   const environmentUnavailable = !availableTargets.some(
     (target) => target.environmentId === environmentId,
   );
+  const botsQuery = useEnvironmentQuery(
+    environmentUnavailable
+      ? null
+      : botsEnvironment.list({ environmentId, input: { includeArchived: false } }),
+  );
+  const availableBots = botsQuery.data?.bots ?? [];
 
   const failure = (title: string, result: AtomCommandResult<unknown, unknown>) => {
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -880,6 +892,8 @@ function TaskForm({
       title: draft.title.trim(),
       prompt: draft.prompt.trim(),
       projectId: draft.projectId,
+      botId: draft.botId,
+      silentUnlessSent: draft.silentUnlessSent,
       modelSelection: withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? []),
       schedule,
       enabled: draft.enabled,
@@ -975,8 +989,38 @@ function TaskForm({
         </SettingsSection>
 
         <SettingsSection title={gt("Context", { $context: "section heading: project and model" })}>
+          {availableBots.length > 0 || draft.botId !== null ? (
+            <SelectRow
+              label={gt("Bot")}
+              value={
+                draft.botId
+                  ? (availableBots.find((bot) => bot.id === draft.botId)?.name ??
+                    gt("Selected bot"))
+                  : gt("None (standalone)")
+              }
+              actions={[
+                {
+                  id: "__none__",
+                  title: gt("None (standalone)"),
+                  state: draft.botId === null ? "on" : undefined,
+                },
+                ...availableBots.map((bot) => ({
+                  id: bot.id,
+                  title: bot.name,
+                  state: bot.id === draft.botId ? ("on" as const) : undefined,
+                })),
+              ]}
+              onSelect={(id) => {
+                setDraft((current) => ({
+                  ...current,
+                  botId: id === "__none__" ? null : (id as BotId),
+                }));
+              }}
+            />
+          ) : null}
           <SelectRow
             label={gt("Project")}
+            borderTop={availableBots.length > 0 || draft.botId !== null}
             value={
               projects.find((project) => project.id === draft.projectId)?.title ??
               (projects.length ? gt("Choose project") : gt("No projects available"))
@@ -1453,6 +1497,23 @@ function TaskForm({
               ) : null}
             </>
           )}
+          <View className="min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3">
+            <View className="min-w-0 flex-1 gap-0.5">
+              <Text textRole="body" className="text-foreground">
+                {gt("Quiet unless message sent")}
+              </Text>
+              <Text className="text-xs text-foreground-muted">
+                {gt("Auto-archive runs that finish without calling send_to_user.")}
+              </Text>
+            </View>
+            <ThemedSwitch
+              accessibilityLabel={gt("Quiet unless message sent")}
+              value={draft.silentUnlessSent}
+              onValueChange={(silentUnlessSent) =>
+                setDraft((current) => ({ ...current, silentUnlessSent }))
+              }
+            />
+          </View>
           <View className="min-h-14 flex-row items-center gap-3 border-t border-border-subtle px-4 py-3">
             <Text textRole="body" className="min-w-0 flex-1 text-foreground">
               {gt("Enabled", { $context: "switch label, whether the task runs" })}

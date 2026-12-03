@@ -152,6 +152,40 @@ describe("RPC authorization scopes", () => {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthSettingsWriteScope);
     }
   });
+
+  it("assigns least-privilege scopes to Bot, Memory, and Thread Watch RPCs", () => {
+    for (const method of [
+      WS_METHODS.botsList,
+      WS_METHODS.botsSubscribe,
+      WS_METHODS.botsGet,
+      WS_METHODS.botsMemoryList,
+      WS_METHODS.botsWatchesList,
+      WS_METHODS.botsChannelsList,
+      WS_METHODS.scheduledTasksListRuns,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
+    }
+    for (const method of [
+      WS_METHODS.botsUpsert,
+      WS_METHODS.botsDelete,
+      WS_METHODS.botsChannelsUpsert,
+      WS_METHODS.botsChannelsDelete,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthSettingsWriteScope);
+    }
+    for (const method of [
+      WS_METHODS.botsSetStatus,
+      WS_METHODS.botsMarkRead,
+      WS_METHODS.botsOpenPrimaryThread,
+      WS_METHODS.botsWatchesCancel,
+      WS_METHODS.botsChannelsTest,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
+    }
+    for (const method of [WS_METHODS.botsMemoryWrite, WS_METHODS.botsMemoryDelete]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthFilesystemWriteScope);
+    }
+  });
 });
 
 it("requires operate permission for host retry while preserving read-only listing", () => {
@@ -613,6 +647,9 @@ it.effect("separates host file URLs from readable attachment URLs", () =>
     yield* client[WS_METHODS.assetsCreateUrl]({
       resource: { _tag: "native-app-icon", app: { _tag: "app-id", appId: "com.apple.calculator" } },
     });
+    yield* client[WS_METHODS.assetsCreateUrl]({
+      resource: { _tag: "office-system-font", fontId: "a".repeat(24) },
+    });
     for (const resource of [
       { _tag: "workspace-file", threadId: ThreadId.make("thread"), path: "file.txt" },
       { _tag: "media-file", threadId: ThreadId.make("thread"), path: "/repo/image.png" },
@@ -626,7 +663,7 @@ it.effect("separates host file URLs from readable attachment URLs", () =>
         requiredPermission: AuthFilesystemReadScope,
       });
     }
-    expect(handled).toBe(2);
+    expect(handled).toBe(3);
   }),
 );
 

@@ -76,9 +76,7 @@ import * as OpenCodeServerLedger from "@t3tools/provider-opencode/server/OpenCod
 import * as ProviderHostLive from "./provider/ProviderHostLive.ts";
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
-import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
-import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
 import * as SourceControlBuiltInDrivers from "./sourceControl/builtInDrivers.ts";
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
 import { BUILT_IN_SOURCE_CONTROL_DRIVER_LIST } from "./sourceControl/sourceControlDefinitions.ts";
@@ -92,6 +90,19 @@ import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as McpHubService from "./plugins/McpHubService.ts";
 import * as McpOAuthClient from "./plugins/McpOAuthClient.ts";
 import * as PluginManagerService from "./plugins/PluginManagerService.ts";
+import * as OfficeFontService from "./office/OfficeFontService.ts";
+import * as OfficeRuntimeService from "./office/OfficeRuntimeService.ts";
+import * as OsSandboxService from "./sandbox/OsSandboxService.ts";
+import * as BotContextService from "./bots/BotContextService.ts";
+import * as BotMemoryDistiller from "./bots/BotMemoryDistiller.ts";
+import * as BotMemoryService from "./bots/BotMemoryService.ts";
+import * as BotNotificationService from "./bots/BotNotificationService.ts";
+import * as BotRoutineHooks from "./bots/BotRoutineHooks.ts";
+import * as BotImBridgeService from "./bots/im/BotImBridgeService.ts";
+import * as BotService from "./bots/BotService.ts";
+import * as BotStore from "./bots/BotStore.ts";
+import * as ThreadWatchReactor from "./bots/ThreadWatchReactor.ts";
+import * as ThreadWatchStore from "./bots/ThreadWatchStore.ts";
 import * as PeerForwarding from "./peer/PeerForwarding.ts";
 import * as RemoteDelegation from "./peer/RemoteDelegation.ts";
 import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
@@ -219,7 +230,6 @@ import * as RuntimeLayer from "./orchestration-v2/runtimeLayer.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
-import * as ThreadSettlementService from "./orchestration-v2/ThreadSettlementService.ts";
 import * as IdleCompactionService from "./orchestration-v2/IdleCompactionService.ts";
 import * as ThreadPullRequestService from "./orchestration-v2/ThreadPullRequestService.ts";
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
@@ -513,8 +523,6 @@ const layerVcs = Layer.empty.pipe(
   ),
 );
 
-const layerCheckpointStore = CheckpointStore.layer.pipe(Layer.provide(layerVcsDriverRegistry));
-
 const layerPortScanner = PortScanner.layer.pipe(
   Layer.provide(ProcessRunner.layer),
   Layer.provide(layerBackground),
@@ -603,8 +611,8 @@ const layerScheduledTaskWebhookOrigin = Layer.effect(
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(UsageLimitSources.layerResetFallback),
   Layer.provide(layerScheduledTaskWebhookOrigin),
+  Layer.provide(BotRoutineHooks.layer),
   Layer.provide(ProviderUsageAnalytics.layer),
-  Layer.provide(layerCheckpointStore),
   Layer.provide(layerGitWorkflow),
   Layer.provide(
     RunFinalizationService.layerObserver.pipe(
@@ -615,14 +623,9 @@ const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   ),
 );
 
-const layerOrchestrationApplication = Layer.merge(
-  CheckpointDiffQuery.layer,
-  NativeChildWorkQuery.layer,
-).pipe(Layer.provideMerge(layerCheckpointStore), Layer.provideMerge(layerOrchestrationV2Runtime));
-
-const layerThreadSettlementWorker = Layer.effectDiscard(
-  ThreadSettlementService.make.pipe(Effect.flatMap((service) => service.start())),
-).pipe(Layer.provide(layerPullRequestService), Layer.provide(ProjectionStoreV2.layer));
+const layerOrchestrationApplication = NativeChildWorkQuery.layer.pipe(
+  Layer.provideMerge(layerOrchestrationV2Runtime),
+);
 
 const layerIdleCompactionWorker = Layer.effectDiscard(
   IdleCompactionService.make.pipe(Effect.flatMap((service) => service.start())),
@@ -681,7 +684,6 @@ const layerServerRestart = Layer.effect(
 const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   AgentAwarenessRelay.layer,
   HeldHooksWaker.layer,
-  layerThreadSettlementWorker,
   layerIdleCompactionWorker,
   StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   DatabaseStorage.layer.pipe(
@@ -717,6 +719,36 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* service.start();
     }),
   ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
+  Layer.mergeAll(
+    Layer.effectDiscard(
+      Effect.gen(function* () {
+        const service = yield* ThreadWatchReactor.ThreadWatchReactor;
+        yield* service.start();
+      }),
+    ).pipe(Layer.provide(ThreadWatchReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
+    Layer.effectDiscard(
+      Effect.gen(function* () {
+        const service = yield* BotMemoryDistiller.BotMemoryDistiller;
+        yield* service.start();
+      }),
+    ).pipe(Layer.provide(BotMemoryDistiller.layer), Layer.provide(ProjectionStoreV2.layer)),
+    Layer.effectDiscard(
+      Effect.gen(function* () {
+        const service = yield* BotNotificationService.BotNotificationService;
+        yield* service.start();
+      }),
+    ),
+    Layer.effectDiscard(
+      Effect.gen(function* () {
+        const service = yield* BotImBridgeService.BotImBridgeService;
+        yield* service.start();
+      }),
+    ).pipe(
+      Layer.provide(BotImBridgeService.layer),
+      Layer.provide(BotImBridgeService.defaultWebSocketFactoryLayer),
+      Layer.provide(ProjectionStoreV2.layer),
+    ),
+  ),
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
   ProviderInstallation.layer,
@@ -724,45 +756,62 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ProjectOutputsService.layer,
   ThreadContentChangesService.layer,
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
-).pipe(
-  Layer.provideMerge(layerOrchestrationApplication),
-  Layer.provideMerge(
-    PluginManagerService.layer.pipe(
-      Layer.provideMerge(McpHubService.layer.pipe(Layer.provideMerge(McpOAuthClient.layer))),
-    ),
-  ),
-  Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
-  Layer.provideMerge(Layer.merge(ProjectStore.layer, ThreadSearch.layer)),
-  Layer.provideMerge(SecretCheck.layer),
-  Layer.provideMerge(SecretResolver.layer),
-  // Above the settings it writes when a theme is applied.
-  Layer.provideMerge(EnvironmentTheme.layer),
-  Layer.provideMerge(layerServerSettings),
-  Layer.provideMerge(layerSourceControlProviderRegistry),
-  Layer.provideMerge(layerGit),
-  Layer.provideMerge(layerVcs),
-  Layer.provideMerge(Layer.mergeAll(layerTerminal, layerPreview)),
-  Layer.provideMerge(layerPersistence),
-  Layer.provideMerge(Layer.mergeAll(Keybindings.layer, UsageLimitSources.layer)),
-  Layer.provideMerge(ProviderRegistry.layer),
-  Layer.provideMerge(
-    ProviderInstanceRegistryHydration.layer.pipe(Layer.provide(SqlitePersistence.layerConfig)),
-  ),
-  // One gate for the server, below hydration so the Claude adapter sees it: layers memoize by
-  // reference, so the runtime layer shares it.
-  Layer.provideMerge(ProviderInstallationGate.layer),
-  // Provider hydration builds the Claude runner, which reports agents to the same scanner the
-  // terminal and preview layers share.
-  Layer.provideMerge(layerPortScanner),
-  Layer.provideMerge(
-    Layer.mergeAll(
-      AntigravityInstallation.AntigravityInstallation.layer.pipe(
-        Layer.provide(layerServerSettings),
+)
+  .pipe(
+    Layer.provideMerge(BotService.layer),
+    Layer.provideMerge(layerOrchestrationApplication),
+    Layer.provideMerge(
+      Layer.mergeAll(BotContextService.layer, BotNotificationService.layer).pipe(
+        Layer.provideMerge(BotMemoryService.layer),
+        Layer.provideMerge(BotStore.layer),
+        Layer.provideMerge(ThreadWatchStore.layer),
       ),
-      CodexInstallation.CodexInstallation.layer,
     ),
-  ),
-);
+    Layer.provideMerge(
+      PluginManagerService.layer.pipe(
+        Layer.provideMerge(McpHubService.layer.pipe(Layer.provideMerge(McpOAuthClient.layer))),
+      ),
+    ),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        OfficeFontService.layer,
+        OfficeRuntimeService.layer.pipe(Layer.provideMerge(OsSandboxService.layer)),
+      ),
+    ),
+    Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
+    Layer.provideMerge(Layer.merge(ProjectStore.layer, ThreadSearch.layer)),
+    Layer.provideMerge(SecretCheck.layer),
+    Layer.provideMerge(SecretResolver.layer),
+    // Above the settings it writes when a theme is applied.
+    Layer.provideMerge(EnvironmentTheme.layer),
+    Layer.provideMerge(layerServerSettings),
+    Layer.provideMerge(layerSourceControlProviderRegistry),
+    Layer.provideMerge(layerGit),
+    Layer.provideMerge(layerVcs),
+    Layer.provideMerge(Layer.mergeAll(layerTerminal, layerPreview)),
+    Layer.provideMerge(layerPersistence),
+  )
+  .pipe(
+    Layer.provideMerge(Layer.mergeAll(Keybindings.layer, UsageLimitSources.layer)),
+    Layer.provideMerge(ProviderRegistry.layer),
+    Layer.provideMerge(
+      ProviderInstanceRegistryHydration.layer.pipe(Layer.provide(SqlitePersistence.layerConfig)),
+    ),
+    // One gate for the server, below hydration so the Claude adapter sees it: layers memoize by
+    // reference, so the runtime layer shares it.
+    Layer.provideMerge(ProviderInstallationGate.layer),
+    // Provider hydration builds the Claude runner, which reports agents to the same scanner the
+    // terminal and preview layers share.
+    Layer.provideMerge(layerPortScanner),
+    Layer.provideMerge(
+      Layer.mergeAll(
+        AntigravityInstallation.AntigravityInstallation.layer.pipe(
+          Layer.provide(layerServerSettings),
+        ),
+        CodexInstallation.CodexInstallation.layer,
+      ),
+    ),
+  );
 
 const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(layerPtyAdapter),
@@ -923,6 +972,7 @@ const layerMakeServer = Layer.unwrap(
     const runtimeStateParked = yield* Deferred.make<void>();
     const tailscaleParked = yield* Deferred.make<void>();
     const cloudLinkParked = yield* Deferred.make<void>();
+    const officeRuntimeParked = yield* Deferred.make<void>();
     const routesReady = yield* Deferred.make<void>();
     const layerLauncher = ServiceLauncherClient.layer;
 
@@ -1334,6 +1384,14 @@ const layerMakeServer = Layer.unwrap(
       }),
     );
 
+    const layerOfficeRuntimeAutoPrepare = Layer.effectDiscard(
+      Effect.gen(function* () {
+        const officeRuntime = yield* OfficeRuntimeService.OfficeRuntimeService;
+        yield* ServerActivation.forkParked(officeRuntime.ensureBundledRuntimeOnStartup());
+        yield* Deferred.succeed(officeRuntimeParked, undefined).pipe(Effect.orDie);
+      }),
+    );
+
     const layerRuntimeServices = ServerRuntimeStartup.layerWithOptions({
       activate: Deferred.succeed(activation, undefined).pipe(Effect.asVoid),
       abort: (error) => Deferred.die(activation, error).pipe(Effect.asVoid),
@@ -1341,6 +1399,7 @@ const layerMakeServer = Layer.unwrap(
         [
           Deferred.await(runtimeStateParked),
           Deferred.await(cloudLinkParked),
+          Deferred.await(officeRuntimeParked),
           Deferred.await(routesReady),
           ...(config.tailscaleServeEnabled ? [Deferred.await(tailscaleParked)] : []),
         ],
@@ -1363,6 +1422,7 @@ const layerMakeServer = Layer.unwrap(
       layerRuntimeState.pipe(Layer.provide(layerLauncher)),
       layerTailscaleServe,
       layerCloudDesiredLinkReconcile,
+      layerOfficeRuntimeAutoPrepare,
       HeapSnapshot.layer,
     );
 

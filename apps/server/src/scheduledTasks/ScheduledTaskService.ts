@@ -1,20 +1,29 @@
 import {
+  BotId,
   CommandId,
+  IsoDateTime,
   MessageId,
+  type ModelSelection,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type ProjectId,
   ScheduledTask,
   ScheduledTaskError,
   ScheduledTaskId,
+  ScheduledTaskRunId,
+  ScheduledTaskRunOutcomeStatus,
+  ScheduledTaskRunTrigger,
   ThreadId,
   ScheduledTaskWebhookDeliveryId,
   type ScheduledTaskDeleteInput,
   type ScheduledTaskDeleteResult,
   type ScheduledTaskGetWebhookDeliveryInput,
   type ScheduledTaskGetWebhookDeliveryResult,
+  type ScheduledTaskListRunsInput,
+  type ScheduledTaskListRunsResult,
   type ScheduledTaskListWebhookDeliveriesInput,
   type ScheduledTaskListWebhookDeliveriesResult,
   type ScheduledTaskRotateWebhookTokenInput,
+  type ScheduledTaskRunRecord,
   type ScheduledTaskWebhookDeliveryOutcome,
   type ScheduledTaskWebhookFilter,
   type ScheduledTaskListResult,
@@ -60,7 +69,15 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as DueHint from "../scheduling/DueHint.ts";
 import * as Scheduler from "../scheduling/Scheduler.ts";
 import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
+import {
+  scheduledTaskProposalFromToolItem,
+  sentMessageFromToolItem,
+} from "@t3tools/shared/toolOutput";
 import { isMissedFixedTimeRun, isSameSchedule, nextScheduledRunAt } from "./Schedule.ts";
+import {
+  ScheduledTaskRunHooks,
+  type ScheduledTaskRunThreadActions,
+} from "./ScheduledTaskRunHooks.ts";
 import {
   redactHeaders,
   redactQuery,
@@ -190,6 +207,9 @@ const decodeWorkspaceStrategyJson = Schema.decodeUnknownEffect(
 const decodeModelSelectionJson = Schema.decodeUnknownEffect(
   Schema.fromJsonString(ScheduledTask.fields.modelSelection),
 );
+const encodeModelSelectionJson = Schema.encodeEffect(
+  Schema.fromJsonString(ScheduledTask.fields.modelSelection),
+);
 const HeadersJson = Schema.fromJsonString(Schema.Record(Schema.String, Schema.String));
 const MissingFieldsJson = Schema.fromJsonString(Schema.Array(Schema.String));
 const decodeHeadersJson = Schema.decodeUnknownOption(HeadersJson);
@@ -219,6 +239,8 @@ interface ScheduledTaskRow {
   readonly project_id: string;
   readonly thread_id: string | null;
   readonly thread_mode: string;
+  readonly bot_id: string | null;
+  readonly silent_unless_sent: number;
   readonly workspace_strategy_json: string;
   readonly model_selection_json: string;
   readonly runtime_mode: string;
@@ -270,6 +292,17 @@ export class ScheduledTaskService extends Context.Service<
     ) => Effect.Effect<ScheduledTaskDeleteResult, ScheduledTaskError>;
     /** Deletes only tasks that still target this thread, including their webhook deliveries. */
     readonly deleteForThread: (threadId: ThreadId) => Effect.Effect<void, ScheduledTaskError>;
+    /** Deletes every scheduled task, webhook delivery, and run history row bound to a Bot. */
+    readonly deleteForBot: (botId: BotId) => Effect.Effect<number, ScheduledTaskError>;
+    /**
+     * Synchronizes bound Bot routines' model selection when the Bot's pinned model changes.
+     * Tasks that were previously customized to a different model are left untouched.
+     */
+    readonly syncBotModelSelection: (input: {
+      readonly botId: BotId;
+      readonly previousModelSelection: ModelSelection | null;
+      readonly nextModelSelection: ModelSelection;
+    }) => Effect.Effect<number, ScheduledTaskError>;
     /** Points tasks bound to these threads at the project the threads moved to. */
     readonly moveThreadTasks: (input: {
       readonly threadIds: ReadonlyArray<ThreadId>;
@@ -291,6 +324,9 @@ export class ScheduledTaskService extends Context.Service<
     readonly getWebhookDelivery: (
       input: ScheduledTaskGetWebhookDeliveryInput,
     ) => Effect.Effect<ScheduledTaskGetWebhookDeliveryResult, ScheduledTaskError>;
+    readonly listRuns: (
+      input: ScheduledTaskListRunsInput,
+    ) => Effect.Effect<ScheduledTaskListRunsResult, ScheduledTaskError>;
     /** Verifies, logs and dispatches; returns after logging while the run continues in the background. */
     readonly triggerWebhook: (
       request: WebhookTriggerRequest,
@@ -311,8 +347,49 @@ function iso(value: DateTime.DateTime): string {
 }
 
 const RUN_OUTCOME_WAIT_MS = 24 * 60 * 60 * 1_000;
+const MAX_RUN_HISTORY_PER_TASK = 50;
+const RUN_SUMMARY_MAX_CHARS = 400;
 const HELD_OCCURRENCE_ERROR =
   "A previous occurrence is held in the thread queue. Resume or remove it to run this task again.";
+
+interface ScheduledTaskRunRow {
+  readonly run_id: string;
+  readonly task_id: string;
+  readonly bot_id: string | null;
+  readonly thread_id: string | null;
+  readonly trigger: string;
+  readonly status: string;
+  readonly delivered: number;
+  readonly delivered_summary: string | null;
+  readonly error: string | null;
+  readonly started_at: string;
+  readonly completed_at: string | null;
+}
+
+const decodeRunTrigger = Schema.decodeUnknownOption(ScheduledTaskRunTrigger);
+const decodeRunOutcomeStatus = Schema.decodeUnknownOption(ScheduledTaskRunOutcomeStatus);
+
+function decodeScheduledTaskRunRow(row: ScheduledTaskRunRow): ScheduledTaskRunRecord {
+  return {
+    id: ScheduledTaskRunId.make(row.run_id),
+    taskId: ScheduledTaskId.make(row.task_id),
+    botId: row.bot_id !== null ? BotId.make(row.bot_id) : null,
+    threadId: row.thread_id !== null ? ThreadId.make(row.thread_id) : null,
+    trigger: Option.getOrElse(decodeRunTrigger(row.trigger), () => "scheduled" as const),
+    status: Option.getOrElse(decodeRunOutcomeStatus(row.status), () => "succeeded" as const),
+    delivered: row.delivered !== 0,
+    deliveredSummary: row.delivered_summary,
+    error: row.error,
+    startedAt: IsoDateTime.make(row.started_at),
+    completedAt: row.completed_at !== null ? IsoDateTime.make(row.completed_at) : null,
+  };
+}
+
+function summarizeDeliveredText(text: string): string {
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  if (collapsed.length <= RUN_SUMMARY_MAX_CHARS) return collapsed;
+  return `${collapsed.slice(0, RUN_SUMMARY_MAX_CHARS - 1)}…`;
+}
 const UNSUCCESSFUL_RUN_ERRORS = {
   failed: "The run failed.",
   interrupted: "The run was stopped.",
@@ -410,6 +487,8 @@ const decodeRow = Effect.fnUntraced(
       projectId: row.project_id,
       threadId: row.thread_id,
       threadMode: row.thread_mode,
+      ...(row.bot_id !== null ? { botId: row.bot_id } : {}),
+      ...(row.silent_unless_sent !== 0 ? { silentUnlessSent: true } : {}),
       workspaceStrategy,
       modelSelection,
       runtimeMode: row.runtime_mode,
@@ -486,6 +565,7 @@ export const layer = Layer.effect(
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
+    const runHooks = yield* ScheduledTaskRunHooks;
     const webhookPolicyOrganization = ManagedPolicy.deniedBy(managedPolicy, "webhookTasks");
     // Existing webhook tasks stay stored but report why they do not run.
     const webhookPolicyBlock =
@@ -534,6 +614,8 @@ export const layer = Layer.effect(
         project_id,
         thread_id,
         thread_mode,
+        bot_id,
+        silent_unless_sent,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -576,6 +658,8 @@ export const layer = Layer.effect(
         project_id,
         thread_id,
         thread_mode,
+        bot_id,
+        silent_unless_sent,
         workspace_strategy_json,
         model_selection_json,
         runtime_mode,
@@ -656,6 +740,8 @@ export const layer = Layer.effect(
           project_id,
           thread_id,
           thread_mode,
+          bot_id,
+          silent_unless_sent,
           workspace_strategy_json,
           model_selection_json,
           runtime_mode,
@@ -681,6 +767,8 @@ export const layer = Layer.effect(
           ${task.projectId},
           ${task.threadId},
           ${scheduledTaskThreadMode(task)},
+          ${task.botId ?? null},
+          ${task.silentUnlessSent === true ? 1 : 0},
           ${JSON.stringify(task.workspaceStrategy)},
           ${JSON.stringify(task.modelSelection)},
           ${task.runtimeMode},
@@ -713,6 +801,8 @@ export const layer = Layer.effect(
             ELSE COALESCE(excluded.thread_id, NULLIF(scheduled_tasks.thread_id, ${unboundThreadId}))
           END,
           thread_mode = excluded.thread_mode,
+          bot_id = excluded.bot_id,
+          silent_unless_sent = excluded.silent_unless_sent,
           workspace_strategy_json = excluded.workspace_strategy_json,
           model_selection_json = excluded.model_selection_json,
           runtime_mode = excluded.runtime_mode,
@@ -757,6 +847,7 @@ export const layer = Layer.effect(
       sql
         .withTransaction(
           sql`DELETE FROM scheduled_task_webhook_deliveries WHERE task_id = ${id}`.pipe(
+            Effect.andThen(sql`DELETE FROM scheduled_task_runs WHERE task_id = ${id}`),
             Effect.andThen(sql`DELETE FROM scheduled_tasks WHERE task_id = ${id}`),
           ),
         )
@@ -765,6 +856,80 @@ export const layer = Layer.effect(
             taskError("Could not delete schedule task.", { taskId: id, cause }),
           ),
         );
+
+    const insertRunHistory = (input: {
+      readonly runRecordId: ScheduledTaskRunId;
+      readonly taskId: ScheduledTaskId;
+      readonly botId: BotId | null;
+      readonly trigger: "scheduled" | "manual" | "webhook";
+      readonly startedAtIso: string;
+    }) =>
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* sql`
+              INSERT INTO scheduled_task_runs (
+                run_id, task_id, bot_id, thread_id, trigger, status,
+                delivered, delivered_summary, error, started_at, completed_at
+              )
+              VALUES (
+                ${input.runRecordId},
+                ${input.taskId},
+                ${input.botId},
+                NULL,
+                ${input.trigger},
+                'running',
+                0,
+                NULL,
+                NULL,
+                ${input.startedAtIso},
+                NULL
+              )
+            `;
+            yield* sql`
+              DELETE FROM scheduled_task_runs
+              WHERE task_id = ${input.taskId}
+                AND run_id NOT IN (
+                  SELECT run_id
+                  FROM scheduled_task_runs
+                  WHERE task_id = ${input.taskId}
+                  ORDER BY started_at DESC, rowid DESC
+                  LIMIT ${MAX_RUN_HISTORY_PER_TASK}
+                )
+            `;
+          }),
+        )
+        .pipe(Effect.ignore);
+
+    const updateRunHistory = (input: {
+      readonly runRecordId: ScheduledTaskRunId;
+      readonly threadId?: ThreadId | null;
+      readonly status?: "running" | "succeeded" | "failed";
+      readonly delivered?: boolean;
+      readonly deliveredSummary?: string | null;
+      readonly error?: string | null;
+      readonly completedAtIso?: string | null;
+    }) =>
+      sql`
+        UPDATE scheduled_task_runs
+        SET
+          thread_id = COALESCE(${input.threadId ?? null}, thread_id),
+          status = COALESCE(${input.status ?? null}, status),
+          delivered = CASE
+            WHEN ${input.delivered === undefined ? 0 : 1} = 1 THEN ${input.delivered ? 1 : 0}
+            ELSE delivered
+          END,
+          delivered_summary = CASE
+            WHEN ${input.deliveredSummary === undefined ? 0 : 1} = 1 THEN ${input.deliveredSummary ?? null}
+            ELSE delivered_summary
+          END,
+          error = CASE
+            WHEN ${input.error === undefined ? 0 : 1} = 1 THEN ${input.error ?? null}
+            ELSE error
+          END,
+          completed_at = COALESCE(${input.completedAtIso ?? null}, completed_at)
+        WHERE run_id = ${input.runRecordId}
+      `.pipe(Effect.ignore);
 
     const markRunning = (id: ScheduledTaskId, startedAtIso: string, webhookDeliveryId?: string) =>
       sql<{ task_id: string }>`
@@ -837,6 +1002,11 @@ export const layer = Layer.effect(
               ) THEN 0 ELSE 1 END
           WHERE task_id = ${task.id} AND last_run_status = 'running'
         `;
+        yield* sql`
+          UPDATE scheduled_task_runs
+          SET status = 'failed', error = ${message}, completed_at = ${iso(now)}
+          WHERE task_id = ${task.id} AND started_at = ${startedAtIso} AND status = 'running'
+        `.pipe(Effect.ignore);
         yield* notifyChanged;
       },
       (effect, task, _startedAtIso, _message, _pendingDeliveryId) =>
@@ -904,7 +1074,19 @@ export const layer = Layer.effect(
       startedAtIso: string,
       threadId: ThreadId,
       messageId: MessageId,
+      options?: {
+        readonly runRecordId?: ScheduledTaskRunId;
+        readonly taskTitle?: string;
+        readonly silentUnlessSent?: boolean;
+        readonly botId?: BotId | null;
+        readonly threadMode?: ReturnType<typeof scheduledTaskThreadMode>;
+      },
     ) {
+      const runRecordId = options?.runRecordId;
+      const taskTitle = options?.taskTitle ?? "Routine";
+      const silentUnlessSent = options?.silentUnlessSent === true;
+      const botId = options?.botId ?? null;
+      const threadMode = options?.threadMode ?? "new_thread";
       const shell = yield* threadManagement.getThreadShell(threadId);
       if (shell === null) return;
       const thread = { projectId: shell.projectId, threadId };
@@ -917,7 +1099,96 @@ export const layer = Layer.effect(
         timeoutMs: RUN_OUTCOME_WAIT_MS,
       });
       if (run === null || !ThreadManagementService.isTerminalRunStatus(run.status)) return;
+      const finishedAtIso = iso(yield* localNow);
+      const threadActions: ScheduledTaskRunThreadActions = {
+        getThreadShell: (targetThreadId) =>
+          threadManagement.getThreadShell(targetThreadId).pipe(Effect.orElseSucceed(() => null)),
+        dispatch: (command) => threadManagement.dispatch(command).pipe(Effect.ignore),
+      };
+
       if (run.status === "completed") {
+        let delivered = !silentUnlessSent;
+        let deliveredSummary: string | null = null;
+        let deliveredText = "";
+        const proposals: Array<NonNullable<ReturnType<typeof scheduledTaskProposalFromToolItem>>> =
+          [];
+        let notificationBody = "";
+        if (silentUnlessSent || runHooks.shouldInspectRunOutput({ botId })) {
+          const { turnItems } = yield* threadManagement
+            .getProjectThreadRecords(thread, ["turnItems"], {
+              turnItemRunId: run.id,
+              turnItemTypes: ["dynamic_tool"],
+              turnItemStatuses: ["completed"],
+            })
+            .pipe(Effect.orElseSucceed(() => ({ turnItems: [] })));
+          const sentMessages: string[] = [];
+          for (const item of turnItems) {
+            if (item.type !== "dynamic_tool") continue;
+            const sent = sentMessageFromToolItem({ toolName: item.toolName, output: item.output });
+            if (sent !== undefined && sent.trim().length > 0) {
+              sentMessages.push(sent.trim());
+            }
+            const proposal = scheduledTaskProposalFromToolItem({
+              toolName: item.toolName,
+              output: item.output,
+            });
+            if (proposal !== undefined) {
+              proposals.push(proposal);
+            }
+          }
+          deliveredText = sentMessages.join("\n\n").trim();
+          const proposalSummary = proposals.map((proposal) => proposal.title).join(", ");
+          notificationBody =
+            deliveredText.length > 0
+              ? deliveredText
+              : proposals.length > 0
+                ? `Proposed routine: ${proposalSummary}`
+                : "";
+          if (silentUnlessSent && deliveredText.length === 0 && proposals.length === 0) {
+            delivered = false;
+            deliveredSummary = null;
+          } else if (deliveredText.length > 0 || proposals.length > 0) {
+            delivered = true;
+            deliveredSummary = summarizeDeliveredText(notificationBody);
+          }
+        }
+
+        const hookOutcome = yield* runHooks.onRunCompleted({
+          taskId,
+          taskTitle,
+          botId,
+          threadMode,
+          runId: run.id,
+          threadId,
+          deliveredText,
+          proposals,
+          notificationBody,
+          threadActions,
+        });
+
+        if (
+          !hookOutcome.archivedThread &&
+          threadMode === "new_thread" &&
+          silentUnlessSent &&
+          !delivered
+        ) {
+          yield* threadActions.dispatch({
+            type: "thread.archive",
+            commandId: CommandId.make(`server:scheduled-routine-ephemeral-archive:${run.id}`),
+            threadId,
+          });
+        }
+        if (runRecordId !== undefined) {
+          yield* updateRunHistory({
+            runRecordId,
+            threadId,
+            status: "succeeded",
+            delivered,
+            deliveredSummary,
+            error: null,
+            completedAtIso: finishedAtIso,
+          });
+        }
         const removed = yield* sql`
           DELETE FROM scheduled_tasks
           WHERE task_id = ${taskId} AND last_run_at = ${startedAtIso}
@@ -926,7 +1197,7 @@ export const layer = Layer.effect(
             AND julianday(last_run_at) >= julianday(json_extract(schedule_json, '$.runAt'))
           RETURNING task_id
         `;
-        if (removed.length > 0) yield* notifyChanged;
+        if (removed.length > 0 || runRecordId !== undefined) yield* notifyChanged;
         return;
       }
       // Only the run's failed errors feed latestRootProviderFailure; a long-lived task
@@ -949,6 +1220,27 @@ export const layer = Layer.effect(
         return;
       const error =
         latestRootProviderFailure(run, turnItems)?.message ?? UNSUCCESSFUL_RUN_ERRORS[run.status];
+      if (runRecordId !== undefined) {
+        yield* updateRunHistory({
+          runRecordId,
+          threadId,
+          status: "failed",
+          delivered: false,
+          deliveredSummary: null,
+          error,
+          completedAtIso: finishedAtIso,
+        });
+      }
+      yield* runHooks.onRunFailed({
+        taskId,
+        taskTitle,
+        botId,
+        threadMode,
+        runId: run.id,
+        threadId,
+        error,
+        threadActions,
+      });
       const updated = yield* sql`
         UPDATE scheduled_tasks
         SET last_run_status = 'failed', last_run_error = ${error}
@@ -957,7 +1249,7 @@ export const layer = Layer.effect(
             OR (last_run_status = 'failed' AND last_run_error = ${HELD_OCCURRENCE_ERROR}))
         RETURNING task_id
       `;
-      if (updated.length > 0) yield* notifyChanged;
+      if (updated.length > 0 || runRecordId !== undefined) yield* notifyChanged;
     });
 
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
@@ -1005,6 +1297,17 @@ export const layer = Layer.effect(
             Option.isNone(parsedNextRunAt) ||
             DateTime.toEpochMillis(parsedNextRunAt.value) > DateTime.toEpochMillis(startedAt))
         ) {
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
+        const eligibility = yield* runHooks.checkRunnable(active);
+        if (!eligibility.runnable) {
+          if (webhook !== undefined) {
+            return yield* new WebhookDeliverySkipped({ reason: eligibility.reason });
+          }
+          if (trigger === "manual") {
+            return yield* taskError(eligibility.manualMessage, { taskId: active.id });
+          }
+          yield* rescheduleMissedRun(active, startedAt, eligibility.rescheduleReason);
           return { task: active, threadId: null, dispatchFailed: false };
         }
         // A thread that stays busy would otherwise collect one copy of the
@@ -1061,13 +1364,33 @@ export const layer = Layer.effect(
 
         yield* notifyChanged;
 
+        const runRecordId = ScheduledTaskRunId.make(
+          `srun_${(yield* random.uuidV4()).replace(/-/g, "").slice(0, 14)}`,
+        );
+        yield* insertRunHistory({
+          runRecordId,
+          taskId: active.id,
+          botId: active.botId ?? null,
+          trigger,
+          startedAtIso,
+        });
+
         const fireKey =
           webhook === undefined
             ? `${active.id}:${DateTime.toEpochMillis(startedAt)}:${trigger}`
             : `${active.id}:webhook:${webhook.deliveryId}`;
         const commandId = CommandId.make(`scheduled-task:${fireKey}`);
         const messageId = MessageId.make(`scheduled-task-message:${fireKey}`);
-        const prompt = webhook?.prompt ?? active.prompt;
+        const rawPrompt = webhook?.prompt ?? active.prompt;
+        const promptWithSilentHint =
+          active.silentUnlessSent === true
+            ? `${rawPrompt}\n\n[Silent routine: If there is nothing actionable to report, complete quietly without calling send_to_user. Only call send_to_user when you have an update worth showing the user.]`
+            : rawPrompt;
+        const preparedRun = yield* runHooks.prepareRun({
+          task: active,
+          rawPrompt: promptWithSilentHint,
+        });
+        const prompt = preparedRun.prompt;
         const threadMode = scheduledTaskThreadMode(active);
 
         // A bound thread can move to another project (No project to a project) while
@@ -1108,12 +1431,30 @@ export const layer = Layer.effect(
             );
 
         // Capture defects and interrupts too so dispatch failures still reach markCompleted.
+        const preallocatedThreadId =
+          active.threadId === null && preparedRun.requiresPreallocatedThreadId === true
+            ? ThreadId.make(yield* random.uuidV4())
+            : undefined;
+        if (preparedRun.onThreadResolved !== undefined) {
+          const targetThreadId =
+            preallocatedThreadId ??
+            (active.threadId !== null ? ThreadId.make(active.threadId) : null);
+          if (targetThreadId !== null) {
+            yield* preparedRun.onThreadResolved(targetThreadId);
+          }
+        }
         const result =
           active.threadId === null
             ? yield* Effect.exit(
                 threadLaunch
                   .launch({
                     commandId,
+                    ...(preallocatedThreadId !== undefined
+                      ? { threadId: preallocatedThreadId }
+                      : {}),
+                    ...(preparedRun.botOwnership !== undefined
+                      ? { botOwnership: preparedRun.botOwnership }
+                      : {}),
                     projectId: active.projectId,
                     title: active.title,
                     modelSelection: active.modelSelection,
@@ -1214,8 +1555,30 @@ export const layer = Layer.effect(
             ),
           );
         if (written) yield* notifyChanged;
+        if (!runSucceeded) {
+          yield* updateRunHistory({
+            runRecordId,
+            threadId: null,
+            status: "failed",
+            delivered: false,
+            deliveredSummary: null,
+            error: lastRunError,
+            completedAtIso: iso(completedAt),
+          });
+        } else if (threadId !== null) {
+          yield* updateRunHistory({
+            runRecordId,
+            threadId,
+          });
+        }
         if (written && threadId !== null) {
-          yield* recordRunOutcome(active.id, startedAtIso, threadId, messageId).pipe(
+          yield* recordRunOutcome(active.id, startedAtIso, threadId, messageId, {
+            runRecordId,
+            taskTitle: active.title,
+            silentUnlessSent: active.silentUnlessSent === true,
+            botId: active.botId ?? null,
+            threadMode,
+          }).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Could not record scheduled run outcome", {
                 taskId: active.id,
@@ -1584,6 +1947,11 @@ export const layer = Layer.effect(
         isSameSchedule(existingTask.schedule, schedule);
       if (!scheduleUnchanged)
         yield* requireFutureOnce({ enabled: input.enabled, schedule }, now, id);
+      const botId = input.botId !== undefined ? input.botId : (existingTask?.botId ?? null);
+      const silentUnlessSent =
+        input.silentUnlessSent !== undefined
+          ? input.silentUnlessSent
+          : (existingTask?.silentUnlessSent ?? false);
       const task: ScheduledTask = {
         id,
         title: input.title,
@@ -1593,6 +1961,8 @@ export const layer = Layer.effect(
         projectId: input.projectId,
         threadId,
         threadMode,
+        ...(botId !== null ? { botId } : {}),
+        ...(silentUnlessSent ? { silentUnlessSent: true } : {}),
         workspaceStrategy,
         modelSelection: input.modelSelection,
         runtimeMode: input.runtimeMode,
@@ -1720,6 +2090,10 @@ export const layer = Layer.effect(
             DELETE FROM scheduled_task_webhook_deliveries
             WHERE task_id IN (SELECT task_id FROM scheduled_tasks WHERE thread_id = ${threadId})
           `;
+            yield* sql`
+            DELETE FROM scheduled_task_runs
+            WHERE task_id IN (SELECT task_id FROM scheduled_tasks WHERE thread_id = ${threadId})
+          `;
             return yield* sql<{ task_id: ScheduledTaskId }>`
             DELETE FROM scheduled_tasks WHERE thread_id = ${threadId} RETURNING task_id
           `;
@@ -1735,6 +2109,96 @@ export const layer = Layer.effect(
       });
       if (removed.length > 0) yield* notifyChanged;
     });
+
+    const deleteForBot: ScheduledTaskService["Service"]["deleteForBot"] = Effect.fn(
+      "ScheduledTaskService.deleteForBot",
+    )(function* (botId: BotId) {
+      const removed = yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* sql`
+              DELETE FROM scheduled_task_webhook_deliveries
+              WHERE task_id IN (SELECT task_id FROM scheduled_tasks WHERE bot_id = ${botId})
+            `;
+            yield* sql`
+              DELETE FROM scheduled_task_webhook_pending
+              WHERE task_id IN (SELECT task_id FROM scheduled_tasks WHERE bot_id = ${botId})
+            `;
+            yield* sql`
+              DELETE FROM scheduled_task_runs
+              WHERE bot_id = ${botId}
+                OR task_id IN (SELECT task_id FROM scheduled_tasks WHERE bot_id = ${botId})
+            `;
+            return yield* sql<{ task_id: ScheduledTaskId }>`
+              DELETE FROM scheduled_tasks WHERE bot_id = ${botId} RETURNING task_id
+            `;
+          }),
+        )
+        .pipe(
+          Effect.mapError((cause) =>
+            taskError("Could not delete bot's scheduled tasks.", { cause }),
+          ),
+        );
+      yield* Effect.forEach(removed, ({ task_id }) => forgetWebhookTask(task_id), {
+        discard: true,
+      });
+      if (removed.length > 0) yield* notifyChanged;
+      return removed.length;
+    });
+
+    const syncBotModelSelection: ScheduledTaskService["Service"]["syncBotModelSelection"] =
+      Effect.fn("ScheduledTaskService.syncBotModelSelection")(function* (input) {
+        const rows = yield* sql<{
+          readonly task_id: ScheduledTaskId;
+          readonly model_selection_json: string;
+        }>`
+          SELECT task_id, model_selection_json
+          FROM scheduled_tasks
+          WHERE bot_id = ${input.botId}
+        `.pipe(
+          NodeSqliteClient.readOnly,
+          Effect.mapError((cause) =>
+            taskError("Could not load bot's scheduled tasks for model sync.", { cause }),
+          ),
+        );
+        if (rows.length === 0) return 0;
+        const matchingIds: ScheduledTaskId[] = [];
+        for (const row of rows) {
+          if (input.previousModelSelection === null) {
+            matchingIds.push(row.task_id);
+            continue;
+          }
+          const current = yield* decodeModelSelectionJson(row.model_selection_json).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (
+            current !== null &&
+            current.instanceId === input.previousModelSelection.instanceId &&
+            current.model === input.previousModelSelection.model
+          ) {
+            matchingIds.push(row.task_id);
+          }
+        }
+        if (matchingIds.length === 0) return 0;
+        const nowIso = iso(yield* localNow);
+        const encoded = yield* encodeModelSelectionJson(input.nextModelSelection).pipe(
+          Effect.mapError((cause) =>
+            taskError("Could not encode bot model selection for scheduled tasks.", { cause }),
+          ),
+        );
+        const updated = yield* sql<{ readonly task_id: ScheduledTaskId }>`
+          UPDATE scheduled_tasks
+          SET model_selection_json = ${encoded}, updated_at = ${nowIso}
+          WHERE task_id IN ${sql.in(matchingIds)}
+          RETURNING task_id
+        `.pipe(
+          Effect.mapError((cause) =>
+            taskError("Could not sync bot model selection to scheduled tasks.", { cause }),
+          ),
+        );
+        if (updated.length > 0) yield* notifyChanged;
+        return updated.length;
+      });
 
     const moveThreadTasks: ScheduledTaskService["Service"]["moveThreadTasks"] = Effect.fn(
       "ScheduledTaskService.moveThreadTasks",
@@ -2303,7 +2767,8 @@ export const layer = Layer.effect(
             yield* observe("rate_limited");
             return yield* releaseClaim({ _tag: "rate_limited", outcome: "rate_limited" } as const);
           }
-          if (!task.enabled) {
+          const webhookEligibility = yield* runHooks.checkRunnable(task);
+          if (!task.enabled || !webhookEligibility.runnable) {
             yield* log("disabled");
             yield* observe("disabled");
             return { _tag: "disabled" as const };
@@ -2676,6 +3141,63 @@ export const layer = Layer.effect(
     });
     yield* scheduler.register("webhook-coalescing", dispatchPending());
 
+    const listRuns: ScheduledTaskService["Service"]["listRuns"] = Effect.fn(
+      "ScheduledTaskService.listRuns",
+    )(function* (input) {
+      const limit = Math.max(1, Math.min(input.limit ?? 30, 100));
+      const rows = yield* (
+        input.taskId !== undefined && input.botId !== undefined
+          ? sql<ScheduledTaskRunRow>`
+              SELECT
+                run_id, task_id, bot_id, thread_id, trigger, status,
+                delivered, delivered_summary, error, started_at, completed_at
+              FROM scheduled_task_runs
+              WHERE task_id = ${input.taskId} AND bot_id = ${input.botId}
+              ORDER BY started_at DESC, rowid DESC
+              LIMIT ${limit}
+            `
+          : input.taskId !== undefined
+            ? sql<ScheduledTaskRunRow>`
+                SELECT
+                  run_id, task_id, bot_id, thread_id, trigger, status,
+                  delivered, delivered_summary, error, started_at, completed_at
+                FROM scheduled_task_runs
+                WHERE task_id = ${input.taskId}
+                ORDER BY started_at DESC, rowid DESC
+                LIMIT ${limit}
+              `
+            : input.botId !== undefined
+              ? sql<ScheduledTaskRunRow>`
+                  SELECT
+                    run_id, task_id, bot_id, thread_id, trigger, status,
+                    delivered, delivered_summary, error, started_at, completed_at
+                  FROM scheduled_task_runs
+                  WHERE bot_id = ${input.botId}
+                  ORDER BY started_at DESC, rowid DESC
+                  LIMIT ${limit}
+                `
+              : sql<ScheduledTaskRunRow>`
+                  SELECT
+                    run_id, task_id, bot_id, thread_id, trigger, status,
+                    delivered, delivered_summary, error, started_at, completed_at
+                  FROM scheduled_task_runs
+                  ORDER BY started_at DESC, rowid DESC
+                  LIMIT ${limit}
+                `
+      ).pipe(
+        NodeSqliteClient.readOnly,
+        Effect.mapError((cause) =>
+          taskError("Could not list scheduled task runs.", {
+            ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
+            cause,
+          }),
+        ),
+      );
+      return {
+        runs: rows.map(decodeScheduledTaskRunRow),
+      } satisfies ScheduledTaskListRunsResult;
+    });
+
     return ScheduledTaskService.of({
       list,
       subscribeList,
@@ -2683,11 +3205,14 @@ export const layer = Layer.effect(
       setEnabled,
       delete: deleteTask,
       deleteForThread,
+      deleteForBot,
+      syncBotModelSelection,
       moveThreadTasks,
       runNow,
       rotateWebhookToken,
       listWebhookDeliveries,
       getWebhookDelivery,
+      listRuns,
       triggerWebhook,
     });
   }),

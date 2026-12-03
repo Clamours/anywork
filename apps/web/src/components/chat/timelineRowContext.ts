@@ -30,6 +30,7 @@ import { type MessagesTimelineRow, type WorkGroupScrollAnchor } from "./Messages
 import { type TimestampFormat } from "@t3tools/contracts/settings";
 import type { TurnItemDetailSource } from "../../state/queries";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
+import type { BotRowDecoration, BotTimelinePresentation } from "./botTimelineDecorations";
 
 /**
  * Where an expanded row reads an item's detail and a command's output. The owner's rows read them
@@ -53,6 +54,8 @@ export interface TimelineRowSharedState {
   citationRequest: AssistantCitationTarget | null;
   /** Absent hides "Reply", as in the guest view. */
   onReplyToResponse: ((response: ResponseContextRecord) => boolean) | undefined;
+  /** Present inside an embedded side question; attaches the side question to the main thread's composer. */
+  onAddToMainChat: (() => void) | undefined;
   listRef: React.RefObject<LegendListRef | null>;
   timestampFormat: TimestampFormat;
   routeThreadKey: string;
@@ -106,6 +109,10 @@ export interface TimelineRowSharedState {
   onWorktreeSetupWorkLocally: (() => void) | null;
   onOpenWorktreeSetupTerminal: ((terminalId: string) => void) | null;
   workGroupViewState: WorkGroupViewState;
+  /** Present when rendering a Bot direct-message conversation in IM mode. */
+  botPresentation?: BotTimelinePresentation | undefined;
+  /** Pre-computed IM dividers, avatar grouping, and inline action badges per row id. */
+  botDecorations?: ReadonlyMap<string, BotRowDecoration> | undefined;
 }
 
 export interface TimelineRowActivityState {

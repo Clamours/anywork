@@ -4,6 +4,8 @@ import { useAtomValue } from "@effect/atom-react";
 import { ChevronDownIcon, CopyIcon, MessageSquareIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import type {
+  BotId,
+  CommandId,
   EnvironmentId,
   ModelSelection,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -54,10 +56,11 @@ import {
   useEnvironmentHttpBaseUrl,
   useEnvironments,
 } from "../../state/environments";
-import { useProjects, useThreadShell, useVisibleThreadShells } from "../../state/entities";
+import { useAllProjects, useThreadShell, useVisibleThreadShells } from "../../state/entities";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { usePaginatedBranches, useThreadSearch } from "../../state/queries";
+import { usePaginatedBranches } from "../../state/queries";
 import { useEnvironmentQuery } from "../../state/query";
+import { botsEnvironment } from "../../state/bots";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { threadFamilies } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -133,6 +136,7 @@ const WEEKDAY_SHORT = [
 
 // Thread ids are trimmed, so the leading space keeps this from matching one.
 const NEW_THREAD_DESTINATION = " new-thread";
+const NO_BOT_SENTINEL = "__none__";
 
 const EMPTY_DRAFT: DraftState = {
   editingId: null,
@@ -146,6 +150,8 @@ const EMPTY_DRAFT: DraftState = {
   savedRunAt: "",
   weekdays: new Set([1, 2, 3, 4, 5]),
   projectId: "",
+  botId: "",
+  silentUnlessSent: false,
   threadId: "",
   savedThreadId: "",
   threadMode: "new_thread",
@@ -647,13 +653,21 @@ function WebhookDeliveryMode({ environmentId }: { readonly environmentId: Enviro
 }
 
 export interface ScheduledTaskDraftPreset {
+  readonly commandId?: CommandId | undefined;
   readonly title?: string | undefined;
   readonly prompt?: string | undefined;
   readonly projectId?: ProjectId | undefined;
+  readonly threadId?: ThreadId | undefined;
+  readonly threadMode?: ScheduledTaskThreadMode | undefined;
+  readonly botId?: BotId | undefined;
+  readonly silentUnlessSent?: boolean | undefined;
+  readonly modelSelection?: ModelSelection | undefined;
   readonly scheduleMode?: ScheduleMode | undefined;
   readonly timeOfDay?: string | undefined;
   readonly weekdays?: ReadonlyArray<number> | undefined;
   readonly intervalMinutes?: string | undefined;
+  readonly runAt?: string | undefined;
+  readonly savedRunAt?: string | undefined;
 }
 
 export function ScheduledTaskEditorDialog({
@@ -737,11 +751,6 @@ function ScheduledTaskDestination({
         ? gt("New thread each run")
         : gt("Started by the first run");
   const shells = useVisibleThreadShells(open);
-  // Mounts older settled threads matching the query, which shells may leave out.
-  useThreadSearch(open && projectId ? [environmentId] : [], query, {
-    titlesOnly: true,
-    projectIds: [projectId as ProjectId],
-  });
   const threads = scheduledTaskDestinationThreads(shells, {
     environmentId,
     projectId,
@@ -909,10 +918,20 @@ function ScheduledTaskEditorForm({
     connected ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} }) : null,
     messages,
   );
-  const allProjects = useProjects();
+  const botsQuery = useEnvironmentQuery(
+    connected ? botsEnvironment.list({ environmentId, input: { includeArchived: false } }) : null,
+    messages,
+  );
+  const availableBots = botsQuery.data?.bots ?? [];
+  const allProjects = useAllProjects();
   const projectsOn = (id: EnvironmentId) =>
     allProjects.filter(
-      (project) => project.environmentId === id && matchesScheduledTaskScope(scope, id, project.id),
+      (project) =>
+        project.environmentId === id &&
+        matchesScheduledTaskScope(scope, id, project.id) &&
+        (project.isBotWorkspace !== true ||
+          project.id === preset?.projectId ||
+          project.id === task?.projectId),
     );
   const scopedProjects = projectsOn(environmentId);
   const settings = useEnvironmentSettings(environmentId);
@@ -940,6 +959,20 @@ function ScheduledTaskEditorForm({
           ...(preset?.timeOfDay ? { timeOfDay: preset.timeOfDay } : {}),
           ...(preset?.weekdays ? { weekdays: new Set(preset.weekdays) } : {}),
           ...(preset?.intervalMinutes ? { intervalMinutes: preset.intervalMinutes } : {}),
+          ...(preset?.runAt ? { runAt: toDateTimeLocalValue(new Date(preset.runAt)) } : {}),
+          ...(preset?.savedRunAt ? { savedRunAt: preset.savedRunAt } : {}),
+          ...(preset?.botId ? { botId: preset.botId } : {}),
+          ...(preset?.threadId ? { threadId: preset.threadId } : {}),
+          ...(preset?.threadMode ? { threadMode: preset.threadMode } : {}),
+          ...(preset?.silentUnlessSent !== undefined
+            ? { silentUnlessSent: preset.silentUnlessSent }
+            : {}),
+          ...(preset?.modelSelection
+            ? {
+                modelKey: `${preset.modelSelection.instanceId}:${preset.modelSelection.model}`,
+                baseModelSelection: preset.modelSelection,
+              }
+            : {}),
           projectId: preset?.projectId ?? defaultScheduledTaskProjectId(scopedProjects, scope),
         },
   );
@@ -1104,12 +1137,18 @@ function ScheduledTaskEditorForm({
               startFromOrigin: draft.startFromOrigin,
             };
     const input: ScheduledTaskUpsertInput = {
-      ...(draft.editingId ? { id: draft.editingId as ScheduledTaskId, requireExisting: true } : {}),
+      ...(draft.editingId
+        ? { id: draft.editingId as ScheduledTaskId, requireExisting: true }
+        : preset?.commandId !== undefined
+          ? { commandId: preset.commandId }
+          : {}),
       title: draft.title.trim(),
       prompt: draft.prompt.trim(),
       enabled: draft.enabled,
       schedule,
       projectId: selectedProjectId as ProjectId,
+      botId: draft.botId ? (draft.botId as BotId) : null,
+      silentUnlessSent: draft.silentUnlessSent,
       threadId: draft.threadId ? (draft.threadId as ThreadId) : null,
       ...(draft.threadId === "" && draft.savedThreadId !== "" ? { unbindThread: true } : {}),
       ...(offersThreadModes ? { threadMode: draft.threadMode } : {}),
@@ -1168,6 +1207,7 @@ function ScheduledTaskEditorForm({
                 setDraft((current) => ({
                   ...unbindDraftFromThread(current),
                   projectId: defaultScheduledTaskProjectId(projectsOn(next.environmentId), scope),
+                  botId: "",
                   modelKey: "",
                   baseModelSelection: null,
                   baseRef: "",
@@ -1263,6 +1303,47 @@ function ScheduledTaskEditorForm({
                 : undefined
             }
           />
+
+          {availableBots.length > 0 || draft.botId ? (
+            <Field label={gt("Bot")} hint={gt("optional")} htmlFor="scheduled-task-bot">
+              <Select
+                value={draft.botId || NO_BOT_SENTINEL}
+                onValueChange={(value) => {
+                  const nextBotId = !value || value === NO_BOT_SENTINEL ? "" : value;
+                  setDraft((current) => ({
+                    ...current,
+                    botId: nextBotId,
+                  }));
+                }}
+              >
+                <SelectTrigger size="sm" id="scheduled-task-bot">
+                  <SelectValue>
+                    {draft.botId
+                      ? (availableBots.find((bot) => bot.id === draft.botId)?.name ??
+                        gt("Selected bot"))
+                      : gt("None (standalone task)")}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup>
+                  <SelectItem value={NO_BOT_SENTINEL}>{gt("None (standalone task)")}</SelectItem>
+                  {availableBots.map((bot) => (
+                    <SelectItem key={bot.id} value={bot.id} label={bot.name}>
+                      <span className="block truncate">{bot.name}</span>
+                      <span className="block max-w-72 truncate text-xs text-muted-foreground">
+                        @{bot.slug}
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+              <p className="text-xs text-muted-foreground">
+                <T>
+                  Runs with this bot's SOUL, memory, and tool policy. Leave unset for a standalone
+                  scheduled task.
+                </T>
+              </p>
+            </Field>
+          ) : null}
 
           <Field label={gt("Project")} htmlFor="scheduled-task-project">
             <Select
@@ -1719,6 +1800,28 @@ function ScheduledTaskEditorForm({
                 <span className="text-xs text-muted-foreground">minutes</span>
               </div>
             )}
+          </div>
+
+          <div className="flex items-center justify-between gap-4">
+            <div className="min-w-0 space-y-1">
+              <Label htmlFor="scheduled-task-silent">
+                <T>Quiet unless message sent</T>
+              </Label>
+              <p id="scheduled-task-silent-description" className="text-sm text-muted-foreground">
+                <T>
+                  Automatically archive runs that finish without calling send_to_user so routine
+                  checks stay out of your sidebar.
+                </T>
+              </p>
+            </div>
+            <Switch
+              id="scheduled-task-silent"
+              aria-describedby="scheduled-task-silent-description"
+              checked={draft.silentUnlessSent}
+              onCheckedChange={(silentUnlessSent) =>
+                setDraft((current) => ({ ...current, silentUnlessSent }))
+              }
+            />
           </div>
 
           <div className="flex items-center justify-between gap-4">

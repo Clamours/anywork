@@ -1,4 +1,5 @@
 import {
+  BotId,
   EnvironmentId,
   ProjectId,
   RunId,
@@ -13,6 +14,7 @@ import { Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it } from "vite-plus/test";
 
 import { PrimaryConnectionTarget } from "../connection/model.ts";
+import { threadKey } from "./entities.ts";
 import { v2Now, v2ShellSnapshot, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { applyShellStreamEvent } from "./shellReducer.ts";
 import { isThreadWorking } from "./threadInbox.ts";
@@ -680,6 +682,97 @@ describe("v2 thread shell lists", () => {
     } finally {
       dispose();
       harness.registry.dispose();
+    }
+  });
+
+  it("excludes bot-owned and fallback bot threads from user lists while keeping point reads and allQuietThreadShellsAtom intact", () => {
+    const botId = BotId.make("bot:watcher");
+    const regularId = ThreadId.make("thread:regular");
+    const botPrimaryId = ThreadId.make("thread:bot-primary");
+    const botScheduledId = ThreadId.make("thread:bot-scheduled");
+    const legacyBotId = ThreadId.make("thread:bot-legacy");
+
+    const snapshotAtom = Atom.family((_env: EnvironmentId) =>
+      Atom.make<OrchestrationV2ShellSnapshot | null>({
+        ...v2ShellSnapshot,
+        threads: [
+          { ...v2ThreadShell, id: regularId, title: "Regular thread" },
+          {
+            ...v2ThreadShell,
+            id: botPrimaryId,
+            title: "Bot DM",
+            botOwnership: { botId, role: "primary" },
+          },
+          {
+            ...v2ThreadShell,
+            id: botScheduledId,
+            title: "Bot patrol run",
+            botOwnership: { botId, role: "scheduled" },
+          },
+          { ...v2ThreadShell, id: legacyBotId, title: "Legacy Bot DM" },
+        ],
+      }),
+    );
+    const catalogValueAtom = Atom.make({
+      isReady: true,
+      entries: new Map([
+        [
+          environmentId,
+          {
+            target: new PrimaryConnectionTarget({
+              environmentId,
+              label: "Environment",
+              httpBaseUrl: "https://example.test",
+              wsBaseUrl: "wss://example.test",
+            }),
+            profile: Option.none(),
+            enabled: true,
+          },
+        ],
+      ]),
+    });
+    const botThreadKeysAtom = Atom.make(
+      new Set<string>([threadKey({ environmentId, threadId: legacyBotId })]) as ReadonlySet<string>,
+    );
+    const threads = createEnvironmentThreadShellAtoms({
+      catalogValueAtom,
+      snapshotAtom,
+      hiddenThreadTagsAtom: () => Atom.make(null),
+      botThreadKeysAtom,
+    });
+    const registry = AtomRegistry.make();
+    try {
+      expect(registry.get(threads.visibleThreadShellsAtom).map((t) => t.id)).toEqual([regularId]);
+      expect(registry.get(threads.quietThreadShellsAtom).map((t) => t.id)).toEqual([regularId]);
+      expect(registry.get(threads.navigationThreadShellsAtom).map((t) => t.id)).toEqual([
+        regularId,
+      ]);
+      expect(
+        registry
+          .get(
+            threads.threadShellsForProjectRefsAtom([
+              { environmentId, projectId: v2ThreadShell.projectId },
+            ]),
+          )
+          .map((t) => t.id),
+      ).toEqual([regularId]);
+
+      expect(registry.get(threads.allQuietThreadShellsAtom).map((t) => t.id)).toEqual([
+        regularId,
+        botPrimaryId,
+        botScheduledId,
+        legacyBotId,
+      ]);
+      expect(
+        registry.get(threads.threadShellAtom({ environmentId, threadId: botPrimaryId }))?.source
+          .botOwnership,
+      ).toEqual({ botId, role: "primary" });
+      expect(
+        registry.get(threads.quietThreadShellAtom({ environmentId, threadId: botScheduledId }))
+          ?.source.botOwnership,
+      ).toEqual({ botId, role: "scheduled" });
+    } finally {
+      registry.dispose();
     }
   });
 });

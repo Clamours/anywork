@@ -197,8 +197,18 @@ export function useProjects(): ReadonlyArray<EnvironmentProject> {
   return useAtomValue(environmentProjects.projectsAtom);
 }
 
+/** Every project across live environments, including hidden Bot managed workspaces. */
+export function useAllProjects(): ReadonlyArray<EnvironmentProject> {
+  return useAtomValue(environmentProjects.allProjectsAtom);
+}
+
 export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return useAtomValue(environmentThreadShells.threadShellsAtom);
+}
+
+/** Every thread shell including Bot-owned threads, held through streaming ticks. */
+export function useAllQuietThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
+  return useAtomValue(environmentThreadShells.allQuietThreadShellsAtom);
 }
 
 /** Thread shells minus those the tag filter hides, for lists that show threads to the user. */

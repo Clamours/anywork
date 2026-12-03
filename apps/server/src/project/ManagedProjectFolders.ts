@@ -121,8 +121,18 @@ export class ManagedProjectFolders extends Context.Service<
       ScratchFolderError
     >;
     readonly namedProjectsRoot: string;
+    readonly botWorkspacesRoot?: string;
     /** Removes failed/cancelled creations' folders only while no project owns them. */
     readonly createNamedProject: (input: { readonly name: string }) => Effect.Effect<
+      {
+        readonly projectId: ProjectId;
+        readonly workspaceRoot: string;
+        readonly commitError?: string;
+      },
+      NamedProjectError
+    >;
+    /** Creates a private Bot-owned workspace under `botWorkspacesRoot`, isolated from user projects. */
+    readonly createBotWorkspace: (input: { readonly name: string }) => Effect.Effect<
       {
         readonly projectId: ProjectId;
         readonly workspaceRoot: string;
@@ -459,17 +469,15 @@ const make = Effect.gen(function* () {
   });
 
   const namedProjectsRoot = path.resolve(config.baseDir, "projects");
+  const botWorkspacesRoot = path.resolve(config.stateDir, "bots", "workspaces");
 
-  const claimNamedFolder = Effect.fn("ManagedProjectFolders.claimNamedFolder")(function* (
+  const claimFolderUnder = Effect.fn("ManagedProjectFolders.claimFolderUnder")(function* (
+    rootDir: string,
     name: string,
   ) {
     yield* fileSystem
-      .makeDirectory(namedProjectsRoot, { recursive: true })
-      .pipe(
-        Effect.mapError(
-          (cause) => new NamedProjectFolderError({ folder: namedProjectsRoot, cause }),
-        ),
-      );
+      .makeDirectory(rootDir, { recursive: true })
+      .pipe(Effect.mapError((cause) => new NamedProjectFolderError({ folder: rootDir, cause })));
     const folderName = newProjectFolderName(name);
     const claimed = yield* claimFreeFolder(
       (attempt) =>
@@ -477,17 +485,14 @@ const make = Effect.gen(function* () {
           attempt > MAX_NAMED_FOLDER_ATTEMPTS
             ? Option.none()
             : Option.some(
-                path.join(
-                  namedProjectsRoot,
-                  attempt === 1 ? folderName : `${folderName}-${attempt}`,
-                ),
+                path.join(rootDir, attempt === 1 ? folderName : `${folderName}-${attempt}`),
               ),
         ),
       (folder, cause) => new NamedProjectFolderError({ folder, cause }),
     );
     if (Option.isSome(claimed)) return claimed.value;
     return yield* new NamedProjectFolderError({
-      folder: path.join(namedProjectsRoot, folderName),
+      folder: path.join(rootDir, folderName),
       cause: `Every folder name for "${folderName}" is taken.`,
     });
   });
@@ -500,10 +505,12 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const createNamedProject: ManagedProjectFolders["Service"]["createNamedProject"] = Effect.fn(
-    "ManagedProjectFolders.createNamedProject",
-  )(function* (input) {
-    const workspaceRoot = yield* claimNamedFolder(input.name);
+  const createWorkspaceUnder = Effect.fn("ManagedProjectFolders.createWorkspaceUnder")(function* (
+    rootDir: string,
+    commandPrefix: string,
+    input: { readonly name: string },
+  ) {
+    const workspaceRoot = yield* claimFolderUnder(rootDir, input.name);
     const removeFolder = fileSystem.remove(workspaceRoot, { recursive: true }).pipe(Effect.ignore);
     const prepared = yield* Effect.all([
       scaffoldWorkspaceFolder(workspaceRoot, input.name).pipe(
@@ -516,7 +523,7 @@ const make = Effect.gen(function* () {
     const [commitError, id] = prepared;
     const project = yield* projects
       .create({
-        commandId: CommandId.make(`named-project:${id}`),
+        commandId: CommandId.make(`${commandPrefix}:${id}`),
         projectId: ProjectId.make(id),
         title: input.name,
         workspaceRoot,
@@ -540,6 +547,12 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const createNamedProject: ManagedProjectFolders["Service"]["createNamedProject"] = (input) =>
+    createWorkspaceUnder(namedProjectsRoot, "named-project", input);
+
+  const createBotWorkspace: ManagedProjectFolders["Service"]["createBotWorkspace"] = (input) =>
+    createWorkspaceUnder(botWorkspacesRoot, "bot-workspace", input);
+
   return ManagedProjectFolders.of({
     scratchRoot,
     ensureScratchProject,
@@ -547,7 +560,9 @@ const make = Effect.gen(function* () {
     folderForThread,
     forkFolderForThread,
     namedProjectsRoot,
+    botWorkspacesRoot,
     createNamedProject,
+    createBotWorkspace,
   });
 });
 
