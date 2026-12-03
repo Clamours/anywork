@@ -1,12 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off
 import * as NodeFSP from "node:fs/promises";
 import {
-  CheckpointScopeId,
   GitCommandError,
   OrchestrationV2AppThreadJson,
   OrchestrationV2ProviderSessionJson,
 } from "@t3tools/contracts";
-import * as Base64Url from "effect/encoding/Base64Url";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type {
@@ -18,7 +16,6 @@ import type {
   WorktreeCleanupRules,
   StorageCleanupReport,
   StorageCleanupReportEntry,
-  ThreadId,
 } from "@t3tools/contracts";
 import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 import { resolveWorktreeT3Home } from "@t3tools/shared/devHome";
@@ -49,8 +46,6 @@ import { scratchFolderRoot } from "./project/ManagedProjectFolders.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "./orchestration-v2/ProviderSessionManager.ts";
-import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
-import { threadHasQueuedTurnStart } from "./orchestration-v2/ThreadSettlementService.ts";
 import { MAX_OVERDUE_ARM_MS } from "./orchestration-v2/UsageLimitRecoveryWorker.ts";
 import * as WorktreeBranchSync from "./orchestration-v2/WorktreeBranchSync.ts";
 import { forkParked } from "./serverActivation.ts";
@@ -98,10 +93,38 @@ class WorktreeDirectoryReadError extends Schema.TaggedError<WorktreeDirectoryRea
 }
 
 const DAY_MS = 86_400_000;
-// Give settle scripts time to open terminals that protect the worktree.
-const SETTLE_SCRIPT_GRACE_MS = 60_000;
+const QUEUED_TURN_START_GRACE_MS = 2 * 60 * 1_000;
 // Worktree creation can precede its thread row, including review-guide checkouts.
 const ORPHAN_WORKTREE_GRACE_MS = 60 * 60 * 1_000;
+
+function toEpochMillisOrNull(value: DateTime.Utc | null | undefined): number | null {
+  return value == null ? null : DateTime.toEpochMillis(value);
+}
+
+/** Absolute age bounds clock skew in both directions and expires stale pre-adoption data. */
+function threadHasQueuedTurnStart(
+  thread: Pick<
+    OrchestrationV2ThreadShell,
+    | "latestUserMessageAt"
+    | "latestRunRequestedAt"
+    | "latestRunStartedAt"
+    | "latestRunCompletedAt"
+    | "latestRunId"
+    | "status"
+  >,
+  nowMs: number,
+): boolean {
+  const messageAtMs = toEpochMillisOrNull(thread.latestUserMessageAt);
+  if (messageAtMs === null || thread.status === "failed") return false;
+  const age = nowMs - messageAtMs;
+  if (Number.isNaN(age) || Math.abs(age) > QUEUED_TURN_START_GRACE_MS) return false;
+  if (thread.latestRunId === null) return true;
+  return [
+    toEpochMillisOrNull(thread.latestRunRequestedAt),
+    toEpochMillisOrNull(thread.latestRunStartedAt),
+    toEpochMillisOrNull(thread.latestRunCompletedAt),
+  ].every((value) => value === null || value < messageAtMs);
+}
 
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const REPORT_ENTRY_LIMIT = 200;
@@ -117,7 +140,6 @@ function cleanupFailureReason(error: { readonly message: string }) {
 
 const worktreeCleanupEnabled = (rules: WorktreeCleanupRules) =>
   rules.worktreeAfterDays !== null ||
-  rules.worktreeSettledAfterDays !== null ||
   rules.worktreeOnMerge ||
   rules.worktreeOnDelete ||
   rules.worktreeUnchanged;
@@ -148,10 +170,7 @@ function sameProjectWorktreePolicies(left: ServerSettings, right: ServerSettings
   );
 }
 
-type LimitRecoverySettings = Pick<
-  ServerSettings,
-  "autoResumeLimitedThreads" | "snoozeLimitedThreads"
->;
+type LimitRecoverySettings = Pick<ServerSettings, "autoResumeLimitedThreads">;
 
 export function storageCleanupThreadIdle(
   thread: OrchestrationV2ThreadShell,
@@ -192,15 +211,14 @@ function heldForLimitRecovery(
     thread.status !== "failed" ||
     thread.lastErrorClass !== "usage_limit" ||
     !thread.usageLimitResetAt ||
-    thread.archivedAt !== null ||
-    thread.settledOverride === "settled"
+    thread.archivedAt !== null
   )
     return false;
   const resetMs = Date.parse(thread.usageLimitResetAt);
   const recovery = thread.limitRecovery;
   if (recovery?.runId === thread.latestRunId && recovery.resetAt === thread.usageLimitResetAt)
     // An auto-resume holds until its continuation replaces the failed run.
-    return recovery.autoResume || (recovery.snooze === true && resetMs > now);
+    return recovery.autoResume;
   // The recovery worker arms this failure on a later tick; hold it until then.
   // Like the worker, skip a reset that had already passed when the run ended
   // or that is too overdue to arm.
@@ -210,7 +228,7 @@ function heldForLimitRecovery(
     now - resetMs > MAX_OVERDUE_ARM_MS
   )
     return false;
-  return settings.autoResumeLimitedThreads || (settings.snoozeLimitedThreads && resetMs > now);
+  return settings.autoResumeLimitedThreads;
 }
 
 /** PR metadata refreshes must not reset the inactivity clock. */
@@ -253,36 +271,6 @@ function worktreeOwner<T extends Pick<OrchestrationV2ThreadShell, "id" | "lineag
     }
   }
   return owner;
-}
-
-function worktreeSettlementChain(
-  thread: OrchestrationV2ThreadShell,
-  byId: ReadonlyMap<ThreadId, OrchestrationV2ThreadShell>,
-  now: number,
-  settings: LimitRecoverySettings,
-) {
-  const chain = [thread];
-  let current = thread;
-  while (current.settledAt === null) {
-    if (
-      current.lineage.relationshipToParent !== "subagent" ||
-      current.settledOverride === "active" ||
-      current.pinnedAt != null
-    )
-      return [];
-    const parent = byId.get(current.lineage.parentThreadId!);
-    if (
-      parent === undefined ||
-      chain.some((member) => member.id === parent.id) ||
-      parent.projectId !== thread.projectId ||
-      parent.lineage.rootThreadId !== thread.lineage.rootThreadId ||
-      !threadIdle(parent, now, settings)
-    )
-      return [];
-    chain.push(parent);
-    current = parent;
-  }
-  return chain;
 }
 
 /** Squash/rebase merges require the merged PR to name this exact head commit. */
@@ -1153,7 +1141,6 @@ const make = Effect.gen(function* () {
       ),
     )).filter((thread) => thread.worktreePath !== null && thread.branch !== null);
     const snapshot = yield* readThreads();
-    const threadsById = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
     // Failures are cached too, so one broken repository costs one fetch per sweep.
     const refreshedDefaultRefs = new Map<string, Map<string, Exit.Exit<void, GitCommandError>>>();
     const defaultBranches = new Map<string, string | null>();
@@ -1233,10 +1220,6 @@ const make = Effect.gen(function* () {
         pathKey(path.dirname(worktreeKey)) === pathKey(scratchRoot);
       const activityAt = Math.max(...group.map(storageCleanupActivityAt));
       const deleted = "workspaceRoot" in thread;
-      const settlementChain = deleted
-        ? []
-        : worktreeSettlementChain(thread, threadsById, now, serverSettings);
-      const settledThread = settlementChain.at(-1);
       const members = deleted ? [thread, ...group] : group;
       const project = deleted
         ? { workspaceRoot: thread.workspaceRoot }
@@ -1283,58 +1266,29 @@ const make = Effect.gen(function* () {
         if (group.some((member) => member.branch !== thread.branch))
           return keep("a subagent thread's branch differs from this worktree's branch");
         if (yield* hasTerminal(worktreePaths)) return keep(waitForStop("open terminal"));
-        if (
-          [...group, ...settlementChain.slice(1)].some(
-            (member) =>
-              member.settledAt !== null &&
-              now - Math.max(DateTime.toEpochMillis(member.updatedAt), activityAt) <
-                SETTLE_SCRIPT_GRACE_MS,
-          )
-        )
-          return keep(waitForStop("settled moments ago"));
         const old =
           !deleted &&
           settings.worktreeAfterDays !== null &&
           activityAt < now - settings.worktreeAfterDays * DAY_MS;
-        const settledFor =
-          settledThread?.settledAt == null
-            ? null
-            : now - Math.max(DateTime.toEpochMillis(settledThread.settledAt), activityAt);
-        const settledDays = settledFor === null ? null : Math.floor(settledFor / DAY_MS);
-        const settled =
-          settledFor !== null &&
-          settings.worktreeSettledAfterDays !== null &&
-          settledFor >= settings.worktreeSettledAfterDays * DAY_MS;
         // A worktree is unchanged before its first commit, so only finished threads qualify.
-        const unchangedApplies =
-          settings.worktreeUnchanged && (settledThread !== undefined || thread.archivedAt !== null);
-        let eligible = deleted || old || settled;
+        const unchangedApplies = settings.worktreeUnchanged && thread.archivedAt !== null;
+        let eligible = deleted || old;
         let removalReason = deleted
           ? "thread was deleted"
-          : old
-            ? `inactive for ${Math.floor((now - activityAt) / DAY_MS)} days`
-            : `settled for ${settledDays} days`;
+          : `inactive for ${Math.floor((now - activityAt) / DAY_MS)} days`;
         const notDueReason =
           !deleted && settings.worktreeAfterDays !== null
             ? `inactive for ${Math.floor((now - activityAt) / DAY_MS)} of ${settings.worktreeAfterDays} days`
-            : settings.worktreeSettledAfterDays !== null
-              ? settledFor === null
-                ? "not settled"
-                : `settled for ${settledDays} of ${settings.worktreeSettledAfterDays} days`
-              : settings.worktreeOnMerge
-                ? "not merged"
-                : unchangedApplies
-                  ? "has commits beyond the default branch"
-                  : settings.worktreeUnchanged
-                    ? "not settled"
-                    : "no rules apply";
+            : settings.worktreeOnMerge
+              ? "not merged"
+              : unchangedApplies
+                ? "has commits beyond the default branch"
+                : settings.worktreeUnchanged
+                  ? "not archived"
+                  : "no rules apply";
         // The merge and unchanged rules read Git, which a scratch folder does not have.
         if (scratch && !eligible)
-          return keep(
-            settings.worktreeAfterDays !== null || settings.worktreeSettledAfterDays !== null
-              ? notDueReason
-              : "no rules apply",
-          );
+          return keep(settings.worktreeAfterDays !== null ? notDueReason : "no rules apply");
         // Only Git-based rules can make a not-yet-due worktree eligible, so skip Git otherwise.
         if (!eligible && !unchangedApplies && !settings.worktreeOnMerge) return keep(notDueReason);
         // Re-read this path's threads and sessions so new activity cancels removal; full per-worktree snapshots take seconds.
@@ -1381,8 +1335,6 @@ const make = Effect.gen(function* () {
               return (
                 previous === undefined ||
                 shell.branch !== thread.branch ||
-                !Equal.equals(shell.settledAt, previous.settledAt) ||
-                (shell.settledAt !== null && !Equal.equals(shell.updatedAt, previous.updatedAt)) ||
                 !storageCleanupThreadIdle(shell, now, serverSettings) ||
                 latestKeys[index] !== worktreeKey ||
                 storageCleanupActivityAt(shell) !== storageCleanupActivityAt(previous)
@@ -1390,27 +1342,6 @@ const make = Effect.gen(function* () {
             })
           )
             return waitForStop("thread activity or shared worktree changed since check");
-          if (settlementChain.length > 1) {
-            const ancestors = yield* Effect.forEach(settlementChain.slice(1), (ancestor) =>
-              projections.getThreadShell(ancestor.id),
-            );
-            const latestSettlement = worktreeSettlementChain(
-              latestGroup.find((shell) => shell.id === thread.id)!,
-              new Map(
-                [...latestGroup, ...ancestors.filter((ancestor) => ancestor !== null)].map(
-                  (ancestor) => [ancestor.id, ancestor],
-                ),
-              ),
-              now,
-              serverSettings,
-            ).at(-1);
-            if (
-              latestSettlement?.id !== settledThread?.id ||
-              !Equal.equals(latestSettlement?.settledAt, settledThread?.settledAt) ||
-              !Equal.equals(latestSettlement?.updatedAt, settledThread?.updatedAt)
-            )
-              return "parent settlement changed since check";
-          }
           // Sessions can outlive their run and can be shared across app threads.
           const sessionRows = yield* sql<{ payload_json: string }>`
             SELECT payload_json FROM orchestration_v2_projection_provider_sessions
@@ -1434,7 +1365,6 @@ const make = Effect.gen(function* () {
           const current = resolveWorktreeCleanup(currentSettings, thread.projectId);
           return (
             currentSettings.autoResumeLimitedThreads !== serverSettings.autoResumeLimitedThreads ||
-            currentSettings.snoozeLimitedThreads !== serverSettings.snoozeLimitedThreads ||
             Object.keys(settings).some(
               (key) =>
                 current[key as keyof typeof settings] !== settings[key as keyof typeof settings],
@@ -1708,115 +1638,6 @@ const make = Effect.gen(function* () {
   });
 
   const reportRef = yield* SubscriptionRef.make<StorageCleanupReport | null>(null);
-  const cleanCheckpointRefs = Effect.fn("StorageCleanup.cleanCheckpointRefs")(function* () {
-    // Forks display their source history even after its thread is deleted. Keep
-    // that ancestry, including deleted intermediate forks and archived children.
-    const rows = yield* sql<{
-      threadId: string;
-      worktreePath: string | null;
-      workspaceRoot: string | null;
-      scopeId: string | null;
-      cwd: string | null;
-    }>`
-      WITH RECURSIVE retained_checkpoint_threads(thread_id) AS (
-        SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL
-        UNION
-        SELECT json_extract(t.payload_json, '$.forkedFrom.threadId')
-        FROM orchestration_v2_projection_threads t
-        JOIN retained_checkpoint_threads retained ON retained.thread_id = t.thread_id
-        WHERE json_extract(t.payload_json, '$.forkedFrom.type') = 'run'
-      )
-      SELECT t.thread_id AS "threadId",
-        json_extract(t.payload_json, '$.worktreePath') AS "worktreePath",
-        p.workspace_root AS "workspaceRoot", s.scope_id AS "scopeId",
-        json_extract(s.payload_json, '$.cwd') AS cwd
-      FROM orchestration_v2_projection_threads t
-      LEFT JOIN projection_projects p ON p.project_id = t.project_id
-      LEFT JOIN orchestration_v2_projection_checkpoint_scopes s ON s.thread_id = t.thread_id
-      WHERE t.deleted_at IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM retained_checkpoint_threads WHERE thread_id = t.thread_id)
-        AND NOT EXISTS (
-          SELECT 1 FROM orchestration_v2_effect_outbox e
-          WHERE e.thread_id = t.thread_id AND e.status IN ('pending', 'running')
-        )
-    `.pipe(NodeSqliteClient.readOnly);
-    const targets = new Map<string, Set<string>>();
-    for (const row of rows) {
-      // Derive ownership from tombstones, never from absence in this database:
-      // another T3 home can own refs in the same Git repository.
-      const prefixes = [`refs/t3/checkpoints/${Base64Url.encode(row.threadId)}/turn/`];
-      if (row.scopeId !== null) {
-        prefixes.push(
-          (yield* checkpointRefForScopeOrdinal({
-            scopeId: CheckpointScopeId.make(row.scopeId),
-            ordinalWithinScope: 0,
-          })).slice(0, -1),
-        );
-      }
-      // A worktree may already be gone; its refs live in the shared repository.
-      for (const cwd of [row.cwd, row.worktreePath, row.workspaceRoot]) {
-        if (cwd === null) continue;
-        const key = path.resolve(cwd);
-        const owned = targets.get(key) ?? new Set<string>();
-        for (const prefix of prefixes) owned.add(prefix);
-        targets.set(key, owned);
-      }
-    }
-    const repositories = new Map<string, { cwd: string; prefixes: Set<string> }>();
-    for (const [cwd, prefixes] of targets) {
-      yield* Effect.gen(function* () {
-        if (!(yield* fs.exists(cwd))) return;
-        const result = yield* git.execute({
-          operation: "StorageCleanup.checkpointRepository",
-          cwd,
-          args: ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-          allowNonZeroExit: true,
-        });
-        if (result.exitCode !== 0) return;
-        const commonDir = yield* fs.realPath(result.stdout.trim());
-        const repository = repositories.get(commonDir) ?? { cwd, prefixes: new Set<string>() };
-        for (const prefix of prefixes) repository.prefixes.add(prefix);
-        repositories.set(commonDir, repository);
-      }).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning("checkpoint repository inspection failed", { cause }),
-        ),
-      );
-    }
-    for (const { cwd, prefixes } of repositories.values()) {
-      yield* Effect.gen(function* () {
-        const result = yield* git.execute({
-          operation: "StorageCleanup.listCheckpointRefs",
-          cwd,
-          args: [
-            "for-each-ref",
-            "--format=%(refname)",
-            "refs/t3/checkpoints/",
-            "refs/t3/orchestration-v2/checkpoints/",
-          ],
-          maxOutputBytes: 16 * 1024 * 1024,
-        });
-        const refs = result.stdout.split("\n").filter((ref) => {
-          const ordinalStart = ref.lastIndexOf("/") + 1;
-          return (
-            prefixes.has(ref.slice(0, ordinalStart)) &&
-            /^(0|[1-9]\d*)$/.test(ref.slice(ordinalStart))
-          );
-        });
-        if (refs.length === 0) return;
-        yield* git.execute({
-          operation: "StorageCleanup.deleteCheckpointRefs",
-          cwd,
-          // Remove a symbolic checkpoint itself, never its branch/tag target.
-          args: ["update-ref", "--no-deref", "-z", "--stdin"],
-          stdin: refs.map((ref) => `delete ${ref}\0\0`).join(""),
-        });
-        yield* Effect.logInfo("storage cleanup removed checkpoint refs", { refCount: refs.length });
-      }).pipe(
-        Effect.catch((cause) => Effect.logWarning("checkpoint ref cleanup failed", { cause })),
-      );
-    }
-  });
   // Only deleted threads' worktrees wait on session stops: any stop while one waits, or a stop inside one kept for another reason.
   // A deletion stays pending until a sweep that started after it finishes.
   let deletedWorktreeWaits = true;
@@ -1831,9 +1652,6 @@ const make = Effect.gen(function* () {
     const serverSettings = yield* settingsService.getSettings;
     const settings = serverSettings.storageCleanup;
     const entries: StorageCleanupReportEntry[] = [];
-    yield* cleanCheckpointRefs().pipe(
-      Effect.catch((cause) => Effect.logWarning("checkpoint ref cleanup failed", { cause })),
-    );
     const deletedWorktrees = yield* cleanWorktrees(serverSettings, now, entries, trigger).pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {

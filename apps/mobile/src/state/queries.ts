@@ -28,7 +28,6 @@ import {
   type EnvironmentThreadSearchMatch,
   type SettledThreadSearch,
   type ThreadSearchResultsState,
-  type ThreadSearchScope,
 } from "@t3tools/client-runtime/state/thread-search";
 import { THREAD_SEARCH_QUERY_MAX_LENGTH } from "@t3tools/contracts";
 import { messageSearchTokens } from "@t3tools/shared/paletteSearch";
@@ -41,17 +40,12 @@ import { useEffect, useMemo, useState } from "react";
 
 import { appAtomRegistry } from "./atom-registry";
 import { orchestrationEnvironment } from "./orchestration";
-import { olderSettledThreads, threadFamilies } from "./threads";
 import { projectEnvironment } from "./projects";
 import { useEnvironmentQuery } from "./query";
 import { msg, useMessages } from "gt-react-native";
 import { vcsEnvironment } from "./vcs";
 import { composerPullRequests } from "./pull-requests";
-import {
-  buildCheckpointDiffTargets,
-  normalizeComposerPathSearchQuery,
-  type CheckpointDiffTarget,
-} from "./queryTargets";
+import { normalizeComposerPathSearchQuery } from "./queryTargets";
 
 const COMPOSER_PATH_SEARCH_DEBOUNCE_MS = 200;
 const COMPOSER_PATH_SEARCH_LIMIT = 20;
@@ -64,28 +58,11 @@ const EMPTY_THREAD_SEARCH_ATOM = Atom.make<ThreadSearchResultsState>({
   matches: EMPTY_THREAD_SEARCH_MATCHES,
   isLoading: false,
   failed: false,
-  rows: [],
 }).pipe(Atom.withLabel("mobile:thread-search:empty"));
 
-const olderSettledBeforeAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.make((get) => get(olderSettledThreads.olderSettledAtom(environmentId))?.before ?? null).pipe(
-    Atom.withLabel(`mobile:older-settled-before:${environmentId}`),
-  ),
-);
-// Whether any of these environments leaves older settled threads out, so short queries matter.
-const anyOlderSettledAtom = Atom.family((environmentIdsKey: string) =>
-  Atom.make((get) =>
-    (JSON.parse(environmentIdsKey) as ReadonlyArray<EnvironmentId>).some(
-      (environmentId) => get(olderSettledBeforeAtom(environmentId)) !== null,
-    ),
-  ).pipe(Atom.withLabel(`mobile:any-older-settled:${environmentIdsKey}`)),
-);
 const threadSearch = createThreadSearchResultsAtomFamily({
   getSearchAtom: (environmentId, input) =>
-    input.olderSettledBefore === undefined
-      ? orchestrationEnvironment.threadSearch({ environmentId, input })
-      : olderSettledThreads.searchAtom(environmentId, input),
-  olderSettledBefore: olderSettledBeforeAtom,
+    orchestrationEnvironment.threadSearch({ environmentId, input }),
   labelPrefix: "mobile:thread-search",
 });
 
@@ -213,15 +190,10 @@ export function useComposerPullRequestSearch(input: {
   };
 }
 
-/**
- * Server matches for a thread search: message hits, and on environments that leave older settled
- * threads out of the shell, the rows of the best older matches, mounted into the thread list while
- * they show so the caller's own ranking finds them.
- */
+/** Server message matches for a thread search. */
 export function useThreadSearch(
   environmentIds: ReadonlyArray<EnvironmentId>,
   query: string,
-  scope: ThreadSearchScope = {},
 ): {
   readonly matches: ReadonlyArray<EnvironmentThreadSearchMatch>;
   /** The query `matches` are for, which lags the typed one while a search runs. */
@@ -233,16 +205,11 @@ export function useThreadSearch(
   // A pasted wall of text searches by its start rather than failing the request.
   const normalizedQuery = query.trim().slice(0, THREAD_SEARCH_QUERY_MAX_LENGTH).trim();
   const debouncedQuery = useDebouncedValue(normalizedQuery, THREAD_SEARCH_DEBOUNCE_MS);
-  const anyOlderSettled = useAtomValue(anyOlderSettledAtom(JSON.stringify(environmentIds)));
-  // Messages need a word of three or more letters; older settled titles match from two.
   const canSearch =
-    environmentIds.length > 0 &&
-    ((scope.titlesOnly !== true && messageSearchTokens(normalizedQuery).long.length > 0) ||
-      (anyOlderSettled && normalizedQuery.length >= 2));
+    environmentIds.length > 0 && messageSearchTokens(normalizedQuery).long.length > 0;
   const settledQuery = canSearch && normalizedQuery === debouncedQuery ? debouncedQuery : null;
-  const searchKeyOf = (searchQuery: string) =>
-    makeThreadSearchKey(environmentIds, searchQuery, scope);
-  const searchKey = settledQuery === null ? null : searchKeyOf(settledQuery);
+  const searchKey =
+    settledQuery === null ? null : makeThreadSearchKey(environmentIds, settledQuery);
   const result = useAtomValue(
     searchKey === null ? EMPTY_THREAD_SEARCH_ATOM : threadSearch.results(searchKey),
   );
@@ -251,8 +218,7 @@ export function useThreadSearch(
   // What fast environments returned shows without waiting for a slow one;
   // callers keep shown rows in place with `nextShownOrder`.
   const ready =
-    settledQuery !== null &&
-    (!result.isLoading || result.matches.length > 0 || result.rows.length > 0)
+    settledQuery !== null && (!result.isLoading || result.matches.length > 0)
       ? { query: settledQuery, matches: result.matches }
       : null;
   // Kept from earlier renders: React's pattern for information from previous renders.
@@ -261,24 +227,6 @@ export function useThreadSearch(
   const visible = canSearch
     ? visibleThreadSearch(normalizedQuery, ready, previous)
     : { query: "", matches: EMPTY_THREAD_SEARCH_MATCHES };
-  // The shown results' rows stay mounted until newer results replace them.
-  const shownKey = visible.query === "" ? null : searchKeyOf(visible.query);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mounts the shown search results' rows into the shared thread registry until newer results replace them
-  useEffect(() => {
-    if (shownKey === null) return;
-    const environments = (JSON.parse(shownKey) as [ReadonlyArray<EnvironmentId>])[0];
-    const releases = environments.map((environmentId) =>
-      threadFamilies.mountRows(
-        appAtomRegistry,
-        environmentId,
-        `search:${shownKey}`,
-        threadSearch.rows(shownKey, environmentId),
-      ),
-    );
-    return () => {
-      for (const release of releases) release();
-    };
-  }, [shownKey]);
   return {
     matches: visible.matches,
     query: visible.query,
@@ -472,19 +420,6 @@ export function useComposerPathSearch(target: ComposerPathSearchTarget) {
       (hasTarget && (fileAccess.isPending || result.isPending)),
     refresh: result.refresh,
   };
-}
-
-export function useCheckpointDiff(target: CheckpointDiffTarget) {
-  const targets = buildCheckpointDiffTargets(target);
-  const fullThread = useEnvironmentQuery(
-    targets.fullThread === null
-      ? null
-      : orchestrationEnvironment.fullThreadDiff(targets.fullThread),
-  );
-  const turn = useEnvironmentQuery(
-    targets.turn === null ? null : orchestrationEnvironment.turnDiff(targets.turn),
-  );
-  return targets.fullThread === null ? turn : fullThread;
 }
 
 export function useTurnItemDetail(

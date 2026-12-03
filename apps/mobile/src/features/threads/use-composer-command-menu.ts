@@ -10,8 +10,10 @@ import type {
 import {
   type ComposerEnvironmentCandidate,
   matchComposerEnvironmentItems,
+  matchComposerProjectItems,
   matchComposerThreadItems,
 } from "@t3tools/client-runtime/composerThreadItems";
+import { useProjects } from "../../state/entities";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 
 const EMPTY_THREAD_SHELLS: ReadonlyArray<EnvironmentThreadShell> = [];
@@ -20,6 +22,7 @@ const NO_LINKED_ENVIRONMENTS: ReadonlyMap<EnvironmentId, string> = new Map();
 import { COMPOSER_CONTEXT_MAX_RECORDS } from "@t3tools/contracts";
 import {
   formatComposerContextReference,
+  projectContextRecord,
   threadContextRecord,
 } from "@t3tools/shared/composerContextReferences";
 import { environmentComposerContext, pullRequestComposerContext } from "../../lib/composerContext";
@@ -60,11 +63,7 @@ import { useEffect, useState } from "react";
 
 import type { ComposerEditorSelection } from "../../components/ComposerEditor";
 import { providerWorkspaceSnapshotRefresh } from "../../state/provider-workspace-snapshot-refresh";
-import {
-  useComposerPathSearch,
-  useComposerPullRequestSearch,
-  useThreadSearch,
-} from "../../state/queries";
+import { useComposerPathSearch, useComposerPullRequestSearch } from "../../state/queries";
 import type { ModelOption } from "../../lib/modelOptions";
 import { m, type MessageResolver } from "../../i18n/messages";
 import type { ComposerCommandItem } from "./ComposerCommandPopover";
@@ -308,6 +307,7 @@ export function useComposerCommandMenu({
   }));
   // Thread mentions rank by recency as of when the composer mounted.
   const [now] = useState(() => Date.now());
+  const visibleProjects = useProjects();
   const insertedSelection = useComposerDraftSelection(ownerKey, draftMessage);
   const selection = resolveComposerMenuSelection({
     draftMessage,
@@ -356,13 +356,6 @@ export function useComposerCommandMenu({
     cwd: trigger?.kind === "path" ? projectCwd : null,
     query: trigger?.kind === "path" ? trigger.query : null,
   });
-  // Mounts older settled threads matching the mention, here and on linked machines, which shells
-  // may leave out.
-  useThreadSearch(
-    trigger?.kind === "path" && environmentId ? [environmentId, ...linkedEnvironments.keys()] : [],
-    trigger?.kind === "path" ? trigger.query : "",
-    { titlesOnly: true },
-  );
   const pullRequestSearch = useComposerPullRequestSearch({
     environmentId,
     projectId: pullRequestProjectId,
@@ -531,6 +524,18 @@ export function useComposerCommandMenu({
             messages,
           )
         : [];
+      const projectItems = environmentId
+        ? matchComposerProjectItems(
+            {
+              projects: visibleProjects,
+              environmentId,
+              linkedEnvironments,
+              excludeProjectId: pullRequestProjectId,
+              query: trigger.query,
+            },
+            messages,
+          )
+        : [];
       const environmentItems = environmentId
         ? matchComposerEnvironmentItems(
             { environments, environmentId, query: trigger.query },
@@ -543,6 +548,7 @@ export function useComposerCommandMenu({
           : [];
       return [
         ...threadItems,
+        ...projectItems,
         ...environmentItems,
         ...modelItems,
         ...pathSearch.entries.map((entry) => {
@@ -564,6 +570,40 @@ export function useComposerCommandMenu({
 
   const onSelect = (item: ComposerCommandItem) => {
     if (!trigger) return;
+    if (item.type === "project") {
+      if (!ownerKey || trigger.kind !== "path") return;
+      const record = projectContextRecord({
+        environmentId: item.environmentId,
+        projectId: item.projectId,
+        title: item.label,
+        workspaceRoot: item.workspaceRoot,
+      });
+      const existing = getComposerDraftSnapshot(ownerKey).context?.records ?? [];
+      const alreadyAttached = existing.some((entry) => entry.contextId === record.contextId);
+      if (!alreadyAttached && existing.length >= COMPOSER_CONTEXT_MAX_RECORDS) {
+        Dialog.alert(
+          gt("Too many context items"),
+          gt("Remove some context from the draft and try again."),
+        );
+        return;
+      }
+      const result = replaceTextRange(
+        draftMessage,
+        trigger.rangeStart,
+        trigger.rangeEnd,
+        `${formatComposerContextReference(record)} `,
+      );
+      onChangeDraftMessage(result.text);
+      if (!alreadyAttached) {
+        const draft = getComposerDraftSnapshot(ownerKey);
+        setComposerDraftContext(ownerKey, {
+          version: 1,
+          records: [...(draft.context?.records ?? []), record],
+        });
+      }
+      setSelection({ start: result.cursor, end: result.cursor });
+      return;
+    }
     if (item.type === "environment") {
       if (!ownerKey || trigger.kind !== "path") return;
       const record = environmentComposerContext(item.environmentId, item.label);

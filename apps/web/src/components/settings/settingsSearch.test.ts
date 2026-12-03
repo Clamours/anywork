@@ -1,9 +1,5 @@
 import { describe, expect, it, vi } from "vite-plus/test";
-import {
-  EnvironmentId,
-  makeProviderSettingsSchema,
-  SourceControlProviderKind,
-} from "@t3tools/contracts";
+import { makeProviderSettingsSchema, SourceControlProviderKind } from "@t3tools/contracts";
 import { UNKNOWN_SOURCE_CONTROL_CLIENT } from "@t3tools/client-runtime/source-control-clients";
 import * as Schema from "effect/Schema";
 import { decodeMsg } from "gt-react";
@@ -11,7 +7,6 @@ import { decodeMsg } from "gt-react";
 import {
   filterAvailableSettingsSearchItems,
   getSettingsSearchTargetScope,
-  getThreadAutoSettlementSearchAvailability,
   isSettingsSearchScopeAvailable,
   movedSettingsPath,
   searchSettings,
@@ -128,7 +123,6 @@ describe("searchSettings", () => {
       hasProviderSettingsEnvironment: false,
       canManageLocalBackend: false,
       isWslSettingsRowVisible: false,
-      hasThreadAutoSettlement: false,
     });
 
     const gatedIds = new Set<string>([
@@ -145,9 +139,6 @@ describe("searchSettings", () => {
       "hold-webhooks-while-offline",
       "tailscale-https",
       "wsl-backend",
-      "auto-settle-inactive-threads",
-      "auto-settle-merged-threads",
-      "days-before-auto-settle",
       "linked-environments",
     ]);
     expect(available.map((item) => item.id).filter((id) => gatedIds.has(id))).toEqual([]);
@@ -161,7 +152,6 @@ describe("searchSettings", () => {
       canManageLocalBackend: false,
       localEnvironmentDisabled: true,
       isWslSettingsRowVisible: false,
-      hasThreadAutoSettlement: false,
     };
     const results = (hasPeerLinkHost: boolean) =>
       searchSettings(
@@ -185,7 +175,6 @@ describe("searchSettings", () => {
       hasProviderSettingsEnvironment: true,
       canManageLocalBackend: false,
       isWslSettingsRowVisible: false,
-      hasThreadAutoSettlement: false,
     };
     const ids = (hasPrimaryEnvironment: boolean) =>
       searchSettings(
@@ -218,7 +207,6 @@ describe("searchSettings", () => {
   it("finds rows by the titles shown on their pages", () => {
     for (const [title, id] of [
       ["Automatic worktree cleanup", "storage-worktrees"],
-      ["Delete settled worktrees", "storage-worktrees"],
       ["Delete old browser artifacts", "storage-artifacts"],
       ["Delete old rotated logs", "storage-artifacts"],
       ["Custom search URL", "browser-search-engine"],
@@ -272,65 +260,6 @@ describe("settings search targets", () => {
   });
 });
 
-describe("auto-settlement search availability", () => {
-  function environment(id: string, { connected = true, loaded = true } = {}) {
-    return {
-      environmentId: EnvironmentId.make(id),
-      connection: { phase: connected ? ("connected" as const) : ("offline" as const) },
-      serverConfig: loaded ? { environment: { capabilities: {} } } : null,
-    };
-  }
-
-  const capable = environment("capable");
-  const offline = environment("offline", { connected: false });
-  const loading = environment("loading", { loaded: false });
-  const environments = [capable, offline, loading];
-
-  it("keeps results discoverable when one connected environment supports them", () => {
-    const availability = getThreadAutoSettlementSearchAvailability(environments);
-    expect(availability.eligibleEnvironmentIds).toEqual([capable.environmentId]);
-    const items = filterAvailableSettingsSearchItems({
-      hasCloudPublicConfig: false,
-      hasEnvironment: true,
-      hasProviderSettingsEnvironment: true,
-      canManageLocalBackend: false,
-      isWslSettingsRowVisible: false,
-      hasThreadAutoSettlement: availability.eligibleEnvironmentIds.length > 0,
-    });
-    expect(searchSettings("auto-settle", items).map((item) => item.id)).toEqual([
-      "auto-settle-inactive-threads",
-      "days-before-auto-settle",
-    ]);
-    expect(SETTINGS_NAV_GROUPS.flatMap((group) => group.paths)).not.toContain("/settings/diffs");
-    expect(SETTINGS_NAV_GROUPS.flatMap((group) => group.paths)).not.toContain("/settings/devices");
-    expect(items.some((item) => item.id === "keybinding-terminal.toggle")).toBe(false);
-    expect(items.some((item) => item.id === "keybinding-diff.toggle")).toBe(false);
-    expect(items.some((item) => item.id === "terminal-close-confirmation")).toBe(false);
-  });
-
-  it.each([offline, loading])(
-    "does not render the target on $environmentId or silently fall back",
-    (selected) => {
-      expect(
-        getThreadAutoSettlementSearchAvailability(environments, {
-          kind: "environment",
-          environmentIds: [selected.environmentId],
-        }),
-      ).toEqual({ eligibleEnvironmentIds: [capable.environmentId], isTargetAvailable: false });
-    },
-  );
-
-  it("ignores offline and unloaded targets when all connected targets support the setting", () => {
-    const selected = [capable, offline, loading];
-    expect(
-      getThreadAutoSettlementSearchAvailability(selected, {
-        kind: "all",
-        environmentIds: selected.map((entry) => entry.environmentId),
-      }).isTargetAvailable,
-    ).toBe(true);
-  });
-});
-
 describe("source control host search items", () => {
   const definition = {
     ...UNKNOWN_SOURCE_CONTROL_CLIENT,
@@ -373,15 +302,19 @@ describe("source control host search items", () => {
       hasProviderSettingsEnvironment: true,
       canManageLocalBackend: true,
       isWslSettingsRowVisible: false,
-      hasThreadAutoSettlement: false,
     });
     expect(items.some((item) => item.to === "/settings/source-control")).toBe(false);
     expect(items.some((item) => item.to === "/settings/worktrees")).toBe(false);
     expect(items.some((item) => item.to === "/settings/projects")).toBe(false);
     expect(items.some((item) => item.to === "/settings/scheduled-tasks")).toBe(false);
+    expect(items.some((item) => item.id === "keybinding-terminal.toggle")).toBe(false);
+    expect(items.some((item) => item.id === "keybinding-diff.toggle")).toBe(false);
+    expect(items.some((item) => item.id === "terminal-close-confirmation")).toBe(false);
     const navPaths = SETTINGS_NAV_GROUPS.flatMap((group) => group.paths);
     expect(navPaths).not.toContain("/settings/projects");
     expect(navPaths).not.toContain("/settings/scheduled-tasks");
+    expect(navPaths).not.toContain("/settings/diffs");
+    expect(navPaths).not.toContain("/settings/devices");
   });
 });
 

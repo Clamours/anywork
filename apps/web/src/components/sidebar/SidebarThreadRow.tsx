@@ -21,10 +21,8 @@ import {
 
 import type { TimestampFormat } from "@t3tools/contracts/settings";
 import {
-  AlarmClockOffIcon,
   ArrowRightLeftIcon,
   CircleAlertIcon,
-  CircleCheckIcon,
   CircleDashedIcon,
   CircleDotDashedIcon,
   GitBranchIcon,
@@ -35,7 +33,6 @@ import {
   ShieldQuestionIcon,
   SquarePenIcon,
   TerminalIcon,
-  Undo2Icon,
   UserRoundIcon,
   XIcon,
 } from "lucide-react";
@@ -87,7 +84,6 @@ import {
   type TerminalStatusIndicator,
   useLinkedThreadPullRequest,
 } from "../ThreadStatusIndicators";
-import type { SnoozePreset } from "../Sidebar.snooze";
 import { useThreadShell } from "../../state/entities";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
@@ -314,7 +310,7 @@ export const draftPenClassName = "size-3 shrink-0 text-warning-foreground";
 
 // useSortable memoizes on its `disabled` object, so a fresh one per render
 // re-renders every row and marker on each sidebar update.
-export const SIDEBAR_SORTABLE_DRAG_DISABLED = { draggable: true } as const;
+const SIDEBAR_SORTABLE_DRAG_DISABLED = { draggable: true } as const;
 const SIDEBAR_SORTABLE_DRAG_ENABLED = { draggable: false } as const;
 
 // Takes the row's props rather than a render function: a closure from the
@@ -364,7 +360,6 @@ export function SortableThreadRow(
   // Keyed by variant so a card/slim switch remounts the row.
   return <SidebarThreadRow key={rowProps.variant} {...rowProps} thread={thread} sortable={bag} />;
 }
-export type SidebarSweepAction = "settle" | "unsettle" | "unsnooze";
 const dropVerbBadge: Record<SidebarDropVerb, ReactNode> = {
   pin: (
     <>
@@ -376,24 +371,6 @@ const dropVerbBadge: Record<SidebarDropVerb, ReactNode> = {
     <>
       <PinOffIcon aria-hidden className="size-3" />
       <T>Unpin</T>
-    </>
-  ),
-  settle: (
-    <>
-      <CircleCheckIcon aria-hidden className="size-3" />
-      <T>Settle</T>
-    </>
-  ),
-  unsettle: (
-    <>
-      <Undo2Icon aria-hidden className="size-3" />
-      <T>Un-settle</T>
-    </>
-  ),
-  wake: (
-    <>
-      <AlarmClockOffIcon aria-hidden className="size-3" />
-      <T>Wake</T>
     </>
   ),
 };
@@ -417,17 +394,11 @@ type SidebarThreadRowProps = {
   // "folder" is a one-line row nested inside a sidebar project folder.
   variant: "card" | "slim" | "folder";
   navigationParent?: string | undefined;
-  variantAction: SidebarSweepAction;
-  settlementSupported: boolean;
-  snoozeSupported: boolean;
   pinningSupported: boolean;
   isPinned: boolean;
   sortable?: SortableThreadRowBag | undefined;
   dropVerb: SidebarDropVerb | null;
   dragOverPinned: boolean;
-  sweepAction: SidebarSweepAction | null;
-  snoozeWakeLabelText: string | null;
-  wokeAt: string | null;
   isActive: boolean;
   // Set on the active row only; scrolls it into view when a reveal is owed.
   revealRef?: ((row: HTMLElement, threadKey: string) => (() => void) | undefined) | undefined;
@@ -456,17 +427,7 @@ type SidebarThreadRowProps = {
     position: { x: number; y: number },
     source: ContextMenuSource,
   ) => void;
-  onSettle: (threadRef: ScopedThreadRef) => void;
-  onActionSweepStart: (
-    threadRef: ScopedThreadRef,
-    action: SidebarSweepAction,
-    event: PointerEvent,
-  ) => void;
-  onUnsettle: (threadRef: ScopedThreadRef) => void;
-  onSnooze: (threadRef: ScopedThreadRef, preset: Pick<SnoozePreset, "snoozedUntil">) => void;
-  onUnsnooze: (threadRef: ScopedThreadRef) => void;
   onUnpin: (threadRef: ScopedThreadRef) => void;
-  onAcknowledgeWoke: (threadRef: ScopedThreadRef, visitedAt: string) => void;
   onFileDropThreads?: ((threadRef: ScopedThreadRef, files: File[]) => void) | undefined;
 };
 
@@ -758,7 +719,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     "group/sidebar-row relative w-full cursor-pointer overflow-hidden rounded-(--control-radius) text-left outline-none select-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
     props.isActive
       ? "bg-sidebar-row-active text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
-      : isSelected || props.sweepAction !== null
+      : isSelected
         ? "bg-sidebar-row-selected text-sidebar-foreground light:ring-1 light:ring-inset light:ring-sidebar-border/70"
         : hasUnsentDraft
           ? cn(draftSurfaceClassName, "text-sidebar-foreground")
@@ -785,11 +746,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
         ...sortable.listeners,
       }
     : {};
-  const destinationVerb = sortable?.isDragging
-    ? props.dropVerb
-    : props.sweepAction === "unsnooze"
-      ? "wake"
-      : props.sweepAction;
+  const destinationVerb = sortable?.isDragging ? props.dropVerb : null;
   const dragDestination =
     destinationVerb !== null ? (
       <span
@@ -983,7 +940,6 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
     <span
       className={cn(
         "group/sidebar-status-slot relative ml-auto flex h-6 shrink-0 items-center justify-end text-xs",
-        props.sweepAction !== null && "hidden",
         jumpHintLabel && JUMP_HINT_SLOT_CLASS_NAME,
       )}
     >
@@ -1093,7 +1049,6 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
               </span>
             ) : null}
             {sortable?.isDragging ? dragDestination : trailingControls}
-            {props.sweepAction !== null ? dragDestination : null}
           </TooltipTrigger>
           {detailsTooltip}
         </Tooltip>
@@ -1145,7 +1100,6 @@ const SidebarThreadRow = memo(function SidebarThreadRow(props: SidebarThreadRowP
             </span>
           ) : null}
           {sortable?.isDragging ? dragDestination : trailingControls}
-          {props.sweepAction !== null ? dragDestination : null}
         </TooltipTrigger>
         {detailsTooltip}
       </Tooltip>

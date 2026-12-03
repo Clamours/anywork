@@ -155,8 +155,6 @@ function makeThread(overrides: Partial<Thread> = {}): Thread {
     proposedPlans: [],
     createdAt: "2026-03-01T00:00:00.000Z",
     archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
     deletedAt: null,
     updatedAt: "2026-03-01T00:00:00.000Z",
     latestRun: null,
@@ -185,6 +183,20 @@ describe("buildThreadActionItems", () => {
     const remoteItem = items.find((item) => item.description === "Remote project · Current thread");
     await remoteItem?.run();
     expect(runThread).toHaveBeenCalledWith(remote);
+
+    // Rebuilding items for the same thread objects reuses WeakMap-cached ThreadSearchSubjects.
+    const rebuilt = buildThreadActionItems({
+      threads: [local, remote],
+      activeThread: remote,
+      projectByKey: new Map([
+        [`${local.environmentId}:${local.projectId}`, { title: "Local project" }],
+        [`${remote.environmentId}:${remote.projectId}`, { title: "Remote project" }],
+      ]),
+      icon: null,
+      runThread,
+    });
+    expect(rebuilt[0]?.threadSearch).toBe(items[0]?.threadSearch);
+    expect(rebuilt[1]?.threadSearch).toBe(items[1]?.threadSearch);
   });
 
   it("ranks thread title matches ahead of contextual project-name matches", () => {

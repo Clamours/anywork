@@ -78,7 +78,7 @@ test caps decoded bytes and rows for a 900-row agent turn in both states: while 
 bounded snapshot and one older page) and after it finishes (the deferred cold open over HTTP and
 over the socket alone, and the first page of its deferred work). It caps the socket bytes of three
 resumes that must not send a snapshot: a thread after one ordinary turn, an idle thread, and a
-shell cursor too old to replay. It caps the cold-connect shell for a sidebar of settled threads and
+shell cursor too old to replay. It caps the cold-connect shell for a sidebar with
 idle subagents, and the subscription a client opens from that snapshot with its project identities.
 It caps both answers of the HTTP shell route to a client that holds rows and names their cursor: the
 few bytes that keep them, and the snapshot that replaces rows too old to replay. It also caps the
@@ -119,12 +119,6 @@ The focused regression coverage lives in `OrchestrationEventStore.sequence.test.
 
 ## Background work and navigation
 
-The settlement worker reads active, unpinned threads without explicit settlement overrides from
-`ProjectionStore.getSettlementCandidates`. It reads the latest run and user-message timestamps,
-rejects active runs and pending requests, and checks background work using the same derivation as
-the shell. It does not load archived histories, fork ancestry, transcript counts, or provider
-sessions. The orchestrator still validates the current thread before applying settlement.
-
 Read receipts use `ProjectionStore.getThread` to load only canonical thread metadata. A visit
 advances `lastVisitedAt` monotonically without changing `updatedAt` or decoding history. Shell
 queries read item counts from a per-thread, per-run table that turn-item triggers keep exact, and
@@ -160,8 +154,7 @@ relevant event resets the budget; successful publication, disabling, or unlinkin
 After the budget is exhausted, publication waits for another relevant event instead of generating
 continuous traffic during an outage.
 
-Focused coverage: `ProjectionSettlement.test.ts`, `ThreadSettlementService.test.ts`,
-`runtimeLayer.test.ts`, `AgentAwarenessRelay.test.ts`, `GitVcsDriverCore.test.ts`, and
+Focused coverage: `runtimeLayer.test.ts`, `AgentAwarenessRelay.test.ts`, `GitVcsDriverCore.test.ts`, and
 `desktopLocal.test.ts`.
 
 ## Mobile looping animations

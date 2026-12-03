@@ -6,7 +6,6 @@ import {
   scopedThreadKey,
 } from "@t3tools/client-runtime/environment";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { canSnooze, threadWokeAt } from "@t3tools/client-runtime/state/thread-settled";
 import { threadRuntimeCanArchive } from "@t3tools/client-runtime/state/models";
 import {
   AuthOrchestrationOperateScope,
@@ -43,7 +42,6 @@ import { readLocalApi } from "../localApi";
 import {
   readDelegatedUnderParent,
   readEnvironmentServerConfigLoaded,
-  readEnvironmentSupportsAutoSettleOptOut,
   readEnvironmentThreadRefs,
   readProject,
   readThreadShell,
@@ -77,52 +75,6 @@ export class ThreadArchiveBlockedError extends Schema.TaggedError<ThreadArchiveB
   }
 }
 
-export class ThreadSettlementUnsupportedError extends Schema.TaggedError<ThreadSettlementUnsupportedError>()(
-  "ThreadSettlementUnsupportedError",
-  {
-    environmentId: EnvironmentId,
-    threadId: ThreadId,
-  },
-) {
-  override get message(): string {
-    return m(
-      msg(
-        "This environment's server does not support settling yet. Update the server to use Settle.",
-      ),
-    );
-  }
-}
-
-export class ThreadSnoozeUnsupportedError extends Schema.TaggedError<ThreadSnoozeUnsupportedError>()(
-  "ThreadSnoozeUnsupportedError",
-  {
-    environmentId: EnvironmentId,
-    threadId: ThreadId,
-  },
-) {
-  override get message(): string {
-    return m(
-      msg(
-        "This environment's server does not support snoozing yet. Update the server to use Snooze.",
-      ),
-    );
-  }
-}
-
-export class ThreadSnoozeBlockedError extends Schema.TaggedError<ThreadSnoozeBlockedError>()(
-  "ThreadSnoozeBlockedError",
-  {
-    environmentId: EnvironmentId,
-    threadId: ThreadId,
-  },
-) {
-  override get message(): string {
-    return m(
-      msg("This thread is waiting on you. Respond to the pending request before snoozing it."),
-    );
-  }
-}
-
 function topOfPinnedRunOrderKey(): string | undefined {
   let firstKey: string | null = null;
   for (const shell of readThreadShells()) {
@@ -130,22 +82,6 @@ function topOfPinnedRunOrderKey(): string | undefined {
     if (firstKey === null || shell.pinOrderKey < firstKey) firstKey = shell.pinOrderKey;
   }
   return pinOrderKeyBetween(null, firstKey) ?? undefined;
-}
-
-export class ThreadAutoSettleOptOutUnsupportedError extends Schema.TaggedError<ThreadAutoSettleOptOutUnsupportedError>()(
-  "ThreadAutoSettleOptOutUnsupportedError",
-  {
-    environmentId: EnvironmentId,
-    threadId: ThreadId,
-  },
-) {
-  override get message(): string {
-    return m(
-      msg(
-        "This environment's server does not support turning auto-settle off per thread yet. Update the server to use it.",
-      ),
-    );
-  }
 }
 
 export class ThreadPinningUnsupportedError extends Schema.TaggedError<ThreadPinningUnsupportedError>()(
@@ -244,23 +180,8 @@ function useMarkThreadUnread() {
   };
 }
 
-export function useAcknowledgeThreadWoke() {
-  const visitThreadMutation = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
-  const markThreadVisited = useUiStateStore((state) => state.markThreadVisited);
-  return (target: ScopedThreadRef, wokeAt: string) => {
-    if (readEnvironmentServerConfigLoaded(target.environmentId)) {
-      void visitThreadMutation({
-        environmentId: target.environmentId,
-        input: { threadId: target.threadId, visitedAt: wokeAt },
-      });
-      return;
-    }
-    markThreadVisited(scopedThreadKey(target), wokeAt);
-  };
-}
-
 // These Undos restore a thread's place in the list, which archiving or deleting it ends.
-const LIST_PLACEMENT_UNDO_KINDS = ["settle", "snooze", "pin"];
+const LIST_PLACEMENT_UNDO_KINDS = ["pin"];
 
 function expireThreadUndos(target: ScopedThreadRef, kinds: readonly string[]) {
   for (const kind of kinds) ThreadUndo.invalidate(kind, scopedThreadKey(target));
@@ -310,31 +231,16 @@ export function useThreadActions() {
   const deleteThreadMutation = useOrchestrationCommand(threadEnvironment.delete, {
     reportFailure: false,
   });
-  const settleThreadMutation = useOrchestrationCommand(threadEnvironment.settle, {
-    reportFailure: false,
-  });
-  const unsettleThreadMutation = useOrchestrationCommand(threadEnvironment.unsettle, {
-    reportFailure: false,
-  });
   const pinThreadMutation = useOrchestrationCommand(threadEnvironment.pin, {
     reportFailure: false,
   });
   const unpinThreadMutation = useOrchestrationCommand(threadEnvironment.unpin, {
     reportFailure: false,
   });
-  const setThreadAutoSettleMutation = useOrchestrationCommand(threadEnvironment.setAutoSettle, {
-    reportFailure: false,
-  });
   const reorderPinnedThreadMutation = useOrchestrationCommand(threadEnvironment.reorderPin, {
     reportFailure: false,
   });
   const reorderActiveThreadMutation = useOrchestrationCommand(threadEnvironment.reorderActive, {
-    reportFailure: false,
-  });
-  const snoozeThreadMutation = useOrchestrationCommand(threadEnvironment.snooze, {
-    reportFailure: false,
-  });
-  const unsnoozeThreadMutation = useOrchestrationCommand(threadEnvironment.unsnooze, {
     reportFailure: false,
   });
   const markThreadUnread = useMarkThreadUnread();
@@ -367,7 +273,6 @@ export function useThreadActions() {
     (store) => store.clearProjectDraftThreadById,
   );
   const clearTerminalUiState = useTerminalUiStateStore((state) => state.clearTerminalUiState);
-  const markThreadVisited = useUiStateStore((state) => state.markThreadVisited);
   const router = useRouter();
   const handleNewThread = useNewThreadHandler();
 
@@ -437,10 +342,6 @@ export function useThreadActions() {
       return archiveResult;
     }
     expireThreadUndos(threadRef, LIST_PLACEMENT_UNDO_KINDS);
-    const wokeAt = threadWokeAt(thread, { now: new Date().toISOString() });
-    if (wokeAt !== null) {
-      markThreadVisited(scopedThreadKey(threadRef), wokeAt);
-    }
     refreshArchivedThreadsForEnvironment(threadRef.environmentId);
     opts.onArchived?.();
     showThreadUndoNotice({
@@ -618,7 +519,6 @@ export function useThreadActions() {
       deletedThreadId: threadRef.threadId,
       deletedThreadIds,
       sortOrder: sidebarThreadSortOrder,
-      now: new Date().toISOString(),
       delegatedUnderParent: readDelegatedUnderParent(),
     });
     let navigatedDuringDelete = false;
@@ -736,46 +636,6 @@ export function useThreadActions() {
     return deleteResult;
   };
 
-  const unsettleThread = async (target: ScopedThreadRef, restoreUnsettledAt?: string | null) => {
-    if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
-      return AsyncResult.failure(
-        Cause.fail(
-          new ThreadSettlementUnsupportedError({
-            environmentId: target.environmentId,
-            threadId: target.threadId,
-          }),
-        ),
-      );
-    }
-    ThreadUndo.invalidate("settle", scopedThreadKey(target));
-    // reason "user" pins active until real activity, suppressing auto-settle.
-    return unsettleThreadMutation({
-      environmentId: target.environmentId,
-      input: {
-        threadId: target.threadId,
-        reason: "user",
-        ...(restoreUnsettledAt === undefined ? {} : { restoreUnsettledAt }),
-      },
-    });
-  };
-
-  const setThreadAutoSettle = async (target: ScopedThreadRef, enabled: boolean) => {
-    if (!readEnvironmentSupportsAutoSettleOptOut(target.environmentId)) {
-      return AsyncResult.failure(
-        Cause.fail(
-          new ThreadAutoSettleOptOutUnsupportedError({
-            environmentId: target.environmentId,
-            threadId: target.threadId,
-          }),
-        ),
-      );
-    }
-    return setThreadAutoSettleMutation({
-      environmentId: target.environmentId,
-      input: { threadId: target.threadId, enabled },
-    });
-  };
-
   const sendPin = async (target: ScopedThreadRef, opts: { orderKey?: string } = {}) => {
     if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
       return AsyncResult.failure(
@@ -789,9 +649,6 @@ export function useThreadActions() {
     }
     const orderKey = opts.orderKey ?? topOfPinnedRunOrderKey();
     ThreadUndo.invalidate("pin", scopedThreadKey(target));
-    // Pinning clears snooze, so older Settled or Snoozed undos would fight this pin.
-    ThreadUndo.invalidate("settle", scopedThreadKey(target));
-    ThreadUndo.invalidate("snooze", scopedThreadKey(target));
     return pinThreadMutation({
       environmentId: target.environmentId,
       input: {
@@ -835,47 +692,6 @@ export function useThreadActions() {
     } else {
       action.finish();
     }
-    return result;
-  };
-
-  const settleThread = async (target: ScopedThreadRef) => {
-    if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
-      return AsyncResult.failure(
-        Cause.fail(
-          new ThreadSettlementUnsupportedError({
-            environmentId: target.environmentId,
-            threadId: target.threadId,
-          }),
-        ),
-      );
-    }
-    const resolved = resolveThreadTarget(target);
-    // oxlint-disable-next-line react/purity -- runs in an event handler (oxc#27309)
-    const nowIso = new Date().toISOString();
-    const wokeAt = resolved ? threadWokeAt(resolved.thread, { now: nowIso }) : null;
-    const undoPlan = ThreadUndo.planThreadUndo("settle", resolved?.thread);
-    // An older unpin/snooze Undo would re-pin or re-snooze, and the server
-    // treats either as a promotion that un-settles; settling supersedes them.
-    ThreadUndo.invalidate("pin", scopedThreadKey(target));
-    ThreadUndo.invalidate("snooze", scopedThreadKey(target));
-    const action = ThreadUndo.begin("settle", scopedThreadKey(target));
-    const result = await settleThreadMutation({
-      environmentId: target.environmentId,
-      input: { threadId: target.threadId },
-    });
-    if (result._tag !== "Success") {
-      action.finish();
-      return result;
-    }
-    if (wokeAt !== null) {
-      markThreadVisited(scopedThreadKey(target), wokeAt);
-    }
-    showThreadUndoNotice({
-      action: "Settled",
-      claim: action,
-      undo: () => runUndoPlan(target, undoPlan),
-      failureTitle: m(msg("Failed to undo settle")),
-    });
     return result;
   };
 
@@ -933,83 +749,15 @@ export function useThreadActions() {
     });
   };
 
-  const unsnoozeThread = async (target: ScopedThreadRef) => {
-    if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
-      return AsyncResult.failure(
-        Cause.fail(
-          new ThreadSnoozeUnsupportedError({
-            environmentId: target.environmentId,
-            threadId: target.threadId,
-          }),
-        ),
-      );
-    }
-    ThreadUndo.invalidate("snooze", scopedThreadKey(target));
-    return unsnoozeThreadMutation({
-      environmentId: target.environmentId,
-      input: { threadId: target.threadId, reason: "user" },
-    });
-  };
-
-  const snoozeThread = async (target: ScopedThreadRef, snoozedUntil: string) => {
-    if (!readEnvironmentServerConfigLoaded(target.environmentId)) {
-      return AsyncResult.failure(
-        Cause.fail(
-          new ThreadSnoozeUnsupportedError({
-            environmentId: target.environmentId,
-            threadId: target.threadId,
-          }),
-        ),
-      );
-    }
-    const resolved = resolveThreadTarget(target);
-    // oxlint-disable-next-line react/purity -- runs in an event handler (oxc#27309)
-    if (resolved && !canSnooze(resolved.thread, { now: new Date().toISOString() })) {
-      return AsyncResult.failure(
-        Cause.fail(
-          new ThreadSnoozeBlockedError({
-            environmentId: resolved.threadRef.environmentId,
-            threadId: resolved.threadRef.threadId,
-          }),
-        ),
-      );
-    }
-    const action = ThreadUndo.begin("snooze", scopedThreadKey(target));
-    const result = await snoozeThreadMutation({
-      environmentId: target.environmentId,
-      input: { threadId: target.threadId, snoozedUntil },
-    });
-    if (result._tag !== "Success") {
-      action.finish();
-      return result;
-    }
-    showThreadUndoNotice({
-      action: "Snoozed",
-      claim: action,
-      undo: () => runUndoPlan(target, ThreadUndo.planThreadUndo("snooze")),
-      failureTitle: m(msg("Failed to wake thread")),
-    });
-    return result;
-  };
-
   const runUndoPlan = (target: ScopedThreadRef, plan: ThreadUndo.ThreadUndoPlan) =>
     ThreadUndo.executeThreadUndo(
       plan,
       async (step) => {
         switch (step.action) {
-          case "unsettle":
-            return unsettleThread(target, step.restoreUnsettledAt);
-          case "unsnooze":
-            return unsnoozeThread(target);
           case "pin":
             return sendPin(target, step.orderKey === undefined ? {} : { orderKey: step.orderKey });
           case "reorderActive":
             return reorderActiveThread(target, step.orderKey);
-          case "snooze":
-            return snoozeThreadMutation({
-              environmentId: target.environmentId,
-              input: { threadId: target.threadId, snoozedUntil: step.snoozedUntil },
-            });
         }
       },
       (result) => result._tag === "Success",
@@ -1050,17 +798,12 @@ export function useThreadActions() {
     unarchiveThread,
     deleteThread,
     confirmAndDeleteThread,
-    settleThread,
-    unsettleThread,
-    snoozeThread,
-    unsnoozeThread,
     pinThread,
     unpinThread,
     confirmAndUnpinThread,
     reorderPinnedThread,
     reorderActiveThread,
     markThreadUnread,
-    setThreadAutoSettle,
     turnThreadIntoProject: (target: ScopedThreadRef) =>
       createProjectFromThread({
         environmentId: target.environmentId,

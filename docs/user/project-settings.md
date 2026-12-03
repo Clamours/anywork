@@ -237,10 +237,9 @@ Inherit follows each machine's rules; Off keeps that project's worktrees until y
 manually. Custom applies separate worktree rules to the selected project or checkout. Browser
 captures and log retention remain machine-wide.
 
-Worktrees can be removed after a chosen number of inactive days, after a thread settles, after
-merging, or when they have no commits beyond the default branch and their thread is settled or
-archived. Set settled retention to 0 days to remove a worktree at the next cleanup after
-settlement. In repositories without remotes,
+Worktrees can be removed after a chosen number of inactive days, after
+merging, or when they have no commits beyond the default branch and their thread is
+archived. In repositories without remotes,
 unchanged-worktree cleanup compares against the branch checked out in the project workspace;
 if that checkout has a detached HEAD, the worktree is kept. Only T3-managed worktrees are eligible.
 Active sessions and shared worktrees prevent removal. **Keep worktrees with local changes** defaults
@@ -261,7 +260,7 @@ Choose **Delete now** to run the enabled rules immediately. The latest results s
 worktrees were removed or kept and why, plus any failures.
 Results also list folders in the worktree folder that no thread uses, with their sizes; cleanup never removes them, so remove them manually if you want.
 
-The inactive and settled retention periods also apply to the folders of
+The inactive retention period also applies to the folders of
 [threads without a project](./thread-sidebar.md#start-without-a-project). Those folders are not
 Git repositories, so their files are deleted with them and cannot be recovered; the thread stays,
 and its next turn starts in a new, empty folder. A folder is kept when it has a Git repository

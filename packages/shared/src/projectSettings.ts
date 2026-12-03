@@ -36,12 +36,23 @@ const ENVIRONMENT_SOURCES: ProjectSettingSources = Object.fromEntries(
   PROJECT_SCOPED_SERVER_SETTING_KEYS.map((key) => [key, "environment"]),
 ) as Record<ProjectScopedServerSettingKey, ProjectSettingSource>;
 
+const KNOWN_PROJECT_OVERRIDE_KEYS: ReadonlySet<string> = new Set<string>([
+  ...PROJECT_SCOPED_SERVER_SETTING_KEYS,
+  "providerInstances",
+]);
+
 export function hasProjectSettingsOverrides(
   settings: Pick<ServerSettings, "projectSettingsOverrides">,
 ): boolean {
   for (const entry of Object.values(settings.projectSettingsOverrides)) {
-    // Forward-compatible decoding can leave a present undefined, which is not an override.
-    if (Object.values(entry).some((value) => value !== undefined)) return true;
+    // Forward-compatible decoding can leave a present undefined or retired keys from older installs.
+    if (
+      Object.entries(entry).some(
+        ([key, value]) => KNOWN_PROJECT_OVERRIDE_KEYS.has(key) && value !== undefined,
+      )
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -236,7 +247,6 @@ export function resolveWorktreeCleanup(
     return {
       worktreeKeepWhen: settings.storageCleanup.worktreeKeepWhen,
       worktreeAfterDays: null,
-      worktreeSettledAfterDays: null,
       worktreeOnMerge: false,
       worktreeOnDelete: false,
       worktreeUnchanged: false,
@@ -244,7 +254,6 @@ export function resolveWorktreeCleanup(
   const {
     worktreeKeepWhen,
     worktreeAfterDays,
-    worktreeSettledAfterDays,
     worktreeOnMerge,
     worktreeOnDelete,
     worktreeUnchanged,
@@ -252,7 +261,6 @@ export function resolveWorktreeCleanup(
   return {
     worktreeKeepWhen,
     worktreeAfterDays,
-    worktreeSettledAfterDays,
     worktreeOnMerge,
     worktreeOnDelete,
     worktreeUnchanged,

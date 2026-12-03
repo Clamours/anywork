@@ -2,7 +2,6 @@ import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime"
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { AsyncResult } from "effect/reactivity";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { limitRecoveryOwnsSnooze } from "@t3tools/client-runtime/state/thread-execution";
 import type { EnvironmentId } from "@t3tools/contracts";
 import {
   CHATGPT_USAGE_LIMIT_CODE,
@@ -18,7 +17,6 @@ import { Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { ProviderIcon } from "../../components/ProviderIcon";
 import { AppText as Text } from "../../components/ui/AppText";
-import { useDeadlinePassed } from "../../lib/clock";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 
@@ -35,22 +33,12 @@ export function UsageLimitRecoveryCard({
   const [error, setError] = useState<string | null>(null);
   const resetAt = thread.runtime?.usageLimitResetAt ?? null;
   const canSchedule =
-    thread.settledOverride !== "settled" &&
     resetAt !== null &&
     Date.parse(resetAt) > Date.parse(thread.latestRun?.completedAt ?? thread.updatedAt);
-  const resetPassed = useDeadlinePassed(resetAt === null ? null : Date.parse(resetAt));
   const runId = thread.latestRun?.runId;
   const recovery = thread.limitRecovery;
   const scheduled =
     recovery?.runId === runId && recovery?.resetAt === resetAt && recovery?.autoResume;
-  const displayAt =
-    canSchedule &&
-    scheduled &&
-    resetAt &&
-    thread.snoozedUntil &&
-    Date.parse(thread.snoozedUntil) > Date.parse(resetAt)
-      ? thread.snoozedUntil
-      : resetAt;
   const [copied, setCopied] = useState(false);
   const [actionPending, setActionPending] = useState(false);
   const code = thread.runtime?.lastErrorCode;
@@ -64,8 +52,8 @@ export function UsageLimitRecoveryCard({
     !runId
   )
     return null;
-  const resetDate = displayAt
-    ? new Date(displayAt).toLocaleString(undefined, {
+  const resetDate = resetAt
+    ? new Date(resetAt).toLocaleString(undefined, {
         month: "short",
         day: "numeric",
         hour: "numeric",
@@ -79,19 +67,8 @@ export function UsageLimitRecoveryCard({
       : resumes
         ? gt("Resumes {date}.", { date: resetDate })
         : gt("Resets {date}.", { date: resetDate });
-  const snoozed =
-    limitRecoveryOwnsSnooze({
-      runId,
-      resetAt,
-      recovery,
-      snoozedUntil: thread.snoozedUntil,
-    }) && !resetPassed;
-  async function toggle(action: "resume" | "snooze") {
+  async function toggleResume() {
     if (!resetAt || !runId || !canSchedule) return;
-    if (action === "snooze" && !snoozed && Date.parse(resetAt) <= Date.now()) {
-      setError(gt("The reset time has passed. Retry the thread manually."));
-      return;
-    }
     setPending(true);
     setError(null);
     const result = await updateMetadata({
@@ -101,7 +78,7 @@ export function UsageLimitRecoveryCard({
         limitRecovery: {
           runId,
           resetAt,
-          ...(action === "resume" ? { autoResume: !scheduled } : { snooze: !snoozed }),
+          autoResume: !scheduled,
         },
       },
     });
@@ -190,18 +167,11 @@ export function UsageLimitRecoveryCard({
               />
             ) : null}
             {canSchedule ? (
-              <>
-                <RecoveryAction
-                  label={scheduled ? gt("Cancel auto-resume") : gt("Resume at reset")}
-                  disabled={pending}
-                  onPress={() => void toggle("resume")}
-                />
-                <RecoveryAction
-                  label={snoozed ? gt("Wake now") : gt("Snooze until reset")}
-                  disabled={pending || (!snoozed && resetPassed)}
-                  onPress={() => void toggle("snooze")}
-                />
-              </>
+              <RecoveryAction
+                label={scheduled ? gt("Cancel auto-resume") : gt("Resume at reset")}
+                disabled={pending}
+                onPress={() => void toggleResume()}
+              />
             ) : null}
           </View>
         ) : null}

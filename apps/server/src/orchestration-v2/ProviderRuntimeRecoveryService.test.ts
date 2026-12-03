@@ -533,7 +533,6 @@ it.effect.each([
   "running",
   "running-delegated",
   "running-delegated-capped",
-  "running-delegated-snoozed",
   "running-delegated-stopped",
   "running-resume",
 ] as const)("recovers $0 work after restart", (scenario) => {
@@ -548,7 +547,6 @@ it.effect.each([
     scenario === "starting-own-request" ||
     scenario === "starting-steered" ||
     scenario === "running-delegated-capped" ||
-    scenario === "running-delegated-snoozed" ||
     scenario === "running-delegated-stopped" ||
     scenario === "running-resume";
   const startedAt =
@@ -568,11 +566,6 @@ it.effect.each([
       id: threadId,
       archivedAt: null,
       deletedAt: null,
-      settledOverride: null,
-      snoozedUntil:
-        scenario === "running-delegated-snoozed"
-          ? DateTime.makeUnsafe("2099-07-25T09:00:00.000Z")
-          : null,
       lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
       forkedFrom: null,
       ...(scenario === "running-resume"

@@ -26,13 +26,13 @@ import {
   sortPinnedThreadsForSidebar,
   sortScopedProjectsForSidebar,
   sortSidebarV2ProjectGroups,
-  shouldNavigateAfterThreadPark,
   type SidebarListItem,
   type SidebarListMarker,
   type SidebarSection,
   resolveSidebarDropVerb,
   partitionWorkSidebarThreads,
   resolveSidebarFolderDot,
+  resolveSidebarScratchProject,
   sliceWorkSidebarThreads,
   sidebarFolderExpansionKeys,
 } from "./Sidebar.logic";
@@ -235,7 +235,6 @@ describe("resolveSidebarThreadStatus", () => {
       shouldRecedeSidebarThread({
         status: "limited",
         isUnread: false,
-        isWoke: false,
         isActive: false,
         isSelected: false,
       }),
@@ -596,8 +595,6 @@ function makeThread(overrides: ThreadFixtureOverrides = {}): Thread {
     proposedPlans: [],
     createdAt: "2026-03-09T10:00:00.000Z",
     archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
     deletedAt: null,
     updatedAt: "2026-03-09T10:00:00.000Z",
     latestRun: null,
@@ -633,7 +630,6 @@ describe("getFallbackThreadIdAfterDelete", () => {
       deletedThreadId: ThreadId.make("thread-active"),
       deletedThreadIds: new Set([ThreadId.make("thread-active"), ThreadId.make("thread-newest")]),
       sortOrder: "created_at",
-      now: "2026-03-09T10:10:00.000Z",
       delegatedUnderParent: new Set(),
     });
 
@@ -641,12 +637,7 @@ describe("getFallbackThreadIdAfterDelete", () => {
   });
 
   it.each([
-    [
-      "snoozed",
-      { snoozedUntil: "2099-01-01T00:00:00.000Z", snoozedAt: "2026-03-09T10:06:00.000Z" },
-    ],
     ["delegated", { id: ThreadId.make("thread-delegated") }],
-    ["settled", { settledOverride: "settled", settledAt: "2026-03-09T10:06:00.000Z" }],
     [
       "side chat",
       {
@@ -668,7 +659,7 @@ describe("getFallbackThreadIdAfterDelete", () => {
         },
       },
     ],
-  ] as const)("skips a %s thread the sidebar does not list", (_state, parked) => {
+  ] as const)("skips a %s thread the sidebar does not list", (_state, hidden) => {
     const fallbackThreadId = getFallbackThreadIdAfterDelete({
       threads: [
         makeThread({
@@ -677,10 +668,10 @@ describe("getFallbackThreadIdAfterDelete", () => {
           updatedAt: "2026-03-09T10:01:00.000Z",
         }),
         makeThread({
-          id: ThreadId.make("thread-parked"),
+          id: ThreadId.make("thread-hidden"),
           createdAt: "2026-03-09T10:02:00.000Z",
           updatedAt: "2026-03-09T10:06:00.000Z",
-          ...parked,
+          ...hidden,
         }),
         makeThread({
           id: ThreadId.make("thread-active"),
@@ -690,7 +681,6 @@ describe("getFallbackThreadIdAfterDelete", () => {
       ],
       deletedThreadId: ThreadId.make("thread-active"),
       sortOrder: "created_at",
-      now: "2026-03-09T10:10:00.000Z",
       delegatedUnderParent: new Set([
         threadKey({
           environmentId: localEnvironmentId,
@@ -889,53 +879,12 @@ describe("sortPinnedThreadsForSidebar", () => {
 
 describe("resolveSidebarSweepKeys", () => {
   const ordered = ["a", "b", "c", "d", "blocked"];
-  const canSettle = (key: string) => key !== "blocked";
+  const canSweep = (key: string) => key !== "blocked";
 
-  it("leaves out rows that cannot settle and rows that left the list", () => {
-    expect(resolveSidebarSweepKeys(ordered, "c", "blocked", canSettle)).toEqual(["c", "d"]);
-    expect(resolveSidebarSweepKeys(ordered, "gone", "a", canSettle)).toEqual([]);
+  it("leaves out disallowed rows and rows that left the list", () => {
+    expect(resolveSidebarSweepKeys(ordered, "c", "blocked", canSweep)).toEqual(["c", "d"]);
+    expect(resolveSidebarSweepKeys(ordered, "gone", "a", canSweep)).toEqual([]);
   });
-});
-
-describe("navigation after parking a thread", () => {
-  it.each([
-    ["settle", "settled", null, "thread", true],
-    ["settle", "active", null, "thread", false],
-    ["settle", "settled", null, "other-thread", false],
-    ["snooze", null, "2099-01-01T00:00:00.000Z", "thread", true],
-    ["snooze", null, null, "thread", false],
-    ["snooze", null, "2026-09-12T09:00:00.000Z", "thread", false],
-    ["snooze", null, "2099-01-01T00:00:00.000Z", "thread", false, true],
-    ["snooze", null, "2099-01-01T00:00:00.000Z", "other-thread", false],
-  ] as const)(
-    "%s with state %s / %s on %s navigates: %s",
-    (
-      action,
-      settledOverride,
-      snoozedUntil,
-      currentThreadKey,
-      expected,
-      hasPendingApprovals: boolean = false,
-    ) => {
-      expect(
-        shouldNavigateAfterThreadPark({
-          threadKey: "thread",
-          currentThreadKey,
-          action,
-          now: "2026-09-12T10:00:00.000Z",
-          thread: {
-            settledOverride,
-            snoozedUntil,
-            snoozedAt: null,
-            session: null,
-            latestTurn: null,
-            hasPendingApprovals,
-            hasPendingUserInput: false,
-          },
-        }),
-      ).toBe(expected);
-    },
-  );
 });
 
 describe("unseen completion with background work", () => {
@@ -979,7 +928,6 @@ describe("unseen completion with background work", () => {
       shouldRecedeSidebarThread({
         status,
         isUnread,
-        isWoke: false,
         isActive: false,
         isSelected: false,
       }),
@@ -1043,14 +991,10 @@ describe("Working shelf (beta)", () => {
   });
 
   describe("sortInboxThreadsByReturn", () => {
-    const thread = (
-      id: string,
-      input: { createdAt: string; completedAt?: string | null; unsettledAt?: string },
-    ) => ({
+    const thread = (id: string, input: { createdAt: string; completedAt?: string | null }) => ({
       id: ThreadId.make(id),
       environmentId: localEnvironmentId,
       createdAt: input.createdAt,
-      unsettledAt: input.unsettledAt ?? null,
       latestRun:
         input.completedAt === undefined
           ? null
@@ -1064,12 +1008,8 @@ describe("Working shelf (beta)", () => {
           createdAt: "2026-03-01T09:00:00.000Z",
           completedAt: "2026-03-09T12:00:00.000Z",
         }),
-        thread("reopened", {
-          createdAt: "2026-03-02T09:00:00.000Z",
-          unsettledAt: "2026-03-09T11:30:00.000Z",
-        }),
       ]);
-      expect(sorted.map((entry) => entry.id)).toEqual(["old-finished-now", "reopened", "new"]);
+      expect(sorted.map((entry) => entry.id)).toEqual(["old-finished-now", "new"]);
     });
 
     it("counts a return the server does not stamp, like an approval request", () => {
@@ -1108,8 +1048,6 @@ describe("Working shelf (beta)", () => {
       row("a2", "active"),
       marker("working-header"),
       row("w1", "working"),
-      marker("settled-header"),
-      row("s1", "settled"),
     ];
 
     it("never drops into the Working shelf, and keeps it out of the inbox order", () => {
@@ -1125,7 +1063,6 @@ describe("Working shelf (beta)", () => {
     it.each([
       ["pinned", "p1"],
       ["active", "a2"],
-      ["settled", "s1"],
     ] as const)(
       "does not move a Working thread into %s when its reference drag ends in the sidebar",
       (section, overKey) => {
@@ -1455,8 +1392,6 @@ describe("Working shelf (beta)", () => {
         order: null,
         assignments: [],
         unpin: true,
-        unsettle: false,
-        unsnooze: false,
       });
     });
   });
@@ -1603,7 +1538,7 @@ describe("resolveSidebarFolderDot", () => {
 });
 
 describe("partitionWorkSidebarThreads", () => {
-  it("groups real project chats above and non-project scratch chats below, preserving empty and settled chats", () => {
+  it("groups real project chats above and non-project scratch chats below, preserving empty projects", () => {
     const projectA = ProjectId.make("project-a");
     const projectB = ProjectId.make("project-b");
     const projectEmpty = ProjectId.make("project-empty");
@@ -1665,13 +1600,13 @@ describe("partitionWorkSidebarThreads", () => {
       });
 
     const threads = [
-      makeRow("a-old", projectA, "2026-03-01T10:00:00.000Z", { settledOverride: "settled" }),
+      makeRow("a-old", projectA, "2026-03-01T10:00:00.000Z"),
       makeRow("a-new", projectA, "2026-03-05T10:00:00.000Z"),
       makeRow("b-older", projectB, "2026-03-02T10:00:00.000Z"),
       makeRow("b-pinned", projectB, "2026-03-01T09:00:00.000Z", {
         pinnedAt: "2026-03-01T09:00:00.000Z",
       }),
-      makeRow("s-1", scratch, "2026-03-04T10:00:00.000Z", { settledOverride: "settled" }),
+      makeRow("s-1", scratch, "2026-03-04T10:00:00.000Z"),
       makeRow("s-2", scratch, "2026-03-06T10:00:00.000Z"),
       makeRow("arch-1", archived, "2026-03-03T10:00:00.000Z"),
     ];
@@ -1690,7 +1625,7 @@ describe("partitionWorkSidebarThreads", () => {
     ).toEqual([
       // Pinned project first; pinned conversation inside it first.
       { projectKey: "project-b", threads: ["b-pinned", "b-older"] },
-      // Active unpinned project next; settled and active conversations merged by recency.
+      // Active unpinned project next; conversations sorted by recency.
       { projectKey: "project-a", threads: ["a-new", "a-old"] },
       // Empty non-archived real project remains visible in the Projects list.
       { projectKey: "project-empty", threads: [] },
@@ -1718,5 +1653,59 @@ describe("partitionWorkSidebarThreads", () => {
       "t-4",
       "t-7",
     ]);
+  });
+
+  it("picks an existing non-archived scratch project preferring primary then active environment", () => {
+    const remoteEnv = EnvironmentId.make("remote");
+    const otherEnv = EnvironmentId.make("other");
+    const archivedScratch = {
+      id: ProjectId.make("archived-scratch"),
+      environmentId: localEnvironmentId,
+      workspaceRoot: "/tmp/.t3/scratch",
+      archivedAt: "2026-01-01T00:00:00.000Z",
+      isScratch: true as const,
+    };
+    const remoteScratch = {
+      id: ProjectId.make("remote-scratch"),
+      environmentId: remoteEnv,
+      workspaceRoot: "/remote/.t3/scratch",
+    };
+    const otherScratch = {
+      id: ProjectId.make("other-scratch"),
+      environmentId: otherEnv,
+      workspaceRoot: "/other/.t3/scratch",
+      isScratch: true as const,
+    };
+    const realProject = {
+      id: ProjectId.make("real"),
+      environmentId: localEnvironmentId,
+      workspaceRoot: "/projects/app",
+    };
+    const serverConfigs = new Map([[remoteEnv, { scratchWorkspaceRoot: "/remote/.t3/scratch" }]]);
+
+    // Skips archived scratch on primary and falls back to the active environment's scratch project.
+    expect(
+      resolveSidebarScratchProject({
+        projects: [realProject, archivedScratch, otherScratch, remoteScratch],
+        serverConfigs,
+        primaryEnvironmentId: localEnvironmentId,
+        fallbackEnvironmentId: remoteEnv,
+      })?.id,
+    ).toBe(remoteScratch.id);
+
+    // Prefers primary environment when it has a live scratch project.
+    const localScratch = {
+      ...archivedScratch,
+      id: ProjectId.make("local-scratch"),
+      archivedAt: null,
+    };
+    expect(
+      resolveSidebarScratchProject({
+        projects: [otherScratch, remoteScratch, localScratch],
+        serverConfigs,
+        primaryEnvironmentId: localEnvironmentId,
+        fallbackEnvironmentId: remoteEnv,
+      })?.id,
+    ).toBe(localScratch.id);
   });
 });

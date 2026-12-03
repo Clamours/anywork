@@ -54,14 +54,6 @@ it.effect(
           number: 7,
           source: "manual",
         },
-        { id: "settled", host: "github.com", repository: "acme/web", number: 7, source: "manual" },
-        {
-          id: "auto-settled",
-          host: "github.com",
-          repository: "acme/web",
-          number: 7,
-          source: "manual",
-        },
         { id: "active", host: "github.com", repository: "acme/web", number: 7, source: "manual" },
         {
           id: "archived",
@@ -110,8 +102,6 @@ it.effect(
       for (const fixture of fixtures) {
         const payload = yield* encodePayload({
           linkedPullRequest: null,
-          settledOverride: ["settled", "archived"].includes(fixture.id) ? "settled" : null,
-          settledAt: fixture.id === "auto-settled" ? archivedAt : null,
           ...(fixture.id === "side-chat" ? { lineage: { sideChat: true } } : {}),
           pullRequests: [{ ...fixture, linkedAt: createdAt, snapshot: null, stack: null }],
         });
@@ -183,27 +173,12 @@ it.effect(
       });
       expect(result).toEqual({
         threads: [
-          { id: "archived", projectId: "project-1", title: "archived", archivedAt, settled: true },
+          { id: "archived", projectId: "project-1", title: "archived", archivedAt },
           {
             id: "active",
             projectId: "project-1",
             title: "active",
             archivedAt: null,
-            settled: false,
-          },
-          {
-            id: "auto-settled",
-            projectId: "project-1",
-            title: "auto-settled",
-            archivedAt: null,
-            settled: true,
-          },
-          {
-            id: "settled",
-            projectId: "project-1",
-            title: "settled",
-            archivedAt: null,
-            settled: true,
           },
         ],
       });
@@ -237,8 +212,6 @@ it("signals linked-thread changes only when a linked answer could change", () =>
     title: "Thread A",
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
     archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
     deletedAt: null,
     updatedAt: now,
   } as unknown as OrchestrationV2AppThread;
@@ -256,7 +229,7 @@ it("signals linked-thread changes only when a linked answer could change", () =>
         pullRequests: [{ ...link, watch: { since: "2026-11-12T00:00:00.000Z" } as never }],
       }),
       event("thread.visited", { pullRequests: [link] }),
-      event("thread.pinned", { pullRequests: [link], settledAt: now }),
+      event("thread.pinned", { pullRequests: [link] }),
       { type: "thread.pull-request-link-updated", threadId, payload: link } as never,
       event("thread.metadata-updated", { pullRequests: [link], title: "Renamed" }),
       event("thread.archived", { pullRequests: [link], title: "Renamed", archivedAt: now }),
@@ -267,18 +240,7 @@ it("signals linked-thread changes only when a linked answer could change", () =>
       }),
       event("thread.deleted", { pullRequests: [], deletedAt: now }),
     ].map(changed),
-  ).toEqual([
-    "changed",
-    "changed",
-    null,
-    null,
-    "changed",
-    null,
-    "changed",
-    "changed",
-    "changed",
-    null,
-  ]);
+  ).toEqual(["changed", "changed", null, null, null, null, "changed", "changed", "changed", null]);
 
   const issue = { tracker: "linear", host: "linear.app", scope: "eng", key: "ENG-7" };
   const issueLinks = makeLinkedThreadsChangeDetector();
@@ -320,8 +282,6 @@ it("signals when activity reorders the threads linked to a pull request", () => 
         lineage: { rootThreadId: ThreadId.make(id) },
         pullRequests,
         archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
         deletedAt: null,
         updatedAt: at(second),
       },

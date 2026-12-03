@@ -36,47 +36,25 @@ export function invalidate(kind: string, threadKey: string) {
 }
 
 export type ThreadUndoStep =
-  | { readonly action: "unsettle"; readonly restoreUnsettledAt?: string | null }
-  | { readonly action: "unsnooze" }
   | { readonly action: "pin"; readonly orderKey?: string }
-  | { readonly action: "reorderActive"; readonly orderKey: string }
-  | { readonly action: "snooze"; readonly snoozedUntil: string };
+  | { readonly action: "reorderActive"; readonly orderKey: string };
 
 export type ThreadUndoPlan = readonly [ThreadUndoStep, ...ThreadUndoStep[]];
 
 export function planThreadUndo(
-  action: "settle" | "snooze" | "unpin",
+  action: "unpin",
   thread?: {
     readonly pinnedAt?: string | null;
     readonly pinOrderKey?: string | null;
     readonly activeOrderKey?: string | null;
-    readonly unsettledAt?: string | null;
-    readonly snoozedUntil?: string | null;
   } | null,
 ): ThreadUndoPlan {
-  if (action === "snooze") return [{ action: "unsnooze" }];
+  void action;
   const pin: ThreadUndoStep = {
     action: "pin",
     ...(thread?.pinOrderKey != null ? { orderKey: thread.pinOrderKey } : {}),
   };
-  // Pinning clears snooze on the server; restore it after restoring pin placement.
-  const snooze =
-    thread?.snoozedUntil != null
-      ? [{ action: "snooze" as const, snoozedUntil: thread.snoozedUntil }]
-      : [];
-  if (action === "unpin") return [pin, ...snooze];
-  // Settling clears a manual active position; pinned threads are placed by their pin instead.
-  const placement: ThreadUndoStep[] =
-    thread?.pinnedAt != null
-      ? [pin]
-      : thread?.activeOrderKey != null
-        ? [{ action: "reorderActive", orderKey: thread.activeOrderKey }]
-        : [];
-  const unsettle: ThreadUndoStep =
-    thread == null
-      ? { action: "unsettle" }
-      : { action: "unsettle", restoreUnsettledAt: thread.unsettledAt ?? null };
-  return [unsettle, ...placement, ...snooze];
+  return [pin];
 }
 
 export async function executeThreadUndo<Result>(
@@ -87,9 +65,6 @@ export async function executeThreadUndo<Result>(
   let result = await execute(plan[0]);
   for (const step of plan.slice(1)) {
     if (!succeeded(result)) return result;
-    // A snooze can expire before Undo runs, and the server rejects an expired restore.
-    // @effect-diagnostics-next-line globalDate:off
-    if (step.action === "snooze" && Date.parse(step.snoozedUntil) <= Date.now()) continue;
     result = await execute(step);
   }
   return result;

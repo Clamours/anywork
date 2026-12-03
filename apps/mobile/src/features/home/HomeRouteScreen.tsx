@@ -95,16 +95,11 @@ export function HomeRouteScreen() {
   const {
     archiveThread,
     confirmDeleteThread,
-    settleThread,
-    snoozeThread,
-    unsnoozeThread,
     pinThread,
     unpinThread,
-    setThreadAutoSettle,
     moveThread,
     renameThread,
     regenerateThreadTitle,
-    unsettleThread,
   } = useThreadListActions();
   const pendingTasks = usePendingNewTasks();
   const { openPendingTask, confirmDeletePendingTask } =
@@ -186,6 +181,12 @@ export function HomeRouteScreen() {
                     onPress: () => navigation.navigate("Spaces"),
                   },
                   {
+                    id: "workspace:bots",
+                    title: gt("Bots"),
+                    icon: "brain",
+                    onPress: () => navigation.navigate("Bots"),
+                  },
+                  {
                     id: "workspace:outputs",
                     title: gt("Outputs"),
                     icon: "doc.text",
@@ -226,13 +227,8 @@ export function HomeRouteScreen() {
           onAddConnection={() => openSettings(navigation, "SettingsEnvironmentNew")}
           onArchiveThread={archiveThread}
           onDeleteThread={confirmDeleteThread}
-          onSettleThread={settleThread}
-          onSnoozeThread={snoozeThread}
-          onUnsnoozeThread={unsnoozeThread}
-          onUnsettleThread={unsettleThread}
           onPinThread={pinThread}
           onUnpinThread={unpinThread}
-          onSetThreadAutoSettle={setThreadAutoSettle}
           onMoveThread={moveThread}
           onRenameThread={renameThread}
           onRegenerateThreadTitle={regenerateThreadTitle}

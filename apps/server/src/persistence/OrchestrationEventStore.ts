@@ -250,17 +250,28 @@ function rowToApplicationStoredEvent(
 
 const isKnownProjectEventType = Schema.is(ProjectEventType);
 
+// Historical databases may still retain these removed event types as stream tips.
+const RETIRED_ORCHESTRATION_V2_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "thread.settled",
+  "thread.unsettled",
+  "thread.snoozed",
+  "thread.unsnoozed",
+  "thread.auto-settle-set",
+]);
+
 const keepReplayRow = (row: ApplicationEventRow, skipUnknownEventTypes?: boolean) =>
-  skipUnknownEventTypes !== true ||
-  (row.aggregate_kind === "project"
-    ? isKnownProjectEventType(row.event_type)
-    : isKnownOrchestrationV2EventType(row.event_type))
-    ? Effect.succeed(true)
-    : Effect.logWarning("Skipping an application event row with an unknown event type", {
-        aggregateKind: row.aggregate_kind,
-        sequence: row.sequence,
-        eventTypeLength: row.event_type.length,
-      }).pipe(Effect.as(false));
+  row.aggregate_kind !== "project" && RETIRED_ORCHESTRATION_V2_EVENT_TYPES.has(row.event_type)
+    ? Effect.succeed(false)
+    : skipUnknownEventTypes !== true ||
+        (row.aggregate_kind === "project"
+          ? isKnownProjectEventType(row.event_type)
+          : isKnownOrchestrationV2EventType(row.event_type))
+      ? Effect.succeed(true)
+      : Effect.logWarning("Skipping an application event row with an unknown event type", {
+          aggregateKind: row.aggregate_kind,
+          sequence: row.sequence,
+          eventTypeLength: row.event_type.length,
+        }).pipe(Effect.as(false));
 
 function inferActorKind(event: UnsequencedProjectEvent): typeof ActorKind.Type {
   if (event.commandId !== null && event.commandId.startsWith("provider:")) {

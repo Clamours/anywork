@@ -703,4 +703,25 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
         );
       }).pipe(Effect.scoped, Effect.provide(layerKeybindings())),
   );
+
+  it.effect("silently ignores retired thread.settle rules in persisted keybindings config", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
+      yield* fileSystem.makeDirectory(path.dirname(keybindingsConfigPath), { recursive: true });
+      yield* fileSystem.writeFileString(
+        keybindingsConfigPath,
+        JSON.stringify([
+          { key: "mod+shift+s", command: "thread.settle" },
+          { key: "mod+j", command: "terminal.toggle" },
+        ]),
+      );
+
+      const keybindings = yield* Keybindings.Keybindings;
+      const configState = yield* keybindings.loadConfigState;
+      assert.deepEqual(configState.issues, []);
+      assert.isTrue(configState.keybindings.some((entry) => entry.command === "terminal.toggle"));
+    }).pipe(Effect.provide(layerKeybindings())),
+  );
 });

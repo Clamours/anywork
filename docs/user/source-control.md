@@ -333,8 +333,7 @@ Linking and unlinking are available in the web and desktop clients.
 The **Linked items** panel lists every review and groups stacks. Unlink a review from its
 row menu. An unlinked stack layer stays out of later syncs. Open linked reviews refresh on the server;
 closed reviews refresh periodically so reopening one on the host is detected. Merged reviews refresh
-when requested. Settling a thread refreshes its open and closed reviews once; after that they stop refreshing until you unsettle it. With **Auto-settle merged threads** enabled, a thread can settle after every linked
-review is terminal. An open or unsynced link keeps it active.
+when requested.
 
 Ask the agent to watch, monitor, or babysit a pull request and it calls `watch_pull_request`. While
 the thread is active, the server checks the pull request every two minutes and wakes the agent when a
@@ -346,8 +345,7 @@ watching inside GitHub's rate limit. Comments from your own account do not wake 
 request merges or closes, watching ends, and the agent is woken once unless it merged or closed the
 pull request itself with the host's CLI. A reopened pull request needs a new watch. Watching also ends after 10 wakes in a row that bring only comments, after 8
 failed reads in a row, or when you press Stop on the thread. A rate limit only pauses watching.
-Settling or archiving a thread also ends all its watches. Unsettle the thread before starting a new
-watch. Watching a pull request again does not repeat check or conflict news its last
+Archiving a thread also ends all its watches. Watching a pull request again does not repeat check or conflict news its last
 watch already reported; unlinking the pull request clears that. Subagents cannot watch pull requests; the thread that delegated to them does. To start or stop
 it yourself, use the row menu in the **Linked items** panel. In the thread details card, a
 watched pull request shows an eye; click it to stop watching.
@@ -358,8 +356,7 @@ including review bots that report as checks, the thread returns to your inbox: w
 up to a person. That includes a workflow waiting for a maintainer to approve it, which runs only
 once someone does. If you ask the agent to act on the pull request itself, such as merging it once
 a teammate approves, the thread stays in **Working** until the pull request merges or closes. The
-watch stays on and still wakes the agent on new comments, failed checks or conflicts, and a watched
-thread never auto-settles.
+watch stays on and still wakes the agent on new comments, failed checks, or conflicts.
 
 Cross-repository links use a project on the same host. Azure DevOps reviews require a project checked
 out from the matching organization and repository.

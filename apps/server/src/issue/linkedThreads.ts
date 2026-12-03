@@ -20,7 +20,6 @@ export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
       projectId: string;
       title: string;
       archivedAt: string | null;
-      settled: number;
       tracker: ThreadIssueKey["tracker"];
       host: string;
       scope: string;
@@ -28,8 +27,6 @@ export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
     }>`
       SELECT t.thread_id AS id, t.project_id AS "projectId", t.title,
         t.archived_at AS "archivedAt",
-        (json_extract(t.payload_json, '$.settledAt') IS NOT NULL
-          OR json_extract(t.payload_json, '$.settledOverride') IS 'settled') AS settled,
         json_extract(link.value, '$.tracker') AS tracker,
         json_extract(link.value, '$.host') AS host,
         json_extract(link.value, '$.scope') AS scope,
@@ -44,12 +41,11 @@ export const listLinkedIssueThreads = Effect.fn("listLinkedIssueThreads")(
     `.pipe(NodeSqliteClient.readOnly);
     const threads = rows
       .filter((row) => threadIssueKeysEqual(row, key))
-      .map(({ id, projectId, title, archivedAt, settled }) => ({
+      .map(({ id, projectId, title, archivedAt }) => ({
         id,
         projectId,
         title,
         archivedAt,
-        settled: settled === 1,
       }));
     return yield* decodeLinkedThreads({ threads });
   },

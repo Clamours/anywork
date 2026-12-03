@@ -16,9 +16,7 @@ export function pullRequestAgentThread(
   threadId?: string,
 ) {
   if (threadId) return threads.find((thread) => thread.id === threadId);
-  return threads.length === 1 && !threads[0]?.settled && !threads[0]?.archivedAt
-    ? threads[0]
-    : undefined;
+  return threads.length === 1 && !threads[0]?.archivedAt ? threads[0] : undefined;
 }
 
 export function pullRequestAgentThreadActions(
@@ -27,30 +25,18 @@ export function pullRequestAgentThreadActions(
   canAsk: boolean,
   resolve: MessageResolver = m,
 ): MenuAction[] {
-  const active: MenuAction[] = [];
-  const settled: MenuAction[] = [];
-  for (const thread of threads) {
-    const action = {
-      id: `${task}:${thread.id}`,
-      title: thread.title,
-      subtitle: thread.archivedAt
-        ? resolve(msg("Archived thread"))
-        : thread.settled
-          ? resolve(msg("Settled thread"))
-          : resolve(msg("Continue thread")),
-      image: "bubble.left.and.bubble.right",
-      attributes: { disabled: task !== "ask" && Boolean(thread.archivedAt) },
-    };
-    (thread.settled ? settled : active).push(action);
-  }
+  const threadActions: MenuAction[] = threads.map((thread) => ({
+    id: `${task}:${thread.id}`,
+    title: thread.title,
+    subtitle: thread.archivedAt ? resolve(msg("Archived thread")) : resolve(msg("Continue thread")),
+    image: "bubble.left.and.bubble.right",
+    attributes: { disabled: task !== "ask" && Boolean(thread.archivedAt) },
+  }));
   return [
     ...(canAsk
       ? [{ id: `${task}:new`, title: resolve(msg("Start a new thread")), image: "plus" }]
       : []),
-    ...active,
-    ...(settled.length
-      ? [{ id: `${task}:settled`, title: resolve(msg("Settled threads")), subactions: settled }]
-      : []),
+    ...threadActions,
   ];
 }
 

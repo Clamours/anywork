@@ -349,6 +349,15 @@ const make = Effect.gen(function* () {
     const keybindings: KeybindingRule[] = [];
     const issues: ServerConfigIssue[] = [];
     for (const [index, entry] of decodedEntries.value.entries()) {
+      // Silently ignore retired settle keybindings from older user configs.
+      if (
+        typeof entry === "object" &&
+        entry !== null &&
+        "command" in entry &&
+        (entry as { readonly command?: unknown }).command === "thread.settle"
+      ) {
+        continue;
+      }
       const decodedRule = decodeKeybindingRuleExit(entry);
       if (decodedRule._tag === "Failure") {
         const detail = Cause.pretty(decodedRule.cause);

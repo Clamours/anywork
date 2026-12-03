@@ -1,15 +1,11 @@
-import { RunId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   generateSpreadPinOrderKeys,
   pinOrderKeyBetween,
   planPinnedReorder,
-  resolveSettledThreadTimestamp,
   sortActiveThreadsByOrderKey,
-  sortSettledThreads,
   sortThreads,
-  type SettledThreadTimestampInput,
   type ThreadSortInput,
 } from "./threadSort.ts";
 
@@ -25,83 +21,6 @@ function makeThread(overrides: Partial<TestThread> = {}): TestThread {
     ...overrides,
   };
 }
-
-describe("resolveSettledThreadTimestamp", () => {
-  it("prefers the persisted settlement stamp over later activity", () => {
-    expect(
-      resolveSettledThreadTimestamp({
-        settledAt: "2026-03-09T10:00:00.000Z",
-        latestUserMessageAt: "2026-03-09T11:00:00.000Z",
-        latestRun: null,
-        updatedAt: "2026-03-09T12:00:00.000Z",
-      }),
-    ).toBe("2026-03-09T10:00:00.000Z");
-  });
-
-  it("falls back to the latest activity when the stamp is missing or malformed", () => {
-    expect(
-      resolveSettledThreadTimestamp({
-        settledAt: "invalid",
-        latestUserMessageAt: "2026-03-09T11:00:00.000Z",
-        latestRun: null,
-        updatedAt: "2026-03-09T12:00:00.000Z",
-      }),
-    ).toBe("2026-03-09T11:00:00.000Z");
-    expect(
-      resolveSettledThreadTimestamp({
-        settledAt: null,
-        latestUserMessageAt: null,
-        latestRun: null,
-        updatedAt: "2026-03-09T12:00:00.000Z",
-      }),
-    ).toBe("2026-03-09T12:00:00.000Z");
-  });
-});
-
-describe("sortSettledThreads", () => {
-  const settled = (input: {
-    id: string;
-    settledAt?: string | null;
-    latestUserMessageAt?: string | null;
-    latestRun?: SettledThreadTimestampInput["latestRun"];
-    updatedAt?: string;
-  }) => ({
-    id: input.id,
-    settledAt: input.settledAt ?? null,
-    latestUserMessageAt: input.latestUserMessageAt ?? null,
-    latestRun: input.latestRun ?? null,
-    updatedAt: input.updatedAt ?? "2026-03-09T09:00:00.000Z",
-  });
-
-  it("counts a turn completion as activity for auto-settled threads", () => {
-    const sorted = sortSettledThreads([
-      settled({ id: "message-only", latestUserMessageAt: "2026-03-09T10:04:00.000Z" }),
-      settled({
-        id: "completed-later",
-        latestUserMessageAt: "2026-03-09T10:00:00.000Z",
-        latestRun: {
-          runId: RunId.make("run-1"),
-          status: "completed",
-          assistantMessageId: null,
-          requestedAt: "2026-03-09T10:00:00.000Z",
-          startedAt: "2026-03-09T10:00:00.000Z",
-          completedAt: "2026-03-09T10:30:00.000Z",
-        },
-      }),
-    ]);
-
-    expect(sorted.map((thread) => thread.id)).toEqual(["completed-later", "message-only"]);
-  });
-
-  it("breaks timestamp ties by id so the order is stable", () => {
-    const sorted = sortSettledThreads([
-      settled({ id: "b", settledAt: "2026-03-09T10:00:00.000Z" }),
-      settled({ id: "a", settledAt: "2026-03-09T10:00:00.000Z" }),
-    ]);
-
-    expect(sorted.map((thread) => thread.id)).toEqual(["a", "b"]);
-  });
-});
 
 describe("sortThreads", () => {
   it.each(["created_at", "updated_at"] as const)(
@@ -254,7 +173,7 @@ describe("generateSpreadPinOrderKeys", () => {
 });
 
 describe("sortActiveThreadsByOrderKey", () => {
-  it("keeps new and reopened threads ahead of the saved order", () => {
+  it("keeps new threads ahead of the saved order", () => {
     const sorted = sortActiveThreadsByOrderKey([
       {
         id: "arranged-first",
@@ -269,17 +188,15 @@ describe("sortActiveThreadsByOrderKey", () => {
       {
         id: "arranged-last",
         createdAt: "2026-03-09T12:00:00.000Z",
-        unsettledAt: "2026-03-09T13:00:00.000Z",
         activeOrderKey: "t",
       },
       {
-        id: "reopened",
-        createdAt: "2026-03-01T09:00:00.000Z",
-        unsettledAt: "2026-03-09T12:00:00.000Z",
+        id: "newer",
+        createdAt: "2026-03-09T12:00:00.000Z",
       },
     ]);
     expect(sorted.map((thread) => thread.id)).toEqual([
-      "reopened",
+      "newer",
       "new",
       "arranged-first",
       "arranged-last",

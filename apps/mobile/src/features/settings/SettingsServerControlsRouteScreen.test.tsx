@@ -44,7 +44,6 @@ vi.mock("../../state/preferences", () => ({
   mobilePreferencesAtom: {},
   saveMobilePreferences: {},
 }));
-vi.mock("./components/AutoSettleDaysField", () => ({ AutoSettleDaysField: () => null }));
 vi.mock("./components/IssueTrackerSection", () => ({ IssueTrackerSection: () => null }));
 vi.mock("./components/SourceControlProvidersSection", () => ({
   SourceControlProvidersSection: () => null,
@@ -156,10 +155,9 @@ function environment(environmentId: string, label: string) {
       settings: {
         ...DEFAULT_SERVER_SETTINGS,
         defaultAutoPull: false,
-        sidebarAutoSettleOnMerge: false,
       },
       environment: {
-        capabilities: { projectSettingsOverrides: true, threadAutoSettlement: true },
+        capabilities: { projectSettingsOverrides: true },
       },
     },
   };
@@ -205,7 +203,7 @@ describe("SettingsServerControlsRouteScreen", () => {
     });
   });
 
-  it("holds auto-settle changes until a pending project override write settles", async () => {
+  it("holds subsequent project override changes until a pending write settles", async () => {
     mocks.projectSelected = true;
     const pending = Promise.withResolvers<AsyncResult.Success<void>>();
     mocks.updateSettings.mockReturnValueOnce(pending.promise);
@@ -216,24 +214,22 @@ describe("SettingsServerControlsRouteScreen", () => {
       )!;
 
     act(() => toggle("Agent browser access").click());
-    act(() => toggle("Auto-settle merged threads").click());
+    act(() => toggle("Agent Microsoft Office access").click());
 
     // Both rewrite the whole project override, so a second write planned now would drop the first.
     expect(mocks.updateSettings).toHaveBeenCalledOnce();
     await act(async () => pending.resolve(AsyncResult.success(undefined)));
   });
 
-  it("disables auto-settle when a selected environment cannot save settings", () => {
+  it("disables usage-limit auto-resume when a selected environment cannot save settings", () => {
     const remote = environment("remote", "Remote");
-    // Auto-settle rows skip a server without auto-settlement, but the page still saves to it.
-    remote.serverConfig.environment.capabilities.threadAutoSettlement = false;
     mocks.targets = [environment("local", "Local"), remote];
     mocks.readOnly = new Set(["remote"]);
     act(() => root.render(<SettingsThreadsRouteScreen />));
 
-    const autoSettle = [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find(
-      (button) => button.textContent === "Auto-settle merged threads",
+    const autoResume = [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find(
+      (button) => button.textContent === "Resume after usage limits",
     )!;
-    expect(autoSettle.disabled).toBe(true);
+    expect(autoResume.disabled).toBe(true);
   });
 });

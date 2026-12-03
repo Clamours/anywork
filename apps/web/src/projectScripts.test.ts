@@ -1,6 +1,6 @@
 import { shortcutLabelForCommand } from "./keybindings";
 import { describe, expect, it } from "vite-plus/test";
-import { settleProjectScript, setupProjectScript } from "@t3tools/shared/projectScripts";
+import { setupProjectScript } from "@t3tools/shared/projectScripts";
 
 import {
   commandForProjectScript,
@@ -29,7 +29,7 @@ describe("projectScripts helpers", () => {
     expect(nextProjectScriptId("!!!", [])).toBe("script");
   });
 
-  it("resolves primary, setup, and settle scripts", () => {
+  it("resolves primary and setup scripts", () => {
     const scripts = [
       {
         id: "setup",
@@ -37,14 +37,6 @@ describe("projectScripts helpers", () => {
         command: "bun install",
         icon: "configure" as const,
         runOnWorktreeCreate: true,
-      },
-      {
-        id: "clean",
-        name: "Clean",
-        command: "cargo clean",
-        icon: "build" as const,
-        runOnWorktreeCreate: false,
-        runOnSettle: true,
       },
       {
         id: "test",
@@ -57,11 +49,9 @@ describe("projectScripts helpers", () => {
 
     expect(primaryProjectScript(scripts)?.id).toBe("test");
     expect(setupProjectScript(scripts)?.id).toBe("setup");
-    expect(settleProjectScript(scripts)?.id).toBe("clean");
-    expect(primaryProjectScript(scripts.filter((script) => script.id === "clean"))).toBeNull();
   });
 
-  it("moves the setup and settle roles to the script that claims them", () => {
+  it("moves the setup role to the script that claims it", () => {
     const input = {
       name: "Next",
       command: "true",
@@ -76,17 +66,11 @@ describe("projectScripts helpers", () => {
       command: "true",
       icon: "play" as const,
       runOnWorktreeCreate: true,
-      runOnSettle: true,
     };
 
-    expect(
-      releaseClaimedRoles(holder, { ...input, runOnWorktreeCreate: false, runOnSettle: true }),
-    ).toMatchObject({ runOnWorktreeCreate: true, runOnSettle: false });
-    expect(
-      releaseClaimedRoles(holder, { ...input, runOnWorktreeCreate: true, runOnSettle: false }),
-    ).toMatchObject({ runOnWorktreeCreate: false, runOnSettle: true });
-    expect(
-      releaseClaimedRoles(holder, { ...input, runOnWorktreeCreate: false, runOnSettle: false }),
-    ).toBe(holder);
+    expect(releaseClaimedRoles(holder, { ...input, runOnWorktreeCreate: true })).toMatchObject({
+      runOnWorktreeCreate: false,
+    });
+    expect(releaseClaimedRoles(holder, { ...input, runOnWorktreeCreate: false })).toBe(holder);
   });
 });

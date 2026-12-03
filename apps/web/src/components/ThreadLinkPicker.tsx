@@ -4,7 +4,6 @@ import { T, useGT } from "gt-react";
 import { useState } from "react";
 
 import { useProjects, useVisibleThreadShells } from "~/state/entities";
-import { useThreadSearch } from "~/state/queries";
 
 import { threadLinkMatcher } from "./ThreadLinkPicker.logic";
 import { Command, CommandInput, CommandItem, CommandList } from "./ui/command";
@@ -27,8 +26,6 @@ export function ThreadLinkPicker({
   const threads = useVisibleThreadShells();
   const projects = useProjects();
   const [query, setQuery] = useState("");
-  // Mounts older settled threads matching the query, which shells may leave out.
-  useThreadSearch([environmentId], query, { titlesOnly: true });
   const projectNames = new Map(
     projects
       .filter((project) => project.environmentId === environmentId)

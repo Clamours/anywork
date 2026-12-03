@@ -47,8 +47,8 @@ const SLOW_SYNC_INTERVAL_MS = 15 * 60 * 1_000;
 // Every server polls every open linked pull request, and most of them sit untouched for days.
 // One nobody has updated for QUIET_AFTER_MS is read on the quiet cadence instead of each sweep;
 // requested refreshes, watches and a host CLI's merge command still read it at once.
-export const QUIET_AFTER_MS = 30 * 60 * 1_000;
-export const QUIET_SYNC_INTERVAL_MS = 5 * 60 * 1_000;
+const QUIET_AFTER_MS = 30 * 60 * 1_000;
+const QUIET_SYNC_INTERVAL_MS = 5 * 60 * 1_000;
 // A pull request closed this long ago is rarely reopened, so the sweep stops reading it, as it
 // does merged ones. A reader that sees it open, or a requested refresh, still reads it at once.
 const CLOSED_FINAL_AFTER_MS = 24 * 60 * 60 * 1_000;
@@ -151,7 +151,7 @@ type CommandExecution = Extract<OrchestrationV2TurnItem, { readonly type: "comma
  * does, existed before it ran. More URLs than create commands means something else printed
  * some, such as `gh pr list`, so none are taken.
  */
-export function changeRequestsCreatedBy(input: string, output: string) {
+function changeRequestsCreatedBy(input: string, output: string) {
   if (!CREATE_COMMANDS.some(({ command }) => command.test(input))) return [];
   const script = shellScript(input);
   const code = shellCode(script);
@@ -340,10 +340,6 @@ function rateLimitRetryAt(cause: Cause.Cause<unknown>): number | undefined {
   return undefined;
 }
 
-function isUnsettled(thread: ProjectionStore.ProjectionThreadPullRequests): boolean {
-  return thread.settledOverride !== "settled" && thread.settledAt === null;
-}
-
 export class PullRequestSyncReactor extends Context.Service<
   PullRequestSyncReactor,
   {
@@ -380,20 +376,18 @@ export const make = Effect.gen(function* () {
   const isDue = (key: string, entries: ReadonlyArray<LinkEntry>, nowMs: number): boolean => {
     if ((failedReads.get(key)?.retryAtMs ?? 0) > nowMs) return false;
     if (requested.has(key)) return true;
-    const active = entries.filter((entry) => isUnsettled(entry.thread));
-    if (active.length === 0) return false;
+    if (entries.length === 0) return false;
     const last = lastSyncedAt.get(key);
     const sinceLastMs = last === undefined ? Number.POSITIVE_INFINITY : nowMs - last;
     if (missing.has(key)) return sinceLastMs >= SLOW_SYNC_INTERVAL_MS;
-    if (retryStacks.has(key) || active.some((entry) => entry.link.snapshot === null)) return true;
-    // Merged snapshots without mergedAt cannot settle threads; reread slowly until supplied.
+    if (retryStacks.has(key) || entries.some((entry) => entry.link.snapshot === null)) return true;
     const isFinal = ({ link: { snapshot } }: LinkEntry) =>
       snapshot?.state === "merged"
         ? snapshot.mergedAt != null
         : snapshot?.state === "closed" &&
           nowMs - Date.parse(snapshot.closedAt ?? "") >= CLOSED_FINAL_AFTER_MS;
-    if (active.every(isFinal)) return false;
-    const open = active.filter((entry) => entry.link.snapshot?.state === "open");
+    if (entries.every(isFinal)) return false;
+    const open = entries.filter((entry) => entry.link.snapshot?.state === "open");
     if (open.length > 0) {
       const quiet = open.every((entry) => {
         const updatedAt = entry.link.snapshot?.updatedAt;
@@ -463,8 +457,7 @@ export const make = Effect.gen(function* () {
         link.snapshot === null ||
         !snapshotFieldsEqual(link.snapshot, fields) ||
         !stacksEqual(link.stack, nextStack);
-      // Persist siblings before terminal snapshots trigger settlement; settled threads get snapshots without new links.
-      for (const layer of isUnsettled(thread) ? (fetchedStack?.stack?.layers ?? []) : []) {
+      for (const layer of fetchedStack?.stack?.layers ?? []) {
         const layerKey = {
           host: normalizeThreadPullRequestKey(link).host,
           repository: link.repository,
@@ -873,9 +866,6 @@ export const make = Effect.gen(function* () {
             // Every reaction skips a running command, so only an ended one forks.
             return active ? Effect.void : inThreadOrder(event.threadId, reaction);
           }
-          // Settled threads are not swept, so read their links once to settle with fresh status.
-          case "thread.settled":
-            return inThreadOrder(event.threadId, refreshUnmergedLinks(event.threadId));
           case "run.updated":
             return isTerminalRunStatus(event.payload.status) && closeCommands.delete(event.threadId)
               ? inThreadOrder(event.threadId, refreshUnmergedLinks(event.threadId))

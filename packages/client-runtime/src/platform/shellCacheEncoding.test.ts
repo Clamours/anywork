@@ -74,9 +74,6 @@ const SHELL_SNAPSHOT: OrchestrationV2ShellSnapshot = {
       createdAt: NOW,
       updatedAt: NOW,
       archivedAt: null,
-      settledOverride: null,
-      settledAt: NOW,
-      unsettledAt: NOW,
       lastVisitedAt: null,
       titleRegeneration: {
         requestId: CommandId.make("title-regeneration-1"),
@@ -110,7 +107,6 @@ describe("cooperative shell cache encoding", () => {
         id: ThreadId.make(`thread-${index}`),
         branch: "  main  ",
         activityRunStartedAt: index % 2 === 0 ? NOW : null,
-        unsettledAt: index % 2 === 0 ? NOW : null,
         modelSelection: {
           instanceId: PROVIDER_INSTANCE_ID,
           model: "  gpt-5.4  ",
@@ -149,15 +145,14 @@ describe("cooperative shell cache encoding", () => {
   it.effect("preserves optional fields and dates across chunk boundaries and archived rows", () =>
     Effect.gen(function* () {
       const base = SHELL_SNAPSHOT.threads[0]!;
-      const { titleRegeneration: _, unsettledAt: __, ...withoutOptional } = base;
+      const { titleRegeneration: _, ...withoutOptional } = base;
       const row = (index: number) =>
         index % 3 === 0
           ? { ...withoutOptional, id: ThreadId.make(`row-${index}`) }
           : {
               ...base,
               id: ThreadId.make(`row-${index}`),
-              snoozedUntil: DateTime.add(NOW, { minutes: index }),
-              pinnedAt: index % 2 === 0 ? null : NOW,
+              pinnedAt: index % 2 === 0 ? null : DateTime.add(NOW, { minutes: index }),
             };
       const mixed = {
         ...stored,
@@ -175,10 +170,7 @@ describe("cooperative shell cache encoding", () => {
       const parsed = JSON.parse(actual);
       expect(parsed.snapshot.threads).toHaveLength(65);
       expect(parsed.snapshot.threads[63]).not.toHaveProperty("titleRegeneration");
-      expect(parsed.snapshot.threads[63]).not.toHaveProperty("unsettledAt");
-      expect(parsed.snapshot.threads[64].snoozedUntil).toBe(
-        DateTime.formatIso(DateTime.add(NOW, { minutes: 64 })),
-      );
+      expect(parsed.snapshot.threads[64].pinnedAt).toBeNull();
       expect(parsed.snapshot.archivedThreads).toHaveLength(33);
       expect(parsed.snapshot.archivedThreads[32].archivedAt).toBe(
         DateTime.formatIso(DateTime.add(NOW, { hours: 32 })),

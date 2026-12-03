@@ -286,22 +286,22 @@ describe("persistClientSettingsUpdate", () => {
 });
 
 describe("mergeEnvironmentSettings", () => {
-  it("keeps server settlement settings when legacy client data contains retired keys", () => {
+  it("keeps server settings when legacy client data contains overlapping keys", () => {
     const serverSettings = {
       ...DEFAULT_SERVER_SETTINGS,
-      sidebarAutoSettleAfterDays: 14,
-      sidebarAutoSettleOnMerge: false,
+      autoResumeLimitedThreads: false,
+      defaultAutoPull: true,
     };
     const legacyClientSettings = {
       ...DEFAULT_CLIENT_SETTINGS,
-      sidebarAutoSettleAfterDays: 1,
-      sidebarAutoSettleOnMerge: true,
+      autoResumeLimitedThreads: true,
+      defaultAutoPull: false,
     };
 
     const settings = mergeEnvironmentSettings(serverSettings, legacyClientSettings);
 
-    expect(settings.sidebarAutoSettleAfterDays).toBe(14);
-    expect(settings.sidebarAutoSettleOnMerge).toBe(false);
+    expect(settings.autoResumeLimitedThreads).toBe(false);
+    expect(settings.defaultAutoPull).toBe(true);
   });
 });
 

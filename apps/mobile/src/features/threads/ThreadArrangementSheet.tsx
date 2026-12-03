@@ -3,11 +3,10 @@ import { SheetHeader } from "../../components/ui/SheetHeader";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import { sortInboxThreadsByReturn } from "@t3tools/client-runtime/state/thread-inbox";
 import { msg, T, useGT, useMessages } from "gt-react-native";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { Animated, Modal, Pressable, useWindowDimensions, View } from "react-native";
+import { Animated, Modal, useWindowDimensions, View } from "react-native";
 import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
 import Reanimated, { ReduceMotion, useAnimatedStyle, withTiming } from "react-native-reanimated";
 import { threadDragGapOffset } from "./threadDragGap";
@@ -20,39 +19,28 @@ import { deriveThreadArrangementSizing } from "../../lib/layout";
 import { environmentServerConfigsAtom } from "../../state/server";
 import { threadListEnvironmentsAtom } from "../../state/presentation";
 import { steadyNavigationThreadShellsAtom, steadyShellsHoldingAtom } from "../../state/threads";
-import { sortSettledThreads } from "@t3tools/client-runtime/state/thread-sort";
-import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../../state/olderSettledShelf";
 import {
   pendingThreadOrderAtom,
   threadDropBusyAtom,
   threadArrangementOpenAtom,
 } from "../../state/thread-order";
-import { queuedThreadKeysAtom } from "../../state/use-thread-outbox";
 import { useThreadListActions } from "../home/useThreadListActions";
 import {
   createThreadMovePlanner,
   threadDragAction,
   type ThreadMoveDestination,
 } from "./threadOrder";
-import {
-  getThreadListV2OrderedSection,
-  THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
-  THREAD_LIST_V2_SETTLED_PAGE_COUNT,
-  threadListInboxReturns,
-} from "./threadListV2";
-import { useThreadListNow } from "./use-thread-list-now";
+import { getThreadListV2OrderedSection, threadListInboxReturns } from "./threadListV2";
 import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
 
 const keyOf = (thread: EnvironmentThreadShell) => scopedThreadKey(thread.environmentId, thread.id);
-type Section = "pinned" | "active" | "snoozed" | "settled";
+type Section = "pinned" | "active";
 type Destination = Exclude<ThreadMoveDestination, string>;
 type Row = {
   key: string;
   section: Section;
   thread?: EnvironmentThreadShell;
-  /** The Settled section's "Show more" row. */
-  more?: true;
   offset: number;
   height: number;
 };
@@ -68,8 +56,6 @@ type Drag = {
 const SECTION_LABELS = {
   pinned: msg("Pinned", { $context: "thread list section" }),
   active: msg("Active", { $context: "thread list section" }),
-  snoozed: msg("Snoozed", { $context: "thread list section" }),
-  settled: msg("Settled", { $context: "thread list section" }),
 } as const;
 
 function ArrangementRow(props: {
@@ -107,8 +93,8 @@ function DragHandle(props: {
   onMove: (translation: number) => void;
   onEnd: (cancelled: boolean) => void;
   onStep: (direction: "up" | "down") => void;
-  sectionActions: readonly { name: "pinned" | "active" | "settled"; label: string }[];
-  onSectionMove: (section: "pinned" | "active" | "settled") => void;
+  sectionActions: readonly { name: "pinned" | "active"; label: string }[];
+  onSectionMove: (section: "pinned" | "active") => void;
   canMoveUp: boolean;
   canMoveDown: boolean;
 }) {
@@ -186,51 +172,25 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   const threads = useAtomValue(steadyNavigationThreadShellsAtom);
   const configs = useAtomValue(environmentServerConfigsAtom);
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
-  const queuedThreadKeys = useAtomValue(queuedThreadKeysAtom);
   const pendingOrder = useAtomValue(pendingThreadOrderAtom);
   const dropBusy = useAtomValue(threadDropBusyAtom);
   const holdingRows = useAtomValue(steadyShellsHoldingAtom);
   const { moveThread } = useThreadListActions();
   const { workingShelfEnabled } = useThreadListV2ShelfPreferences();
-  const now = useThreadListNow(threads);
-  const [expanded, setExpanded] = useState({ snoozed: false, settled: false });
-  const [settledVisibleCount, setSettledVisibleCount] = useState(
-    THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
-  );
-  // Older settled threads load in pages, as in the thread list.
-  const olderSettledShelf = useOlderSettledShelf({
-    scopes: [...configs.keys()].map((environmentId) => ({ environmentId, projectIds: null })),
-    expanded: expanded.settled,
-    visibleCount: settledVisibleCount,
-  });
   const sections = useMemo(() => {
     const shared = {
       threads,
-      now,
-      queuedThreadKeys,
       pendingOrder,
-      settlementEnvironmentIds: new Set(configs.keys()),
-      snoozeEnvironmentIds: new Set(configs.keys()),
     };
     const pinned = getThreadListV2OrderedSection({ ...shared, section: "pinned" });
     const active = getThreadListV2OrderedSection({ ...shared, section: "active" });
-    const visible = new Set([...pinned, ...active].map(keyOf));
-    const parked = threads.filter(
-      (thread) => thread.archivedAt === null && !visible.has(keyOf(thread)),
-    );
     return {
       pinned,
       active: workingShelfEnabled
         ? sortInboxThreadsByReturn(active, threadListInboxReturns.returnedAt)
         : active,
-      snoozed: parked.filter((thread) => effectiveSnoozed(thread, { now })),
-      settled: sortSettledThreads(parked.filter((thread) => !effectiveSnoozed(thread, { now }))),
     };
-  }, [threads, configs, now, queuedThreadKeys, pendingOrder, workingShelfEnabled]);
-  const listedSettled = sections.settled.filter(olderSettledShelf.isListed);
-  useOlderSettledShelfGrowth(olderSettledShelf, listedSettled);
-  const visibleSettled = listedSettled.slice(0, settledVisibleCount);
-  const settledCount = sections.settled.length + olderSettledShelf.unloadedCount(threads);
+  }, [threads, pendingOrder, workingShelfEnabled]);
   const planners = useMemo(() => {
     const planner = (section: "pinned" | "active") =>
       createThreadMovePlanner({
@@ -249,22 +209,16 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
   const rows = useMemo(() => {
     const result: Row[] = [];
     let offset = 0;
-    for (const section of ["pinned", "active", "snoozed", "settled"] as const) {
-      if (section === "snoozed" && sections[section].length === 0) continue;
+    for (const section of ["pinned", "active"] as const) {
       result.push({ key: section, section, offset, height: headerHeight });
       offset += headerHeight;
-      if ((section === "snoozed" || section === "settled") && !expanded[section]) continue;
-      for (const thread of section === "settled" ? visibleSettled : sections[section]) {
+      for (const thread of sections[section]) {
         result.push({ key: keyOf(thread), section, thread, offset, height: rowHeight });
-        offset += rowHeight;
-      }
-      if (section === "settled" && settledCount > visibleSettled.length) {
-        result.push({ key: "settled-more", section, more: true, offset, height: rowHeight });
         offset += rowHeight;
       }
     }
     return result;
-  }, [sections, expanded, visibleSettled, settledCount, rowHeight, headerHeight]);
+  }, [sections, rowHeight, headerHeight]);
   const list = useRef<LegendListRef>(null);
   const geometry = useRef({ height: 0, offset: 0 });
   const drag = useRef<Drag | null>(null);
@@ -311,22 +265,14 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
       latest.current.rows.find((row) => contentY < row.offset + row.height) ??
       latest.current.rows.at(-1);
     let destination: Destination | null = null;
-    if (
-      target &&
-      y >= 0 &&
-      y <= height &&
-      (target.section === "pinned" || target.section === "active" || target.section === "settled")
-    ) {
+    if (target && y >= 0 && y <= height) {
       const candidate: Destination = {
         section: target.section,
         targetId: target.thread ? target.key : null,
         placement:
           !target.thread || contentY < target.offset + target.height / 2 ? "before" : "after",
       };
-      if (target.section === "settled") {
-        if (current.sourceSection !== "settled" && configs.has(current.thread.environmentId))
-          destination = { section: "settled", targetId: null, placement: "before" };
-      } else if (latest.current.planners[target.section](keyOf(current.thread), candidate) !== null)
+      if (latest.current.planners[target.section](keyOf(current.thread), candidate) !== null)
         destination = candidate;
     }
     if (
@@ -414,7 +360,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                 accessibilityLabel={gt("Close arrange threads")}
               />
               <Text className="px-5 pb-3 text-sm text-foreground-muted">
-                <T>Drag to reorder, pin, or settle. Changes save when you drop.</T>
+                <T>Drag to reorder or pin. Changes save when you drop.</T>
               </Text>
               <View
                 onLayout={(event) => {
@@ -447,26 +393,17 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                   getFixedItemSize={(row) => row.height}
                   renderItem={({ item }) => {
                     const thread = item.thread;
-                    const planner =
-                      item.section === "pinned" || item.section === "active"
-                        ? planners[item.section]
-                        : null;
+                    const planner = planners[item.section];
                     const configLoaded = thread ? configs.has(thread.environmentId) : false;
                     const sectionActions = thread
-                      ? (["pinned", "active", "settled"] as const).flatMap<{
-                          name: "pinned" | "active" | "settled";
+                      ? (["pinned", "active"] as const).flatMap<{
+                          name: "pinned" | "active";
                           label: string;
                         }>((section) => {
                           if (section === item.section) return [];
                           const label = threadDragAction(item.section, section, m);
                           if (!label) return [];
-                          if (section === "settled")
-                            return configLoaded ? [{ name: section, label }] : [];
-                          if (
-                            ((section === "pinned" || thread.pinnedAt != null) && !configLoaded) ||
-                            (section === "active" && item.section === "settled" && !configLoaded) ||
-                            (section === "active" && item.section === "snoozed" && !configLoaded)
-                          )
+                          if ((section === "pinned" || thread.pinnedAt != null) && !configLoaded)
                             return [];
                           return planners[section](item.key, {
                             section,
@@ -539,50 +476,15 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                               }}
                             />
                           </>
-                        ) : item.more ? (
-                          <Pressable
-                            disabled={olderSettledShelf.loading}
-                            className="flex-1 justify-center self-stretch"
-                            onPress={() => {
-                              olderSettledShelf.retry();
-                              setSettledVisibleCount(
-                                (count) => count + THREAD_LIST_V2_SETTLED_PAGE_COUNT,
-                              );
-                            }}
-                          >
-                            <Text className="text-sm text-foreground-muted">
-                              {olderSettledShelf.loading
-                                ? gt("Loading", { $context: "older threads are loading" })
-                                : olderSettledShelf.failed
-                                  ? gt("Could not load older threads. Retry")
-                                  : gt(
-                                      "{count, plural, one {Show more ({count} settled hidden)} other {Show more ({count} settled hidden)}}",
-                                      {
-                                        count: settledCount - visibleSettled.length,
-                                      },
-                                    )}
-                            </Text>
-                          </Pressable>
                         ) : (
-                          <Pressable
-                            disabled={item.section === "pinned" || item.section === "active"}
-                            className="flex-1 justify-center self-stretch"
-                            onPress={() => {
-                              const section = item.section;
-                              if (section === "snoozed" || section === "settled")
-                                setExpanded((value) => ({ ...value, [section]: !value[section] }));
-                            }}
-                          >
+                          <View className="flex-1 justify-center self-stretch">
                             <Text className="text-sm font-t3-semibold text-foreground-muted">
                               {gt("{section} ({count})", {
                                 section: m(SECTION_LABELS[item.section]),
-                                count:
-                                  item.section === "settled"
-                                    ? settledCount
-                                    : sections[item.section].length,
+                                count: sections[item.section].length,
                               })}
                             </Text>
-                          </Pressable>
+                          </View>
                         )}
                       </ArrangementRow>
                     );

@@ -149,24 +149,14 @@ const assertShellIndexCoversShells = Effect.fnUntraced(function* () {
   const trimmed = (
     row: Pick<
       ProjectionStore.ActiveShellIndexEntry,
-      | "id"
-      | "projectId"
-      | "lineage"
-      | "settledOverride"
-      | "settledAt"
-      | "pinnedAt"
-      | "pinOrderKey"
-      | "snoozedUntil"
+      "id" | "projectId" | "lineage" | "pinnedAt" | "pinOrderKey"
     >,
   ) => ({
     id: row.id,
     projectId: row.projectId,
     lineage: row.lineage,
-    settledOverride: row.settledOverride,
-    settledAt: iso(row.settledAt),
     pinnedAt: iso(row.pinnedAt),
     pinOrderKey: row.pinOrderKey ?? null,
-    snoozedUntil: iso(row.snoozedUntil),
   });
   assert.deepEqual(index.map(trimmed), shells.map(trimmed));
   shells.forEach((shell, position) => {
@@ -227,8 +217,6 @@ const addRolledBackRecoveryCandidate = Effect.fn("addRolledBackRecoveryCandidate
       createdAt: now,
       updatedAt: now,
       archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
       lastVisitedAt: null,
       deletedAt: null,
     },
@@ -2056,8 +2044,6 @@ const addOrphanedRecoveryCandidate = Effect.fn("addOrphanedRecoveryCandidate")(f
       createdAt: now,
       updatedAt: now,
       archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
       lastVisitedAt: null,
       deletedAt: null,
     },
@@ -2145,8 +2131,6 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
       createdAt: now,
       updatedAt: now,
       archivedAt: input.archived === true ? now : null,
-      settledOverride: null,
-      settledAt: null,
       lastVisitedAt: null,
       deletedAt: null,
     };
@@ -2607,8 +2591,6 @@ const backgroundThreadUpdatesKeepTimestamp = Effect.gen(function* () {
     createdAt,
     updatedAt: createdAt,
     archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
     lastVisitedAt: null,
     deletedAt: null,
   };
@@ -2830,8 +2812,6 @@ const recordsThreadCreated = (threadId: ThreadId) =>
       createdAt: recordsAt(0),
       updatedAt: recordsAt(0),
       archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
       lastVisitedAt: null,
       deletedAt: null,
     },
@@ -3043,8 +3023,6 @@ const assertProjectScopedShells = Effect.fn("assertProjectScopedShells")(functio
         createdAt: now,
         updatedAt: now,
         archivedAt: input.archived === true ? now : null,
-        settledOverride: null,
-        settledAt: null,
         lastVisitedAt: null,
         deletedAt: null,
       },
@@ -3178,8 +3156,6 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
         createdAt: now,
         updatedAt: now,
         archivedAt: input.archived === true ? now : null,
-        settledOverride: null,
-        settledAt: null,
         lastVisitedAt: null,
         deletedAt: null,
       }) as const;
@@ -3240,100 +3216,6 @@ it.effect("SQL shells read a subagent family and a worktree's threads", () =>
   }).pipe(Effect.provide(layerTest)),
 );
 
-it.effect("SQL list older settled threads below a cursor", () =>
-  Effect.gen(function* () {
-    const store = yield* ProjectionStore.ProjectionStoreV2;
-    const now = yield* DateTime.now;
-    const id = (name: string) => ThreadId.make(`thread:older:${name}`);
-    const at = (day: number) => DateTime.makeUnsafe(Date.UTC(2026, 9, day));
-    const createThread = (input: {
-      readonly name: string;
-      readonly settledDay: number | null;
-      readonly project?: string;
-      readonly subagent?: boolean;
-      readonly archived?: boolean;
-      readonly snoozedUntilDay?: number;
-    }) =>
-      store.apply({
-        id: EventId.make(`event:older:${input.name}`),
-        type: "thread.created",
-        threadId: id(input.name),
-        occurredAt: now,
-        payload: {
-          createdBy: "user",
-          creationSource: "web",
-          id: id(input.name),
-          projectId: ProjectId.make(input.project ?? "project:a"),
-          title: input.name,
-          providerInstanceId,
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          activeProviderThreadId: null,
-          lineage: {
-            parentThreadId: input.subagent === true ? id("b") : null,
-            relationshipToParent: input.subagent === true ? "subagent" : null,
-            rootThreadId: input.subagent === true ? id("b") : id(input.name),
-          },
-          forkedFrom: null,
-          createdAt: now,
-          updatedAt: now,
-          archivedAt: input.archived === true ? now : null,
-          settledOverride: input.settledDay === null ? null : "settled",
-          settledAt: input.settledDay === null ? null : at(input.settledDay),
-          snoozedUntil: input.snoozedUntilDay === undefined ? null : at(input.snoozedUntilDay),
-          lastVisitedAt: null,
-          deletedAt: null,
-        },
-      });
-    yield* createThread({ name: "a", settledDay: 5 });
-    yield* createThread({ name: "b", settledDay: 4 });
-    yield* createThread({ name: "c", settledDay: 4 });
-    yield* createThread({ name: "d", settledDay: 3, project: "project:b" });
-    yield* createThread({ name: "snoozed", settledDay: 2, snoozedUntilDay: 30 });
-    yield* createThread({ name: "recent", settledDay: 20 });
-    yield* createThread({ name: "unsettled", settledDay: null });
-    yield* createThread({ name: "child", settledDay: 1, subagent: true });
-    yield* createThread({ name: "archived", settledDay: 1, archived: true });
-
-    const list = (
-      before: { readonly settledAt: string; readonly threadId?: ThreadId },
-      limit: number,
-      projectIds?: ReadonlyArray<ProjectId>,
-    ) => store.listOlderSettledThreads({ before, projectIds, limit });
-    const before = { settledAt: DateTime.formatIso(at(10)) };
-    const first = yield* list(before, 2);
-    assert.deepEqual(first, { threadIds: [id("a"), id("b")], counts: [] });
-    assert.sameDeepMembers(
-      [...(yield* list(before, 0)).counts],
-      [
-        { projectId: ProjectId.make("project:a"), count: 4 },
-        { projectId: ProjectId.make("project:b"), count: 1 },
-      ],
-    );
-    // A cursor without an id is strict, as the snapshot's cut is: the day-4 tie is not counted.
-    assert.sameDeepMembers(
-      [...(yield* list({ settledAt: DateTime.formatIso(at(4)) }, 0)).counts],
-      [
-        { projectId: ProjectId.make("project:a"), count: 1 },
-        { projectId: ProjectId.make("project:b"), count: 1 },
-      ],
-    );
-    // The cursor is the last row: the tie on day 4 continues by id.
-    const next = yield* list({ settledAt: DateTime.formatIso(at(4)), threadId: id("b") }, 10);
-    assert.deepEqual(next.threadIds, [id("c"), id("d"), id("snoozed")]);
-    assert.deepEqual(yield* list(before, 25, []), { threadIds: [], counts: [] });
-    yield* assertShellIndexCoversShells();
-    const scoped = yield* list(before, 0, [ProjectId.make("project:b")]);
-    assert.deepEqual(scoped, {
-      threadIds: [],
-      counts: [{ projectId: ProjectId.make("project:b"), count: 1 }],
-    });
-  }).pipe(Effect.provide(layerTest)),
-);
-
 // regression: #25806 pending request cards outlive the history window that drops their turn
 it.effect("SQL snapshot windows keep cards for requests still pending", () =>
   Effect.gen(function* () {
@@ -3363,8 +3245,6 @@ it.effect("SQL snapshot windows keep cards for requests still pending", () =>
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
         lastVisitedAt: null,
         deletedAt: null,
       },
@@ -3582,8 +3462,6 @@ it.effect("SQL snapshot windows leave handoff bodies in SQLite without changing 
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
         lastVisitedAt: null,
         deletedAt: null,
       },
@@ -3750,8 +3628,6 @@ it.effect("lists every thread in the shell snapshot past SQLite's bound variable
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
         lastVisitedAt: null,
         deletedAt: null,
       },
@@ -3998,8 +3874,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -4101,8 +3975,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -5843,8 +5715,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -6015,8 +5885,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -6173,8 +6041,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -6374,8 +6240,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             createdAt: now,
             updatedAt: now,
             archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
             lastVisitedAt: null,
             deletedAt: null,
           },
@@ -6724,8 +6588,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
         lastVisitedAt: null,
         deletedAt: null,
       });
@@ -6830,8 +6692,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -6910,8 +6770,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -6989,8 +6847,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             createdAt: now,
             updatedAt: now,
             archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
             lastVisitedAt: null,
             deletedAt: null,
           },
@@ -7043,23 +6899,13 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         narrow.threads,
         discovery.threads.filter((thread) => thread.id === readThreadId),
       );
-      const settledPayload = (settledAt: string | null, archivedAt: string | null) => sql`
+      const archivedPayload = (archivedAt: string | null) => sql`
         UPDATE orchestration_v2_projection_threads
-        SET payload_json = json_set(payload_json, '$.settledAt', ${settledAt}, '$.archivedAt', ${archivedAt}),
+        SET payload_json = json_set(payload_json, '$.archivedAt', ${archivedAt}),
           archived_at = ${archivedAt}
         WHERE thread_id = ${readThreadId}
       `;
-      yield* settledPayload(DateTime.formatIso(now), null);
-      assert.isFalse(
-        (yield* projectionStore.getPullRequestSnapshot({ unsettledOnly: true })).threads.some(
-          (thread) => thread.id === readThreadId,
-        ),
-      );
-      assert.strictEqual(
-        (yield* projectionStore.getPullRequestSnapshot({ threadId: readThreadId })).threads.length,
-        1,
-      );
-      yield* settledPayload(null, DateTime.formatIso(now));
+      yield* archivedPayload(DateTime.formatIso(now));
       assert.isFalse(
         (yield* projectionStore.getPullRequestSnapshot({})).threads.some(
           (thread) => thread.id === readThreadId,
@@ -7075,7 +6921,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         [],
       );
       yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = NULL WHERE thread_id = ${readThreadId}`;
-      yield* settledPayload(null, null);
+      yield* archivedPayload(null);
       const decode = yield* sql.withTransaction(projectionStore.readShellSnapshot());
       yield* createThread(laterThreadId);
 
@@ -7242,8 +7088,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             createdAt: now,
             updatedAt: now,
             archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
             lastVisitedAt: null,
             deletedAt: null,
           },
@@ -7637,8 +7481,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               createdAt: now,
               updatedAt: now,
               archivedAt: null,
-              settledOverride: null,
-              settledAt: null,
               lastVisitedAt: null,
               deletedAt: null,
             },
@@ -7798,8 +7640,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         createdAt,
         updatedAt: createdAt,
         archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
         lastVisitedAt: null,
         deletedAt: null,
       };
@@ -7867,8 +7707,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         createdAt,
         updatedAt: createdAt,
         archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
         lastVisitedAt: createdAt,
         deletedAt: null,
       };
@@ -7961,8 +7799,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
         lastVisitedAt: null,
         deletedAt: null,
       };
@@ -8124,8 +7960,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             createdAt: now,
             updatedAt: now,
             archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
             lastVisitedAt: null,
             deletedAt: null,
           },
@@ -8338,8 +8172,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -8606,8 +8438,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
         lastVisitedAt: null,
         deletedAt: null,
       });
@@ -8826,7 +8656,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         const candidates = yield* store.getLimitRecoveryCandidates({
           now,
           autoResume: true,
-          snooze: false,
         });
         const candidate = candidates.find((row) => row.id === threadId);
         if (lastErrorClass === "usage_limit") {
@@ -8839,10 +8668,8 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             latestRunCompletedAt: sqlShell.latestRunCompletedAt,
             updatedAt: sqlShell.updatedAt,
             archivedAt: sqlShell.archivedAt,
-            settledOverride: sqlShell.settledOverride,
             pendingRuntimeRequest: null,
             limitRecovery: sqlShell.limitRecovery,
-            snoozedUntil: sqlShell.snoozedUntil,
           });
         } else assert.isUndefined(candidate);
         assert.isUndefined(candidates.find((row) => row.id === otherThreadId));
@@ -8982,25 +8809,15 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           payload: { ...limitThread, archivedAt },
         });
         assert.strictEqual(
-          (yield* store.getLimitRecoveryCandidates({ now, autoResume: true, snooze: false })).some(
+          (yield* store.getLimitRecoveryCandidates({ now, autoResume: true })).some(
             (row) => row.id === threadId,
           ),
           archivedAt === null,
         );
       }
-      yield* sql`UPDATE orchestration_v2_projection_threads
-        SET payload_json = json_set(payload_json, '$.settledOverride', 'settled')
-        WHERE thread_id = ${threadId}`;
-      assert.isUndefined(
-        (yield* store.getLimitRecoveryCandidates({ now, autoResume: true, snooze: false })).find(
-          (row) => row.id === threadId,
-        ),
-      );
-      yield* sql`UPDATE orchestration_v2_projection_threads
-        SET payload_json = ${originalRow!.payload_json} WHERE thread_id = ${threadId}`;
       yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = ${DateTime.formatIso(now)} WHERE thread_id = ${threadId}`;
       assert.isUndefined(
-        (yield* store.getLimitRecoveryCandidates({ now, autoResume: true, snooze: false })).find(
+        (yield* store.getLimitRecoveryCandidates({ now, autoResume: true })).find(
           (row) => row.id === threadId,
         ),
       );
@@ -9010,12 +8827,12 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         VALUES ('limit-shell:malformed-error', ${threadId}, ${original.id}, ${original.rootNodeId},
           99, 'error', 'failed', '2999-01-01T00:00:00.000Z', '{broken')`;
       assert.isUndefined(
-        (yield* store.getLimitRecoveryCandidates({ now, autoResume: true, snooze: false })).find(
+        (yield* store.getLimitRecoveryCandidates({ now, autoResume: true })).find(
           (row) => row.id === threadId,
         ),
       );
       yield* sql`DELETE FROM orchestration_v2_projection_turn_items WHERE turn_item_id = 'limit-shell:malformed-error'`;
-      const recoveryOptions = { now, autoResume: false, snooze: false };
+      const recoveryOptions = { now, autoResume: false };
       assert.isUndefined(
         (yield* store.getLimitRecoveryCandidates(recoveryOptions)).find(
           (row) => row.id === threadId,
@@ -9053,19 +8870,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       );
       yield* sql`DELETE FROM orchestration_v2_projection_runtime_requests WHERE runtime_request_id = 'limit-shell:pending-request'`;
       yield* sql`UPDATE orchestration_v2_projection_threads
-        SET payload_json = json_set(payload_json, '$.snoozedUntil', ${DateTime.formatIso(DateTime.add(reset, { minutes: 1 }))})
-        WHERE thread_id = ${threadId}`;
-      assert.isUndefined(
-        (yield* store.getLimitRecoveryCandidates({ ...recoveryOptions, now: reset })).find(
-          (row) => row.id === threadId,
-        ),
-      );
-      assert.strictEqual(
-        yield* store.getLimitRecoveryWakeAt(reset),
-        DateTime.toEpochMillis(DateTime.add(reset, { minutes: 1 })),
-      );
-      yield* sql`UPDATE orchestration_v2_projection_threads
-        SET payload_json = json_set(payload_json, '$.snoozedUntil', NULL, '$.limitRecovery.autoResume', json('false'))
+        SET payload_json = json_set(payload_json, '$.limitRecovery.autoResume', json('false'))
         WHERE thread_id = ${threadId}`;
       assert.isNull(yield* store.getLimitRecoveryWakeAt(now));
       assert.isUndefined(
@@ -9158,190 +8963,172 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
     }),
   );
 
-  it.effect("does not freshly arm limit recovery for a subagent of a put-away parent", () =>
-    Effect.gen(function* () {
-      const store = yield* ProjectionStore.ProjectionStoreV2;
-      const now = yield* DateTime.now;
-      const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 1 }));
-      type ParentState = "settled" | "archived" | "deleted" | null;
-      const threadPayload = (
-        threadId: ThreadId,
-        parentThreadId: ThreadId | null,
-        state: ParentState,
-      ) =>
-        ({
-          createdBy: "user",
-          creationSource: "web",
-          id: threadId,
-          projectId: ProjectId.make("project:settled-parent-limit"),
-          title: "Settled parent limit recovery",
-          providerInstanceId,
-          modelSelection,
-          runtimeMode: "full-access",
-          interactionMode: "default",
-          branch: null,
-          worktreePath: null,
-          activeProviderThreadId: null,
-          lineage: {
-            parentThreadId,
-            relationshipToParent: parentThreadId === null ? null : "subagent",
-            rootThreadId: parentThreadId ?? threadId,
-          },
-          forkedFrom: null,
-          createdAt: now,
-          updatedAt: now,
-          archivedAt: state === "archived" ? now : null,
-          settledOverride: state === "settled" ? ("settled" as const) : null,
-          settledAt: state === "settled" ? now : null,
-          lastVisitedAt: null,
-          deletedAt: state === "deleted" ? now : null,
-        }) as const;
-      const createThread = (
-        threadId: ThreadId,
-        parentThreadId: ThreadId | null,
-        state: ParentState,
-      ) =>
-        store.apply({
-          id: EventId.make(`event:${threadId}:created`),
-          type: "thread.created",
-          threadId,
-          occurredAt: now,
-          payload: threadPayload(threadId, parentThreadId, state),
-        });
-      const addLimitedChild = Effect.fnUntraced(function* (name: string, parentState: ParentState) {
-        const parentId = ThreadId.make(`thread:settled-parent-limit:${name}:parent`);
-        const childId = ThreadId.make(`thread:settled-parent-limit:${name}:child`);
-        const runId = RunId.make(`run:settled-parent-limit:${name}`);
-        const rootNodeId = NodeId.make(`node:settled-parent-limit:${name}`);
-        yield* createThread(parentId, null, parentState);
-        yield* createThread(childId, parentId, null);
-        const run = {
-          id: runId,
-          threadId: childId,
-          ordinal: 1,
-          providerInstanceId,
-          modelSelection,
-          providerThreadId: null,
-          userMessageId: MessageId.make(`message:settled-parent-limit:${name}`),
-          rootNodeId,
-          activeAttemptId: null,
-          status: "failed" as const,
-          requestedAt: now,
-          startedAt: now,
-          completedAt: now,
-          checkpointId: null,
-          contextHandoffId: null,
-        };
-        yield* store.apply({
-          id: EventId.make(`event:settled-parent-limit:${name}:run`),
-          type: "run.created",
-          threadId: childId,
-          runId,
-          nodeId: rootNodeId,
-          driver,
-          providerInstanceId,
-          occurredAt: now,
-          payload: run,
-        });
-        yield* store.apply({
-          id: EventId.make(`event:settled-parent-limit:${name}:error`),
-          type: "turn-item.updated",
-          threadId: childId,
-          occurredAt: now,
-          payload: {
-            id: TurnItemId.make(`item:settled-parent-limit:${name}:error`),
+  it.effect(
+    "does not freshly arm limit recovery for a subagent of an archived or deleted parent",
+    () =>
+      Effect.gen(function* () {
+        const store = yield* ProjectionStore.ProjectionStoreV2;
+        const now = yield* DateTime.now;
+        const resetAt = DateTime.formatIso(DateTime.add(now, { hours: 1 }));
+        type ParentState = "archived" | "deleted" | null;
+        const threadPayload = (
+          threadId: ThreadId,
+          parentThreadId: ThreadId | null,
+          state: ParentState,
+        ) =>
+          ({
+            createdBy: "user",
+            creationSource: "web",
+            id: threadId,
+            projectId: ProjectId.make("project:archived-parent-limit"),
+            title: "Archived parent limit recovery",
+            providerInstanceId,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            activeProviderThreadId: null,
+            lineage: {
+              parentThreadId,
+              relationshipToParent: parentThreadId === null ? null : "subagent",
+              rootThreadId: parentThreadId ?? threadId,
+            },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: state === "archived" ? now : null,
+            lastVisitedAt: null,
+            deletedAt: state === "deleted" ? now : null,
+          }) as const;
+        const createThread = (
+          threadId: ThreadId,
+          parentThreadId: ThreadId | null,
+          state: ParentState,
+        ) =>
+          store.apply({
+            id: EventId.make(`event:${threadId}:created`),
+            type: "thread.created",
+            threadId,
+            occurredAt: now,
+            payload: threadPayload(threadId, parentThreadId, state),
+          });
+        const addLimitedChild = Effect.fnUntraced(function* (
+          name: string,
+          parentState: ParentState,
+        ) {
+          const parentId = ThreadId.make(`thread:archived-parent-limit:${name}:parent`);
+          const childId = ThreadId.make(`thread:archived-parent-limit:${name}:child`);
+          const runId = RunId.make(`run:archived-parent-limit:${name}`);
+          const rootNodeId = NodeId.make(`node:archived-parent-limit:${name}`);
+          yield* createThread(parentId, null, parentState);
+          yield* createThread(childId, parentId, null);
+          const run = {
+            id: runId,
+            threadId: childId,
+            ordinal: 1,
+            providerInstanceId,
+            modelSelection,
+            providerThreadId: null,
+            userMessageId: MessageId.make(`message:archived-parent-limit:${name}`),
+            rootNodeId,
+            activeAttemptId: null,
+            status: "failed" as const,
+            requestedAt: now,
+            startedAt: now,
+            completedAt: now,
+            checkpointId: null,
+            contextHandoffId: null,
+          };
+          yield* store.apply({
+            id: EventId.make(`event:archived-parent-limit:${name}:run`),
+            type: "run.created",
             threadId: childId,
             runId,
             nodeId: rootNodeId,
-            providerThreadId: null,
-            providerTurnId: null,
-            nativeItemRef: null,
-            parentItemId: null,
-            ordinal: 1,
-            status: "failed",
-            title: "Usage limit reached",
-            startedAt: now,
-            completedAt: now,
-            updatedAt: now,
-            type: "error",
-            failure: {
-              class: "usage_limit",
-              message: "Plan limit reached.",
-              resetAt,
-              code: "usageLimitExceeded",
-              retryable: null,
+            driver,
+            providerInstanceId,
+            occurredAt: now,
+            payload: run,
+          });
+          yield* store.apply({
+            id: EventId.make(`event:archived-parent-limit:${name}:error`),
+            type: "turn-item.updated",
+            threadId: childId,
+            occurredAt: now,
+            payload: {
+              id: TurnItemId.make(`item:archived-parent-limit:${name}:error`),
+              threadId: childId,
+              runId,
+              nodeId: rootNodeId,
+              providerThreadId: null,
+              providerTurnId: null,
+              nativeItemRef: null,
+              parentItemId: null,
+              ordinal: 1,
+              status: "failed",
+              title: "Usage limit reached",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+              type: "error",
+              failure: {
+                class: "usage_limit",
+                message: "Plan limit reached.",
+                resetAt,
+                code: "usageLimitExceeded",
+                retryable: null,
+              },
             },
-          },
+          });
+          return childId;
         });
-        return childId;
-      });
-      const settledParentChild = yield* addLimitedChild("settled", "settled");
-      const archivedParentChild = yield* addLimitedChild("archived", "archived");
-      const deletedParentChild = yield* addLimitedChild("deleted", "deleted");
-      const activeParentChild = yield* addLimitedChild("active", null);
-      const children = [
-        settledParentChild,
-        archivedParentChild,
-        deletedParentChild,
-        activeParentChild,
-      ];
-      for (const options of [
-        { now, autoResume: true, snooze: false },
-        { now, autoResume: false, snooze: true },
-      ]) {
-        const armed = (yield* store.getLimitRecoveryCandidates(options))
+        const archivedParentChild = yield* addLimitedChild("archived", "archived");
+        const deletedParentChild = yield* addLimitedChild("deleted", "deleted");
+        const activeParentChild = yield* addLimitedChild("active", null);
+        const children = [archivedParentChild, deletedParentChild, activeParentChild];
+        const armed = (yield* store.getLimitRecoveryCandidates({ now, autoResume: true }))
           .filter((row) => children.includes(row.id))
           .filter(
             (row) =>
-              limitRecoveryCommand(
-                row,
-                options.autoResume,
-                DateTime.toEpochMillis(now),
-                options.snooze,
-              )?.type === "thread.metadata.update",
+              limitRecoveryCommand(row, true, DateTime.toEpochMillis(now))?.type ===
+              "thread.metadata.update",
           )
           .map((row) => row.id);
-        assert.deepEqual(
-          armed,
-          [activeParentChild],
-          `only the child of the open parent is armed (${JSON.stringify(options)})`,
-        );
-      }
-      // A recovery armed before the parent settled still resumes at its reset.
-      yield* store.apply({
-        id: EventId.make("event:settled-parent-limit:settled:armed"),
-        type: "thread.metadata-updated",
-        threadId: settledParentChild,
-        occurredAt: now,
-        payload: {
-          ...threadPayload(
-            settledParentChild,
-            ThreadId.make("thread:settled-parent-limit:settled:parent"),
-            null,
-          ),
-          limitRecovery: {
-            runId: RunId.make("run:settled-parent-limit:settled"),
-            resetAt,
-            autoResume: true,
+        assert.deepEqual(armed, [activeParentChild], "only the child of the open parent is armed");
+        // A recovery armed before the parent was archived still resumes at its reset.
+        yield* store.apply({
+          id: EventId.make("event:archived-parent-limit:archived:armed"),
+          type: "thread.metadata-updated",
+          threadId: archivedParentChild,
+          occurredAt: now,
+          payload: {
+            ...threadPayload(
+              archivedParentChild,
+              ThreadId.make("thread:archived-parent-limit:archived:parent"),
+              null,
+            ),
+            limitRecovery: {
+              runId: RunId.make("run:archived-parent-limit:archived"),
+              resetAt,
+              autoResume: true,
+            },
           },
-        },
-      });
-      const afterReset = DateTime.add(now, { hours: 2 });
-      const resumed = (yield* store.getLimitRecoveryCandidates({
-        now: afterReset,
-        autoResume: true,
-        snooze: false,
-      })).find((row) => row.id === settledParentChild);
-      assert.isDefined(resumed);
-      assert.isTrue(
-        limitRecoveryCommand(
-          resumed,
-          true,
-          DateTime.toEpochMillis(afterReset),
-          false,
-        )?.commandId.startsWith("limit-resume:"),
-      );
-    }),
+        });
+        const afterReset = DateTime.add(now, { hours: 2 });
+        const resumed = (yield* store.getLimitRecoveryCandidates({
+          now: afterReset,
+          autoResume: true,
+        })).find((row) => row.id === archivedParentChild);
+        assert.isDefined(resumed);
+        assert.isTrue(
+          limitRecoveryCommand(
+            resumed,
+            true,
+            DateTime.toEpochMillis(afterReset),
+          )?.commandId.startsWith("limit-resume:"),
+        );
+      }),
   );
 
   it.effect("projects one shared provider session into multiple thread bindings", () =>
@@ -9376,8 +9163,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         createdAt: now,
         updatedAt: now,
         archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
         lastVisitedAt: null,
         deletedAt: null,
       });
@@ -9505,8 +9290,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             createdAt: now,
             updatedAt: now,
             archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
             lastVisitedAt: null,
             deletedAt: null,
           },
@@ -9606,7 +9389,7 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         failure.message,
       );
       const candidates = yield* projectionStore
-        .getLimitRecoveryCandidates({ now, autoResume: true, snooze: false })
+        .getLimitRecoveryCandidates({ now, autoResume: true })
         .pipe(Effect.withTracer(tracer));
       const candidate = candidates.find((row) => row.id === threadId);
       assert.isDefined(candidate);
@@ -9850,8 +9633,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -9892,8 +9673,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
             createdAt: now,
             updatedAt: now,
             archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
             lastVisitedAt: null,
             deletedAt: null,
           },
@@ -10027,8 +9806,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -10438,8 +10215,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -10475,8 +10250,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -11032,8 +10805,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -11170,8 +10941,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -11234,8 +11003,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -11385,8 +11152,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
               createdAt: now,
               updatedAt: now,
               archivedAt: null,
-              settledOverride: null,
-              settledAt: null,
               lastVisitedAt: null,
               deletedAt: null,
             },
@@ -11612,8 +11377,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         createdAt: input.createdAt,
         updatedAt: input.createdAt,
         archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
         lastVisitedAt: null,
         deletedAt: null,
       });
@@ -11781,8 +11544,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
         createdAt: at,
         updatedAt: at,
         archivedAt: null,
-        settledOverride: null,
-        settledAt: null,
         lastVisitedAt: null,
         deletedAt: null,
       };
@@ -11932,8 +11693,6 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
           createdAt: completedAt,
           updatedAt: completedAt,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },

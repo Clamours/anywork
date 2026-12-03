@@ -94,8 +94,8 @@ export function shellErrorText(error: string, resolve: MFunctionType = mFallback
 }
 
 /**
- * Replay does not refresh the older-settled cut, rows that left the newest window, or
- * projections the server rebuilt, so drift grows with the age of the last server snapshot.
+ * Replay does not refresh projections the server rebuilt, so drift grows with the age of the last
+ * server snapshot.
  */
 const CACHE_RESUME_MAX_AGE_MILLIS = 12 * 60 * 60 * 1000;
 
@@ -114,15 +114,13 @@ interface ShellSubscription {
 
 function shellIdentity(
   environment: Pick<ExecutionEnvironmentDescriptor, "serverVersion" | "databaseMigration">,
-  flags: { readonly shellThreadFamilies?: boolean; readonly shellOlderSettled?: boolean },
+  flags: { readonly shellThreadFamilies?: boolean },
 ): ShellOriginIdentity {
-  const omitIdleSubagents = flags.shellThreadFamilies === true;
   return {
     serverVersion: environment.serverVersion,
     // Migrations rewrite projections without events, so a migrated server reloads.
     databaseMigration: environment.databaseMigration ?? null,
-    omitIdleSubagents,
-    omitOlderSettled: flags.shellOlderSettled === true && omitIdleSubagents,
+    omitIdleSubagents: flags.shellThreadFamilies === true,
   };
 }
 
@@ -143,8 +141,7 @@ function sameShellIdentity(left: ShellOriginIdentity, right: ShellOriginIdentity
   return (
     left.serverVersion === right.serverVersion &&
     left.databaseMigration === right.databaseMigration &&
-    left.omitIdleSubagents === right.omitIdleSubagents &&
-    left.omitOlderSettled === right.omitOlderSettled
+    left.omitIdleSubagents === right.omitIdleSubagents
   );
 }
 
@@ -547,7 +544,6 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     // HTTP and the socket must agree, or omitted children would return through the socket.
     const answer = yield* snapshotLoader.load(prepared, {
       omitIdleSubagents: identity?.omitIdleSubagents === true,
-      omitOlderSettled: identity?.omitOlderSettled === true,
       ...(resumeFrom === undefined ? {} : { resumeFrom }),
     });
     if (Option.isNone(answer)) return { kind: "failed" } satisfies HttpShellOutcome;
@@ -639,10 +635,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
           Effect.map((config) => shellIdentity(config.environment, config)),
           Effect.orElseSucceed(() => null),
         );
-        const { omitIdleSubagents, omitOlderSettled } = identity ?? {
-          omitIdleSubagents: false,
-          omitOlderSettled: false,
-        };
+        const omitIdleSubagents = identity?.omitIdleSubagents ?? false;
         const early = yield* useEarlyLoad(
           Option.getOrNull(yield* SubscriptionRef.get(supervisor.prepared)),
           true,
@@ -689,10 +682,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         }
 
         const current = yield* SubscriptionRef.get(state);
-        const omission = {
-          ...(omitIdleSubagents ? { omitIdleSubagents: true as const } : {}),
-          ...(omitOlderSettled ? { omitOlderSettled: true as const } : {}),
-        };
+        const omission = omitIdleSubagents ? { omitIdleSubagents: true as const } : {};
         if (Option.isNone(current.snapshot) || !(resumingHeldRows || loaded?.kind === "snapshot")) {
           return { ...omission, requestCompletionMarker: true as const };
         }

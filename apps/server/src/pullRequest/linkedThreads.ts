@@ -30,7 +30,6 @@ export const listLinkedPullRequestThreads = Effect.fn("listLinkedPullRequestThre
       projectId: string;
       title: string;
       archivedAt: string | null;
-      settled: number;
       host: string;
       repository: string;
       number: number;
@@ -38,8 +37,6 @@ export const listLinkedPullRequestThreads = Effect.fn("listLinkedPullRequestThre
     }>`
       SELECT t.thread_id AS id, t.project_id AS "projectId", t.title,
         t.archived_at AS "archivedAt",
-        (json_extract(t.payload_json, '$.settledAt') IS NOT NULL
-          OR json_extract(t.payload_json, '$.settledOverride') IS 'settled') AS settled,
         json_extract(link.value, '$.host') AS host,
         json_extract(link.value, '$.repository') AS repository,
         json_extract(link.value, '$.number') AS number,
@@ -55,12 +52,11 @@ export const listLinkedPullRequestThreads = Effect.fn("listLinkedPullRequestThre
     `.pipe(NodeSqliteClient.readOnly);
     const threads = rows
       .filter((row) => threadPullRequestKeysEqual(row, key))
-      .map(({ id, projectId, title, archivedAt, settled }) => ({
+      .map(({ id, projectId, title, archivedAt }) => ({
         id,
         projectId,
         title,
         archivedAt,
-        settled: settled === 1,
       }));
     return yield* decodeLinkedThreads({ threads });
   },
@@ -88,14 +84,7 @@ function linkedThreadsView(
   keys: ReadonlyArray<string>,
 ): string | null {
   if (keys.length === 0) return null;
-  const settled = thread.settledAt !== null || thread.settledOverride === "settled";
-  return JSON.stringify([
-    keys,
-    thread.title,
-    thread.projectId,
-    thread.archivedAt !== null,
-    settled,
-  ]);
+  return JSON.stringify([keys, thread.title, thread.projectId, thread.archivedAt !== null]);
 }
 
 /**

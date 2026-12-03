@@ -179,11 +179,6 @@ const DEFAULT_BINDINGS = compile([
     command: "thread.copyReference",
     whenAst: whenNot(whenIdentifier("terminalFocus")),
   },
-  {
-    shortcut: modShortcut("s", { shiftKey: true }),
-    command: "thread.settle",
-    whenAst: whenNot(whenIdentifier("terminalFocus")),
-  },
   { shortcut: modShortcut("1"), command: "thread.jump.1" },
   { shortcut: modShortcut("2"), command: "thread.jump.2" },
   { shortcut: modShortcut("3"), command: "thread.jump.3" },
@@ -234,17 +229,6 @@ describe("effectiveShortcutsForCommand", () => {
         context: { previewFocus: false },
       }),
       [reopen],
-    );
-  });
-});
-
-describe("settle thread shortcut", () => {
-  it("does not intercept the terminal", () => {
-    assert.isNull(
-      resolveShortcutCommand(event({ key: "s", ctrlKey: true, shiftKey: true }), DEFAULT_BINDINGS, {
-        platform: "Win32",
-        context: { terminalFocus: true },
-      }),
     );
   });
 });
@@ -755,6 +739,29 @@ describe("resolveShortcutCommand", () => {
         { platform: "MacIntel" },
       ),
       "rightPanel.toggle",
+    );
+  });
+
+  it("resolves mod+e to sideChat.new outside terminal and preview focus", () => {
+    const modE = event({ key: "e", code: "KeyE", metaKey: true });
+    assert.strictEqual(
+      resolveShortcutCommand(modE, DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform: "MacIntel",
+        context: { terminalFocus: false, previewFocus: false },
+      }),
+      "sideChat.new",
+    );
+    assert.isNull(
+      resolveShortcutCommand(modE, DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform: "MacIntel",
+        context: { terminalFocus: true, previewFocus: false },
+      }),
+    );
+    assert.isNull(
+      resolveShortcutCommand(modE, DEFAULT_RESOLVED_KEYBINDINGS, {
+        platform: "MacIntel",
+        context: { terminalFocus: false, previewFocus: true },
+      }),
     );
   });
 

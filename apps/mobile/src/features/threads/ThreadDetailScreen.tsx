@@ -12,17 +12,10 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import * as Dialog from "../../components/ui/Dialog";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import { mobilePreferencesAtom } from "../../state/preferences";
-import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
 import { createThreadVisitTracker } from "@t3tools/client-runtime/state/thread-visits";
 import { useChildThreadInputs, useThreadReportedModelSelection } from "../../state/entities";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
-import { useFocusEffect, useNavigation } from "@react-navigation/native";
-import {
-  effectiveSnoozed,
-  threadWokeAt,
-  isThreadWokeUnseen,
-  snoozeWakeLabel,
-} from "@t3tools/client-runtime/state/thread-settled";
+import { useNavigation } from "@react-navigation/native";
 import type { WorktreeSetupCardProps } from "./worktree-setup-card";
 import type { ComposerTextPaste } from "../../native/T3ComposerEditor.types";
 import { type EnvironmentConnectionPhase } from "@t3tools/client-runtime/connection";
@@ -43,6 +36,7 @@ import {
   type NativeLayoutMetrics,
 } from "../../lib/reserved-regions";
 import type {
+  BotAvatar,
   EnvironmentId,
   MessageId,
   RuntimeRequestId,
@@ -66,7 +60,6 @@ import {
   BACKGROUND_WORK_STOP_RETRY_AFTER_MS,
   type BackgroundWorkStopRequest,
   isBackgroundWorkStopPending,
-  limitRecoveryOwnsSnooze,
   presentPendingBackgroundWork,
   presentProviderGoal,
 } from "@t3tools/client-runtime/state/thread-execution";
@@ -227,6 +220,7 @@ import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input"
 
 export interface ThreadDetailScreenProps {
   readonly header?: React.ReactNode;
+  readonly botPresentation?: { readonly name: string; readonly avatar: BotAvatar } | null;
   readonly draftMode?: {
     /** viewportHeight excludes the composer so draft chrome can resize it without feedback. */
     readonly content: (
@@ -307,6 +301,7 @@ export interface ThreadDetailScreenProps {
   /** Present while the thread's queue is held. */
   readonly onResumeQueue: (() => Promise<void>) | null;
   readonly offersSideChat: boolean;
+  readonly onAskSideQuestion?: ((citation: AssistantCitation) => void) | undefined;
   readonly onSendMessage: (
     followUp?: ActiveTurnComposerAction,
     beforeDispatch?: (
@@ -359,30 +354,8 @@ const USER_INPUT_TOGGLE_TIMING = {
   easing: Easing.out(Easing.cubic),
 };
 
-// A scheduled wake can happen without a newer server update, so the tracker
-// is told when one takes effect. The shell's updatedAt ticks while a run
-// streams; the tracker follows it outside React.
-const wakeAwareVisitShell = Atom.family((key: string) => {
-  const ref = parseThreadKey(key);
-  return Atom.make((get) => {
-    const shell = get(environmentThreadShells.threadShellAtom(ref));
-    if (shell === null) return null;
-    const nowMs = Date.now();
-    const wokeAt = threadWokeAt(shell, { now: new Date(nowMs).toISOString() });
-    const wakeAtMs = shell.snoozedUntil == null ? NaN : Date.parse(shell.snoozedUntil);
-    if (wokeAt === null && wakeAtMs > nowMs) {
-      const timer = setTimeout(
-        () => get.refreshSelf(),
-        Math.min(wakeAtMs - nowMs + 50, 2_147_483_647),
-      );
-      get.addFinalizer(() => clearTimeout(timer));
-    }
-    return { ...shell, wokeAt };
-  }).pipe(Atom.withLabel(`mobile-thread-visit-shell:${key}`));
-});
-
 const threadVisitTracker = createThreadVisitTracker({
-  threadShellAtom: (ref) => wakeAwareVisitShell(threadKey(ref)),
+  threadShellAtom: environmentThreadShells.threadShellAtom,
   sessionGenerationAtom: environmentCatalog.sessionGenerationAtom,
   visit: threadEnvironment.visit,
 });
@@ -559,10 +532,6 @@ function ThreadDetailBody(
   const interruptThreadTurn = useAtomCommand(threadEnvironment.interruptTurn, {
     reportFailure: false,
   });
-  const unsnoozeThread = useAtomCommand(threadEnvironment.unsnooze, { reportFailure: false });
-  const unsettleThread = useAtomCommand(threadEnvironment.unsettle, { reportFailure: false });
-  const updateMetadata = useAtomCommand(threadEnvironment.updateMetadata, { reportFailure: false });
-  const visitThread = useAtomCommand(threadEnvironment.visit, { reportFailure: false });
   const anyRunStop = useAtomValue(
     props.selectedThreadDetailRef === null
       ? NO_RUN_STOP_ATOM
@@ -617,99 +586,25 @@ function ThreadDetailBody(
     props.selectedThread.pendingBackgroundTasks,
     useDeadlinePassed(statusRequest?.retryAt ?? null),
   );
-  const [lifecycleNow, setLifecycleNow] = useState(() => new Date().toISOString());
-  useFocusEffect(
-    useCallback(() => {
-      setLifecycleNow(new Date().toISOString());
-      const timer = setInterval(() => setLifecycleNow(new Date().toISOString()), 60_000);
-      return () => clearInterval(timer);
-    }, []),
-  );
-  const configLoaded = props.serverConfig !== null;
-  const snoozed = configLoaded && effectiveSnoozed(props.selectedThread, { now: lifecycleNow });
-  const snoozedUntil = props.selectedThread.snoozedUntil;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- arms a timer that refreshes the lifecycle clock when the thread's snooze expires
-  useEffect(() => {
-    if (!snoozed || snoozedUntil === null) return;
-    const timer = setTimeout(
-      () => setLifecycleNow(new Date().toISOString()),
-      Math.min(Math.max(0, Date.parse(snoozedUntil) - Date.now()) + 50, 2_147_483_647),
-    );
-    return () => clearTimeout(timer);
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Re-arm if timer clamping fires before the wake time.
-  }, [snoozed, snoozedUntil, lifecycleNow]);
-  // The usage-limit recovery card shows this snooze and its Wake now.
-  const lifecycleSnoozed =
-    snoozed &&
-    !limitRecoveryOwnsSnooze({
-      runId:
-        props.selectedThread.runtime?.status === "failed" &&
-        props.selectedThread.runtime.lastErrorClass === "usage_limit"
-          ? props.selectedThread.latestRun?.runId
-          : null,
-      resetAt: props.selectedThread.runtime?.usageLimitResetAt,
-      recovery: props.selectedThread.limitRecovery,
-      snoozedUntil,
-    });
-  const settled = configLoaded && props.selectedThread.settledOverride === "settled";
-  const wokeAt = configLoaded ? threadWokeAt(props.selectedThread, { now: lifecycleNow }) : null;
-  const woke = isThreadWokeUnseen({
-    wokeAt,
-    settled,
-    lastVisitedAt: props.selectedThread.lastVisitedAt,
-    latestRunCompletedAt: props.selectedThread.latestRun?.completedAt ?? null,
-  });
-  const runStatusAction = async (action: "stop" | "wake" | "unsettle" | "dismiss") => {
+  const stopBackgroundWork = async () => {
     if (statusPending || !props.canOperateThread) return;
     const request: BackgroundWorkStopRequest = {
       threadKey: selectedThreadKey,
-      taskIds:
-        action === "stop"
-          ? props.selectedThread.pendingBackgroundTasks.map((task) => task.taskId)
-          : [],
+      taskIds: props.selectedThread.pendingBackgroundTasks.map((task) => task.taskId),
       retryAt: null,
     };
     props.setStatusRequests((current) => ({ ...current, [request.threadKey]: request }));
-    const target = {
+    const result = await interruptThreadTurn({
       environmentId: props.environmentId,
       input: { threadId: props.selectedThread.id },
-    };
-    const recovery = props.selectedThread.limitRecovery;
-    const recoveryOwnsSnooze =
-      recovery?.snooze === true &&
-      recovery.runId === props.selectedThread.latestRun?.runId &&
-      snoozedUntil !== null &&
-      Date.parse(snoozedUntil) === Date.parse(recovery.resetAt);
-    const result =
-      action === "stop"
-        ? await interruptThreadTurn(target)
-        : action === "wake"
-          ? recoveryOwnsSnooze
-            ? await updateMetadata({
-                ...target,
-                input: {
-                  ...target.input,
-                  limitRecovery: {
-                    runId: recovery.runId,
-                    resetAt: recovery.resetAt,
-                    snooze: false,
-                  },
-                },
-              })
-            : await unsnoozeThread({ ...target, input: { ...target.input, reason: "user" } })
-          : action === "unsettle"
-            ? await unsettleThread({ ...target, input: { ...target.input, reason: "user" } })
-            : await visitThread({
-                ...target,
-                input: { ...target.input, visitedAt: wokeAt ?? lifecycleNow },
-              });
+    });
     props.setStatusRequests((current) =>
       current[request.threadKey] !== request
         ? current
         : {
             ...current,
             [request.threadKey]:
-              action === "stop" && result._tag !== "Failure"
+              result._tag !== "Failure"
                 ? { ...request, retryAt: Date.now() + BACKGROUND_WORK_STOP_RETRY_AFTER_MS }
                 : undefined,
           },
@@ -768,49 +663,11 @@ function ThreadDetailBody(
         label: statusPending ? gt("Stopping...") : gt("Stop", { $context: "verb, button" }),
         accessibilityLabel: gt("Stop background work"),
         disabled: !props.canOperateThread || statusPending,
-        onPress: () => void runStatusAction("stop"),
+        onPress: () => void stopBackgroundWork(),
       },
     };
   })();
-  const lifecycleLine = ((): ThreadStatusLineModel | null => {
-    if (contentPresentationKind !== "ready" || !(lifecycleSnoozed || settled || woke)) return null;
-    const actionLabel = lifecycleSnoozed
-      ? gt("Wake now")
-      : settled
-        ? gt("Un-settle", { $context: "verb, thread action" })
-        : gt("Dismiss");
-    const wake =
-      lifecycleSnoozed &&
-      snoozedUntil !== null &&
-      Date.parse(snoozedUntil) > Date.parse(lifecycleNow)
-        ? snoozeWakeLabel(snoozedUntil, { now: lifecycleNow }, messages)
-        : null;
-    return {
-      key: "lifecycle",
-      icon: settled && !lifecycleSnoozed ? "checkmark.circle" : "alarm",
-      label: lifecycleSnoozed
-        ? wake === null
-          ? gt("Snoozed", { $context: "thread state" })
-          : gt("Snoozed, {time} left", { time: wake })
-        : settled
-          ? gt("Settled", { $context: "thread state" })
-          : gt("Woke from snooze"),
-      action: {
-        label: statusPending
-          ? lifecycleSnoozed
-            ? gt("Waking...")
-            : settled
-              ? gt("Un-settling...")
-              : gt("Dismissing...")
-          : actionLabel,
-        accessibilityLabel: actionLabel,
-        disabled: !props.canOperateThread || statusPending,
-        onPress: () =>
-          void runStatusAction(lifecycleSnoozed ? "wake" : settled ? "unsettle" : "dismiss"),
-      },
-    };
-  })();
-  const statusLines = [backgroundLine, lifecycleLine].filter((line) => line !== null);
+  const statusLines = backgroundLine === null ? [] : [backgroundLine];
   const floatingStatus = ((): FloatingWorkingStatus | null => {
     const connectionStatus = connectionFloatingStatus(
       {
@@ -1551,6 +1408,7 @@ function ThreadDetailBody(
                   }
                   contentPresentation={props.contentPresentation}
                   threadTitle={props.selectedThread.title}
+                  botPresentation={props.botPresentation ?? null}
                   latestRun={props.activityRun}
                   activeWorkStartedAt={props.activeWorkStartedAt}
                   runlessWorkActive={props.runlessWorkActive ?? false}
@@ -1578,6 +1436,11 @@ function ThreadDetailBody(
                   onIsAtEndChange={setIsAtEnd}
                   skills={selectedProviderSkills}
                   onCiteAssistantText={canCiteAssistantText ? handleCiteAssistantText : undefined}
+                  onSideQuestionAssistantText={
+                    props.offersSideChat && canCiteAssistantText
+                      ? props.onAskSideQuestion
+                      : undefined
+                  }
                   onUseArtifactTemplate={handleUseArtifactTemplate}
                 />
               </ColumnWidth>
@@ -1898,6 +1761,7 @@ function ThreadDetailBody(
                     <>
                       <ThreadComposer
                         isDraft={Boolean(props.draftMode)}
+                        minimalBotSurface={props.botPresentation != null}
                         canOperateThread={props.canOperateThread}
                         reportedModelSelection={reportedModelSelection}
                         editorRef={composerEditorRef}
@@ -1906,7 +1770,9 @@ function ThreadDetailBody(
                             ? props.activePendingApproval.supportsFeedback
                               ? gt("Send feedback to decline this request")
                               : gt("Send a message to decline and redirect the agent")
-                            : gt("Ask anything")
+                            : props.botPresentation != null
+                              ? gt("Message {name}…", { name: props.botPresentation.name })
+                              : gt("Ask anything")
                         }
                         contentMaxWidth={contentMaxWidth}
                         draftControls={props.draftMode?.controls(draftViewportHeight)}

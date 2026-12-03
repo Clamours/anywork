@@ -545,7 +545,6 @@ export const IssueLinkedThreadsResult = Schema.Struct({
       projectId: ProjectId,
       title: Schema.String,
       archivedAt: Schema.NullOr(IsoDateTime),
-      settled: Schema.Boolean,
     }),
   ),
 });

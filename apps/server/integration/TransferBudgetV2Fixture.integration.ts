@@ -63,8 +63,6 @@ export function threadCreated(
       createdAt: now,
       updatedAt: now,
       archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
       lastVisitedAt: null,
       deletedAt: null,
       ...overrides,
@@ -893,8 +891,6 @@ export function shellFleetEvents(
     const settled = threadCreated(provider, threadId, {
       title: `Settled transfer thread ${index}`,
       branch: `feature/settled-${index}`,
-      settledOverride: "settled",
-      settledAt,
       updatedAt: settledAt,
     });
     if (index < SHELL_SETTLED_THREADS - SHELL_IDLE_SUBAGENTS) return [settled];

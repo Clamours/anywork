@@ -1,6 +1,6 @@
 import appCss from "../index.css?inline";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
-import * as shelfHooks from "../state/olderSettledShelf";
+import * as scratchHooks from "../hooks/useScratchProject";
 import { createWorkspaceFocusController, workspaceAreaProps } from "../lib/workspaceFocus";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
@@ -32,10 +32,7 @@ import { THREAD_JUMP_HINT_SHOW_DELAY_MS } from "./Sidebar.logic";
 import { SortableThreadRow } from "./sidebar/SidebarThreadRow";
 import { SidebarProvider } from "./ui/sidebar";
 
-vi.mock(import("../state/olderSettledShelf"), async (original) => {
-  const actual = await original();
-  return { ...actual, useOlderSettledShelf: vi.fn(actual.useOlderSettledShelf) };
-});
+vi.mock("../hooks/useScratchProject", { spy: true });
 vi.mock("../state/entities", { spy: true });
 vi.mock("../hooks/useHandleNewThread", { spy: true });
 vi.mock("../hooks/useNowMinute", { spy: true });
@@ -328,15 +325,6 @@ describe("sidebar recents pagination", () => {
     stack.defer(() => style.remove());
     const focusController = createWorkspaceFocusController(document);
     stack.defer(() => focusController.dispose());
-    let loading = false;
-    const originalShelf = vi.mocked(shelfHooks.useOlderSettledShelf).getMockImplementation()!;
-    using _shelf = vi.spyOn(shelfHooks, "useOlderSettledShelf").mockImplementation((input) => ({
-      ...originalShelf(input),
-      loading,
-      retry: () => {
-        loading = true;
-      },
-    }));
     const scratchProject: Project = {
       ...project("scratch"),
       isScratch: true,
@@ -346,10 +334,8 @@ describe("sidebar recents pagination", () => {
       makeThreadFixture({
         environmentId: scratchProject.environmentId,
         projectId: scratchProject.id,
-        id: ThreadId.make(`settled-${index}`),
-        title: `Settled thread ${index}`,
-        settledOverride: "settled",
-        settledAt: "2026-01-01T00:00:00.000Z",
+        id: ThreadId.make(`recent-${index}`),
+        title: `Recent thread ${index}`,
       }),
     );
     threads.unshift(threadShell(scratchProject.id, 100));
@@ -399,18 +385,10 @@ describe("sidebar recents pagination", () => {
     moreButton.scrollIntoView({ block: "nearest" });
     const before = viewport.scrollTop;
     expect(before).toBeGreaterThan(0);
-    moreButton.focus({ preventScroll: true });
+    const initialRows = screen.container.querySelectorAll("[data-thread-item]").length;
     await act(() => moreButton.click());
-    await expect
-      .element(screen.getByRole("button", { name: "Loading", exact: true }))
-      .toBeInTheDocument();
-    await expect
-      .element(screen.getByRole("button", { name: "Loading", exact: true }))
-      .toHaveFocus();
+    expect(screen.container.querySelectorAll("[data-thread-item]")).toHaveLength(initialRows + 25);
     expect(viewport.scrollTop).toBe(before);
-    const loadedRows = screen.container.querySelectorAll("[data-thread-item]").length;
-    await act(() => moreButton.click());
-    expect(screen.container.querySelectorAll("[data-thread-item]")).toHaveLength(loadedRows);
   });
 });
 
@@ -559,5 +537,135 @@ describe("sidebar projects section toggle", () => {
     await expect.element(toggle).toHaveAttribute("aria-expanded", "false");
     await expect.element(screen.getByTestId("sidebar-project-folder")).not.toBeInTheDocument();
     expect(useUiStateStore.getState().sidebarProjectsExpanded).toBe(false);
+  });
+});
+
+describe("sidebar recents new chat", () => {
+  it("starts a standalone scratch chat from the Recents header plus button even while a real project is active", async () => {
+    const realProject = project("office-zero");
+    const scratchProject: Project = {
+      ...project("scratch"),
+      isScratch: true,
+      workspaceRoot: "/tmp/.t3/scratch",
+    };
+    const projectThread = makeThreadFixture({
+      environmentId: realProject.environmentId,
+      id: ThreadId.make("project-thread"),
+      projectId: realProject.id,
+      title: "Project chat",
+    });
+    const recentThread = makeThreadFixture({
+      environmentId: scratchProject.environmentId,
+      id: ThreadId.make("recent-thread"),
+      projectId: scratchProject.id,
+      title: "Recent chat",
+    });
+    const startThread = vi.fn().mockResolvedValue(null);
+    const startScratchThread = vi.fn().mockResolvedValue(undefined);
+    using _scratch = vi.spyOn(scratchHooks, "useScratchProject").mockReturnValue({
+      scratchWorkspaceRootFor: () => "/tmp/.t3/scratch",
+      scratchEnvironmentId: () => scratchProject.environmentId,
+      openScratchProject: vi.fn().mockResolvedValue(scratchProject),
+      startScratchThread,
+    });
+
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
+    vi.mocked(useProjects).mockReturnValue([realProject, scratchProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([projectThread, recentThread]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({
+      kind: "server",
+      threadRef: { environmentId: realProject.environmentId, threadId: projectThread.id },
+    });
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: projectThread,
+      defaultProjectRef: {
+        environmentId: realProject.environmentId,
+        projectId: realProject.id,
+      },
+      defaultProjectFallbackReady: true,
+      handleNewThread: startThread,
+      routeDraftId: null,
+      routeThreadRef: { environmentId: realProject.environmentId, threadId: projectThread.id },
+    });
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          realProject.environmentId,
+          {
+            scratchWorkspaceRoot: "/tmp/.t3/scratch",
+            shellThreadFamilies: false,
+          } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    const recentsAddButton = screen.getByRole("button", { name: "New chat", exact: true });
+    await expect.element(recentsAddButton).toBeInTheDocument();
+    await userEvent.click(recentsAddButton);
+
+    expect(startScratchThread).toHaveBeenCalledExactlyOnceWith(scratchProject.environmentId);
+    expect(startThread).not.toHaveBeenCalled();
+  });
+
+  it("falls back to an existing scratch project when scratch environment resolution is unavailable", async () => {
+    const realProject = project("office-zero");
+    const scratchProject: Project = {
+      ...project("scratch"),
+      isScratch: true,
+      workspaceRoot: "/tmp/.t3/scratch",
+    };
+    const recentThread = makeThreadFixture({
+      environmentId: scratchProject.environmentId,
+      id: ThreadId.make("recent-thread"),
+      projectId: scratchProject.id,
+      title: "Recent chat",
+    });
+    const startThread = vi.fn().mockResolvedValue(null);
+    const startScratchThread = vi.fn().mockResolvedValue(undefined);
+    using _scratch = vi.spyOn(scratchHooks, "useScratchProject").mockReturnValue({
+      scratchWorkspaceRootFor: () => null,
+      scratchEnvironmentId: () => null,
+      openScratchProject: vi.fn().mockResolvedValue(null),
+      startScratchThread,
+    });
+
+    vi.mocked(useNowMinute).mockReturnValue("2026-01-01T00:00");
+    vi.mocked(useProjects).mockReturnValue([realProject, scratchProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue([recentThread]);
+    vi.mocked(useThreadRouteTarget).mockReturnValue(null);
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: {
+        environmentId: realProject.environmentId,
+        projectId: realProject.id,
+      },
+      defaultProjectFallbackReady: true,
+      handleNewThread: startThread,
+      routeDraftId: null,
+      routeThreadRef: null,
+    });
+    vi.mocked(useServerConfigs).mockReturnValue(new Map());
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: "New chat", exact: true }));
+
+    expect(startScratchThread).not.toHaveBeenCalled();
+    expect(startThread).toHaveBeenCalledExactlyOnceWith({
+      environmentId: scratchProject.environmentId,
+      projectId: scratchProject.id,
+    });
   });
 });

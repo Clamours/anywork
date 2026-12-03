@@ -17,7 +17,6 @@ it.effect("finds every thread linked to exactly one issue, newest activity first
     const fixtures = [
       { id: "older", day: 1, issues: [issue] },
       { id: "newer", day: 2, issues: [{ ...issue, key: "ENG-8" }, issue] },
-      { id: "settled", day: 3, issues: [issue], payload: { settledOverride: "settled" } },
       { id: "archived", day: 4, issues: [issue], archived: true },
       { id: "deleted", day: 5, issues: [issue], deleted: true },
       { id: "side-chat", day: 5, issues: [issue], payload: { lineage: { sideChat: true } } },
@@ -46,11 +45,10 @@ it.effect("finds every thread linked to exactly one issue, newest activity first
       scope: "ENG",
       key: "ENG-7",
     });
-    expect(result.threads.map((thread) => [thread.id, thread.settled, thread.archivedAt])).toEqual([
-      ["archived", false, at(4)],
-      ["settled", true, null],
-      ["newer", false, null],
-      ["older", false, null],
+    expect(result.threads.map((thread) => [thread.id, thread.archivedAt])).toEqual([
+      ["archived", at(4)],
+      ["newer", null],
+      ["older", null],
     ]);
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

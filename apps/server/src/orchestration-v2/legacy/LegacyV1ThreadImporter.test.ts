@@ -303,8 +303,6 @@ it.effect("caches the absent legacy transcript for a native V2 thread", () =>
             createdAt: now,
             updatedAt: now,
             archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
             lastVisitedAt: null,
             deletedAt: null,
           },
@@ -533,14 +531,6 @@ it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
         DateTime.makeUnsafe("2026-01-02T00:00:00.000Z"),
       );
       assert.equal(shellProjection.thread.pinOrderKey, "m");
-      assert.deepEqual(
-        shellProjection.thread.snoozedUntil,
-        DateTime.makeUnsafe("2026-02-01T00:00:00.000Z"),
-      );
-      assert.deepEqual(
-        shellProjection.thread.unsettledAt,
-        DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
-      );
       assert.equal(shellProjection.thread.linkedPullRequest?.number, 9000);
       assert.deepStrictEqual(
         (shellProjection.thread.pullRequests ?? []).map((link) => link.number),
@@ -587,8 +577,6 @@ it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
               runtimeMode: "approval-required",
               interactionMode: "plan",
               archivedAt: renamedAt,
-              settledOverride: "settled",
-              settledAt: renamedAt,
               updatedAt: renamedAt,
             },
           },
@@ -607,8 +595,6 @@ it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
       assert.equal(projection.thread.runtimeMode, "approval-required");
       assert.equal(projection.thread.interactionMode, "plan");
       assert.deepEqual(projection.thread.archivedAt, renamedAt);
-      assert.equal(projection.thread.settledOverride, "settled");
-      assert.deepEqual(projection.thread.settledAt, renamedAt);
       assert.deepStrictEqual(
         projection.messages.map((message) => message.id),
         ["message:legacy:1", "message:legacy:2", "message:legacy:3", "message:legacy:4"],
@@ -664,9 +650,6 @@ it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
         UPDATE orchestration_v2_projection_threads
         SET payload_json = json_remove(
           payload_json,
-          '$.snoozedUntil',
-          '$.snoozedAt',
-          '$.unsettledAt',
           '$.linkedPullRequest',
           '$.pullRequests'
         )
@@ -679,14 +662,6 @@ it.layer(layerTest)("LegacyV1ThreadImporter", (it) => {
       const repaired = yield* projections.getThreadProjection(threadId);
       assert.isNull(repaired.thread.pinnedAt);
       assert.isNull(repaired.thread.pinOrderKey);
-      assert.deepEqual(
-        repaired.thread.snoozedUntil,
-        DateTime.makeUnsafe("2026-02-01T00:00:00.000Z"),
-      );
-      assert.deepEqual(
-        repaired.thread.unsettledAt,
-        DateTime.makeUnsafe("2026-01-03T12:00:00.000Z"),
-      );
       assert.equal(repaired.thread.linkedPullRequest?.number, 9000);
       assert.deepStrictEqual(
         (repaired.thread.pullRequests ?? []).map((link) => link.number),

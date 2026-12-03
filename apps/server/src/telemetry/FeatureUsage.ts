@@ -32,9 +32,7 @@ const COMMAND_FEATURES: {
   "thread.merge_back": () => ({ feature: "thread.merge_back" }),
   "provider.switch": () => ({ feature: "provider.switch" }),
   "thread.archive": () => ({ feature: "thread.archive" }),
-  "thread.snooze": () => ({ feature: "thread.snooze" }),
   "thread.pin": () => ({ feature: "thread.pin" }),
-  "thread.settle": () => ({ feature: "thread.settle" }),
   "thread.pull-request.link": () => ({ feature: "thread.pull_request.link" }),
   "thread.pull-request.watch": (command) =>
     use("thread.pull_request.watch", command.watching ? "on" : "off"),

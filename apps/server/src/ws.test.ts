@@ -79,7 +79,6 @@ import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
-import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
 import * as CommandOutputHub from "./orchestration-v2/CommandOutputHub.ts";
 import * as ThreadViewers from "./orchestration-v2/ThreadViewers.ts";
@@ -102,8 +101,12 @@ import * as PeerLinkRequests from "./peer/PeerLinkRequests.ts";
 import * as PeerLinks from "./peer/PeerLinks.ts";
 import * as PortScanner from "./preview/PortScanner.ts";
 import * as OfficeAutomationBroker from "./mcp/OfficeAutomationBroker.ts";
+import * as OfficeFontService from "./office/OfficeFontService.ts";
+import * as OfficeRuntimeService from "./office/OfficeRuntimeService.ts";
 import * as McpHubService from "./plugins/McpHubService.ts";
 import * as PluginManagerService from "./plugins/PluginManagerService.ts";
+import * as BotNotificationService from "./bots/BotNotificationService.ts";
+import * as BotService from "./bots/BotService.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
@@ -705,14 +708,9 @@ it.effect("shares each live event item across subscribers and dedupes bodies per
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
-it.effect("shell snapshots omit idle children and older settled threads only on request", () =>
+it.effect("shell snapshots omit idle children only on request", () =>
   Effect.gen(function* () {
-    const shell = (
-      id: string,
-      parent: string | null,
-      activityRunStatus: "running" | null,
-      settledDaysAgo: number | null = null,
-    ) =>
+    const shell = (id: string, parent: string | null, activityRunStatus: "running" | null) =>
       ({
         id: ThreadId.make(id),
         projectId: "project",
@@ -721,9 +719,6 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
         activityRunStatus,
         pendingRuntimeRequest: null,
         pendingBackgroundTasks: [],
-        settledOverride: settledDaysAgo === null ? null : "settled",
-        settledAt:
-          settledDaysAgo === null ? null : DateTime.makeUnsafe(-settledDaysAgo * 86_400_000),
         lineage: {
           parentThreadId: parent === null ? null : ThreadId.make(parent),
           relationshipToParent: parent === null ? null : "subagent",
@@ -734,15 +729,12 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
       shell("parent", null, null),
       shell("idle", "parent", null),
       shell("live", "parent", "running"),
-      ...Array.from({ length: 25 }, (_, index) => shell(`recent-${index}`, null, null, 1)),
-      shell("old", null, null, 30),
-      shell("remote-parent", null, null, 40),
+      ...Array.from({ length: 25 }, (_, index) => shell(`recent-${index}`, null, null)),
+      shell("old", null, null),
+      shell("remote-parent", null, null),
       shell("remote-child-parent", "parent", null),
     ];
-    const firstSnapshot = (input: {
-      readonly omitIdleSubagents?: boolean;
-      readonly omitOlderSettled?: boolean;
-    }) =>
+    const firstSnapshot = (input: { readonly omitIdleSubagents?: boolean }) =>
       subscribeOrchestrationV2Shell(input).pipe(
         Effect.flatMap((stream) => stream.pipe(Stream.take(1), Stream.runCollect)),
         Effect.map(([item]) => (item?.kind === "snapshot" ? item.snapshot : null)),
@@ -752,7 +744,6 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
               threads.map((thread) => ({
                 ...thread,
                 pinnedAt: null,
-                snoozedUntil: null,
                 mayBeLive: thread.activityRunStatus !== null,
                 hasRemoteTasks: thread.id.startsWith("remote-"),
               })),
@@ -794,22 +785,11 @@ it.effect("shell snapshots omit idle children and older settled threads only on 
       full?.threads.map((thread) => thread.id),
       threads.map((thread) => thread.id),
     );
-    assert.isUndefined(full?.olderSettled);
     const withoutChildren = yield* firstSnapshot({ omitIdleSubagents: true });
     assert.deepEqual(
       withoutChildren?.threads.map((thread) => thread.id),
       ["parent", "live", ...recent, "old", "remote-parent", "remote-child-parent"],
     );
-    // A linked environment's clients nest its task under its parent, so that parent stays: an
-    // older settled thread or an idle subagent.
-    const withoutOld = yield* firstSnapshot({ omitIdleSubagents: true, omitOlderSettled: true });
-    assert.deepEqual(
-      withoutOld?.threads.map((thread) => thread.id),
-      ["parent", "live", ...recent, "remote-parent", "remote-child-parent"],
-    );
-    assert.deepEqual(withoutOld?.olderSettled?.counts, [
-      { projectId: ProjectId.make("project"), count: 2 },
-    ]);
   }).pipe(Effect.scoped, Effect.provide(ReplayTestLayer)),
 );
 
@@ -831,7 +811,6 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(AnalyticsService.AnalyticsService)({}),
   Layer.mock(AntigravityInstallation.AntigravityInstallation)({ managedDirectory: "/unused" }),
   Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
-  Layer.mock(CheckpointDiffQuery.CheckpointDiffQuery)({}),
   Layer.mock(NativeChildWorkQuery.NativeChildWorkQuery)({}),
   Layer.mock(CommandOutputHub.CommandOutputHub)({}),
   ThreadViewers.layer,
@@ -849,8 +828,12 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(PeerLinkRequests.PeerLinkRequests)({}),
   Layer.mock(PortScanner.PortDiscovery)({ trackAgent: () => () => undefined }),
   Layer.mock(OfficeAutomationBroker.OfficeAutomationBroker)({}),
+  Layer.mock(OfficeFontService.OfficeFontService)({}),
+  Layer.mock(OfficeRuntimeService.OfficeRuntimeService)({}),
   Layer.mock(McpHubService.McpHubService)({}),
   Layer.mock(PluginManagerService.PluginManagerService)({}),
+  Layer.mock(BotService.BotService)({}),
+  Layer.mock(BotNotificationService.BotNotificationService)({}),
   Layer.mock(PreviewManager.PreviewManager)({}),
   Layer.mock(ProcessDiagnostics.ProcessDiagnostics)({}),
   Layer.mock(ProcessResourceMonitor.ProcessResourceMonitor)({}),
@@ -2401,8 +2384,6 @@ const seedAcpThread = Effect.fn(function* (
     updatedAt: now,
     archivedAt: null,
     deletedAt: null,
-    settledOverride: null,
-    settledAt: null,
     lastVisitedAt: null,
   };
   const events: Array<OrchestrationV2DomainEvent> = [

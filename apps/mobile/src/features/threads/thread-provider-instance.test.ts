@@ -48,8 +48,6 @@ function makeThread(environmentId: EnvironmentId, instanceId: string): Environme
     createdAt: "2026-06-01T00:00:00.000Z",
     updatedAt: "2026-06-01T00:00:00.000Z",
     archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
     runtime: null,
     latestUserMessageAt: null,
     hasPendingApprovals: false,
@@ -216,7 +214,6 @@ describe("thread list reorder availability", () => {
         expect(createThreadMovePlanner(plannerInput())(movedId, "down")).toBeNull();
         expect(computeThreadMoveAvailability(plannerInput()).get(movedId)?.canMoveDown).toBe(false);
         expect(registry.get(environments).pinningEnvironmentIds.has(offlineId)).toBe(true);
-        expect(registry.get(environments).settlementEnvironmentIds.has(offlineId)).toBe(true);
         expect(registry.get(environments).providersByEnvironmentId.get(offlineId)).toBe(
           before.providersByEnvironmentId.get(offlineId),
         );
@@ -239,56 +236,10 @@ describe("thread list reorder availability", () => {
           canMoveDown: false,
         });
 
-        const updatedConfig = {
-          ...config,
-          settings: {
-            ...config.settings,
-            snoozePresets: [{ kind: "after" as const, minutes: 90 }],
-          },
-        };
-        registry.set(
-          configs,
-          new Map([
-            [onlineId, config],
-            [offlineId, updatedConfig],
-          ]),
-        );
-
-        const updated = registry.get(environments);
-        expect(updated.snoozePresetsByEnvironmentId.get(offlineId)).toEqual(
-          updatedConfig.settings.snoozePresets,
-        );
-        expect(updated.pinReorderEnvironmentIds.has(offlineId)).toBe(false);
-        expect(updated.activeReorderEnvironmentIds.has(offlineId)).toBe(false);
-        expect(createThreadMovePlanner(plannerInput())(movedId, "down")).toBeNull();
-
-        registry.set(
-          configs,
-          new Map([
-            [onlineId, config],
-            [
-              offlineId,
-              {
-                ...updatedConfig,
-                settings: {
-                  ...updatedConfig.settings,
-                  snoozePresets: updatedConfig.settings.snoozePresets.map((preset) => ({
-                    ...preset,
-                  })),
-                },
-              },
-            ],
-          ]),
-        );
-        expect(registry.get(environments)).toBe(updated);
-
         registry.set(connected, [onlineId, offlineId]);
 
         expect(createThreadMovePlanner(plannerInput())(movedId, "down")).toHaveLength(2);
         expect(computeThreadMoveAvailability(plannerInput()).get(movedId)?.canMoveDown).toBe(true);
-        expect(registry.get(environments).snoozePresetsByEnvironmentId.get(offlineId)).toBe(
-          updated.snoozePresetsByEnvironmentId.get(offlineId),
-        );
 
         registry.set(configs, new Map([[onlineId, config]]));
 

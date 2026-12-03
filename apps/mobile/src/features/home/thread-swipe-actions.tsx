@@ -247,7 +247,7 @@ interface ThreadSwipeableProps {
   readonly onSwipeableWillOpen?: (methods: SwipeableMethods) => void;
   readonly primaryAction: ThreadSwipeAction;
   readonly threadKey: string;
-  /** Omitted defaults to Delete; null removes it so gated Snooze cannot fall back to Delete. */
+  /** Omitted defaults to Delete; null removes the secondary swipe action. */
   readonly secondaryAction?: ThreadSwipeAction | null;
   readonly resetKey?: string;
   readonly dormant?: boolean;

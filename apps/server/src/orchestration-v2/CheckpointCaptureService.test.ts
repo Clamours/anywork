@@ -23,8 +23,6 @@ import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
-import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
-import { VcsProcessTimeoutError } from "@t3tools/contracts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as CheckpointCaptureService from "./CheckpointCaptureService.ts";
 import * as EventSink from "./EventSink.ts";
@@ -53,8 +51,8 @@ const modelSelection = {
 
 it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
   it.effect.each([false, true])(
-    "captures without decoding history or losing newer delegated completion, ref lookup fails=%s",
-    (refLookupFails) =>
+    "captures without decoding history or losing newer delegated completion, live service=%s",
+    (useLiveCheckpointService) =>
       Effect.gen(function* () {
         const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
         const now = yield* DateTime.now;
@@ -195,8 +193,6 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
             createdAt: now,
             updatedAt: now,
             archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
             lastVisitedAt: null,
             deletedAt: null,
           },
@@ -269,28 +265,9 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           Layer.provide(
             Layer.mergeAll(
               IdAllocator.layer,
-              refLookupFails
+              useLiveCheckpointService
                 ? CheckpointService.layer.pipe(
-                    Layer.provide(
-                      Layer.mergeAll(
-                        IdAllocator.layer,
-                        NodeCrypto.layer,
-                        Layer.mock(CheckpointStore.CheckpointStore)({
-                          listAuthoredPaths: () => Effect.succeed(null),
-                          isGitRepository: () => Effect.succeed(true),
-                          captureCheckpoint: () => Effect.void,
-                          hasCheckpointRef: () =>
-                            Effect.fail(
-                              new VcsProcessTimeoutError({
-                                operation: "test.hasCheckpointRef",
-                                command: "git",
-                                cwd: "/repo",
-                                timeoutMs: 30000,
-                              }),
-                            ),
-                        }),
-                      ),
-                    ),
+                    Layer.provide(Layer.mergeAll(IdAllocator.layer, NodeCrypto.layer)),
                   )
                 : Layer.mock(CheckpointService.CheckpointServiceV2)({
                     materializeBaselineCheckpoint: () =>
@@ -333,10 +310,10 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           const capturedEvent = events.find((event) => event.type === "checkpoint.captured");
           assert.equal(
             runUpdated.payload.checkpointId,
-            refLookupFails ? capturedEvent?.payload.id : captured.id,
+            useLiveCheckpointService ? capturedEvent?.payload.id : captured.id,
           );
-          if (refLookupFails && capturedEvent?.type === "checkpoint.captured") {
-            assert.equal(capturedEvent.payload.status, "ready");
+          if (useLiveCheckpointService && capturedEvent?.type === "checkpoint.captured") {
+            assert.equal(capturedEvent.payload.status, "missing");
             assert.deepEqual(capturedEvent.payload.files, []);
           }
           assert.isUndefined(
@@ -410,8 +387,6 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -521,8 +496,6 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
             createdAt: requestedAt,
             updatedAt: requestedAt,
             archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
             lastVisitedAt: null,
             deletedAt: null,
           },
@@ -635,19 +608,7 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
             Layer.mergeAll(
               IdAllocator.layer,
               CheckpointService.layer.pipe(
-                Layer.provide(
-                  Layer.mergeAll(
-                    IdAllocator.layer,
-                    NodeCrypto.layer,
-                    Layer.mock(CheckpointStore.CheckpointStore)({
-                      isGitRepository: () => Effect.succeed(true),
-                      hasCheckpointRef: () => Effect.succeed(true),
-                      captureCheckpoint: () => Effect.void,
-                      diffCheckpoints: () => Effect.succeed(""),
-                      listAuthoredPaths: () => Effect.succeed(null),
-                    }),
-                  ),
-                ),
+                Layer.provide(Layer.mergeAll(IdAllocator.layer, NodeCrypto.layer)),
               ),
               Layer.mock(EventSink.EventSinkV2)({
                 commitCommand: (input) =>
@@ -714,8 +675,6 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },
@@ -975,8 +934,6 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
             createdAt: now,
             updatedAt: now,
             archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
             lastVisitedAt: null,
             deletedAt: null,
           },
@@ -1074,23 +1031,12 @@ it.layer(layerProjectionStoreTest)("CheckpointCaptureServiceV2", (it) => {
         },
       ];
       yield* Effect.forEach(events, (candidate) => projectionStore.apply(candidate));
-      const gitUnavailable = () => Effect.die("side chats must not snapshot the shared worktree");
       const layerCapture = CheckpointCaptureService.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
             IdAllocator.layer,
             CheckpointService.layer.pipe(
-              Layer.provide(
-                Layer.mergeAll(
-                  IdAllocator.layer,
-                  NodeCrypto.layer,
-                  Layer.mock(CheckpointStore.CheckpointStore)({
-                    isGitRepository: gitUnavailable,
-                    captureCheckpoint: gitUnavailable,
-                    hasCheckpointRef: gitUnavailable,
-                  }),
-                ),
-              ),
+              Layer.provide(Layer.mergeAll(IdAllocator.layer, NodeCrypto.layer)),
             ),
             Layer.mock(EventSink.EventSinkV2)({
               commitCommand: (input) =>

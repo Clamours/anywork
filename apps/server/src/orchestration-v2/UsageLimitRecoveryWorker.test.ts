@@ -45,7 +45,6 @@ it.effect("idle sweeps skip SQL until the next wake time or a relevant event", (
           Layer.mock(ServerSettings.ServerSettingsService)({
             getSettings: Effect.succeed({
               autoResumeLimitedThreads: true,
-              snoozeLimitedThreads: false,
             } as never),
             streamChanges: Stream.never,
           }),
@@ -84,10 +83,8 @@ const failedThread = (failedAgoMs: number, resetAgoMs: number) => {
     latestRunCompletedAt: failedAt,
     updatedAt: failedAt,
     archivedAt: null,
-    settledOverride: null,
     pendingRuntimeRequest: null,
     limitRecovery: null,
-    snoozedUntil: null,
   };
   return candidate;
 };
@@ -96,7 +93,6 @@ describe("limitRecoveryCommand arming", () => {
   it("does not freshly arm a failure whose reset passed days ago", () => {
     const thread = failedThread(5 * 24 * HOUR_MS, 4 * 24 * HOUR_MS);
     assert.isNull(limitRecoveryCommand(thread, true, nowMs));
-    assert.isNull(limitRecoveryCommand(thread, true, nowMs, true));
   });
 
   it("still arms a failure whose reset only just passed", () => {

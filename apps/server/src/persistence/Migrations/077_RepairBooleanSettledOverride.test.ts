@@ -82,7 +82,7 @@ layer("077_RepairBooleanSettledOverride", (it) => {
         { thread_id: "true", type: "text", settled_override: "settled", settled_at: createdAt },
       ]);
       const thread = yield* decodeThreadPayload(after.get("true"));
-      assert.strictEqual(thread.settledOverride, "settled");
+      assert.strictEqual(thread.id, "true");
     }),
   );
 });

@@ -354,8 +354,6 @@ layer("OrchestrationEventStore", (it) => {
               createdAt: occurredAt,
               updatedAt: occurredAt,
               archivedAt: null,
-              settledOverride: null,
-              settledAt: null,
               lastVisitedAt: null,
               deletedAt: null,
             },
@@ -389,6 +387,100 @@ layer("OrchestrationEventStore", (it) => {
       assert.deepEqual(
         finiteReplay.map((event) => event.sequence),
         [projectEvent.sequence, threadEvent!.sequence],
+      );
+    }),
+  );
+
+  it.effect("skips retired settlement and snooze V2 events during replay", () =>
+    Effect.gen(function* () {
+      const store = yield* OrchestrationEventStore.OrchestrationEventStore;
+      const sql = yield* SqlClient.SqlClient;
+      const threadId = ThreadId.make("thread-retired-events");
+      const projectId = ProjectId.make("project-retired-events");
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const occurredAt = DateTime.makeUnsafe("2026-01-03T00:00:00.000Z");
+      const baseline = yield* store.latestApplicationSequence;
+
+      const [created] = yield* store.appendAgentEvents({
+        commandId: CommandId.make("command-retired-events-create"),
+        events: [
+          {
+            id: EventId.make("event-retired-events-create"),
+            type: "thread.created",
+            threadId,
+            providerInstanceId,
+            occurredAt,
+            payload: {
+              id: threadId,
+              projectId,
+              title: "Historical",
+              providerInstanceId,
+              modelSelection: { instanceId: providerInstanceId, model: "gpt-5.4" },
+              runtimeMode: "full-access",
+              interactionMode: "default",
+              branch: null,
+              worktreePath: null,
+              activeProviderThreadId: null,
+              lineage: {
+                rootThreadId: threadId,
+                parentThreadId: null,
+                relationshipToParent: null,
+              },
+              forkedFrom: null,
+              createdBy: "user",
+              creationSource: "web",
+              createdAt: occurredAt,
+              updatedAt: occurredAt,
+              archivedAt: null,
+              lastVisitedAt: null,
+              deletedAt: null,
+            },
+          },
+        ],
+      });
+
+      const retiredTypes = [
+        "thread.settled",
+        "thread.unsettled",
+        "thread.snoozed",
+        "thread.unsnoozed",
+        "thread.auto-settle-set",
+      ] as const;
+      let lastRetiredSequence = created!.sequence;
+      for (const [index, eventType] of retiredTypes.entries()) {
+        const [inserted] = yield* sql<{ readonly sequence: number }>`
+          INSERT INTO orchestration_events (
+            event_id, aggregate_kind, stream_id, stream_version, event_type,
+            occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+          ) VALUES (
+            ${`event-retired-${index}`}, 'thread', ${threadId}, ${index + 1}, ${eventType},
+            '2026-01-03T00:01:00.000Z', 'user', '{"settledAt":"2026-01-03T00:01:00.000Z"}', '{}', 2
+          ) RETURNING sequence
+        `;
+        lastRetiredSequence = inserted!.sequence;
+      }
+
+      const replayedThread = yield* store.readAgentEvents({ threadId }).pipe(
+        Stream.runCollect,
+        Effect.map((chunk) => Array.from(chunk)),
+      );
+      assert.deepEqual(
+        replayedThread.map((entry) => entry.event.type),
+        ["thread.created"],
+      );
+
+      const replayedApplication = yield* store
+        .readApplicationEvents({
+          afterSequence: baseline,
+          throughSequence: lastRetiredSequence,
+        })
+        .pipe(
+          Stream.runCollect,
+          Effect.map((chunk) => Array.from(chunk)),
+        );
+      assert.deepEqual(
+        replayedApplication.map((entry) => entry.sequence),
+        [created!.sequence],
       );
     }),
   );

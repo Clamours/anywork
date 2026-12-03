@@ -85,10 +85,6 @@ function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): Orchestrati
     createdAt: DateTime.makeUnsafe(NOW),
     updatedAt: DateTime.makeUnsafe(NOW),
     archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
-    snoozedUntil: null,
-    snoozedAt: null,
     pinnedAt: null,
     ...overrides,
   };
@@ -227,7 +223,6 @@ const makeTestRelay = Effect.fnUntraced(function* (
     listAppOwnedChildThreadIds: unused,
     countThreads: unused,
     listActiveShellIndex: () => Effect.succeed([]),
-    listOlderSettledThreads: unused,
     readShellSnapshot: unused,
     getThreadTitles: unused,
     getThreadLinkMetadata: unused,
@@ -254,8 +249,6 @@ const makeTestRelay = Effect.fnUntraced(function* (
     isProviderInstanceEnabledForProject: unused,
     hasReceipt: unused,
     waitForThread: unused,
-    settleAfterRun: unused,
-    settleThread: unused,
     interruptThread: unused,
     stopWorkflow: () => Effect.die("unused stopWorkflow"),
     forceStopThread: () => Effect.die("unused forceStopThread"),
@@ -685,52 +678,6 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
-  it.effect.each(["completed", "failed"] as const)(
-    "publishes a tombstone when a %s thread is settled through a domain event",
-    (status) =>
-      Effect.gen(function* () {
-        const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
-        const pulls = yield* Queue.unbounded<void>();
-        const { relay, currentShell, publications } = yield* makeTestRelay({
-          domainEvents: Stream.fromEffectRepeat(
-            Queue.offer(pulls, undefined).pipe(Effect.andThen(Queue.take(events))),
-          ),
-        });
-        yield* relay.start();
-        yield* Queue.take(pulls);
-        yield* relay.publishThread(THREAD_ID);
-        const terminal = shell({ status });
-        yield* Ref.set(currentShell, terminal);
-        yield* relay.publishThread(THREAD_ID);
-        yield* TestClock.adjust("5 seconds");
-        yield* relay.drain;
-        assert.equal(publications[1]?.state?.phase, status);
-
-        const now = yield* DateTime.now;
-        const settled = {
-          ...terminal,
-          settledOverride: "settled" as const,
-          settledAt: now,
-          lastVisitedAt: null,
-        };
-        yield* Ref.set(currentShell, settled);
-        yield* Queue.offer(events, {
-          id: EventId.make("event:settled"),
-          type: "thread.settled",
-          threadId: THREAD_ID,
-          occurredAt: now,
-          payload: settled,
-        });
-        yield* Queue.take(pulls);
-        yield* relay.drain;
-        assert.equal(publications.length, 2);
-        yield* TestClock.adjust("5 seconds");
-        yield* relay.drain;
-        assert.equal(publications.length, 3);
-        assert.equal(publications[2]?.state, null);
-      }),
-  );
-
   it.effect("holds a completion through a continuation gap, then publishes it once", () =>
     Effect.gen(function* () {
       const { relay, currentShell, publications } = yield* makeTestRelay();
@@ -758,67 +705,6 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
-  it.effect(
-    "clears a completion that landed while snoozed, even when processed after the wake",
-    () =>
-      Effect.gen(function* () {
-        yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(NOW)));
-        const { relay, currentShell, publications } = yield* makeTestRelay();
-        const snooze = {
-          snoozedAt: DateTime.makeUnsafe(NOW),
-          snoozedUntil: DateTime.makeUnsafe("2026-09-04T13:00:00.000Z"),
-        };
-        yield* Ref.set(currentShell, shell(snooze));
-        yield* relay.publishThread(THREAD_ID);
-        yield* TestClock.adjust("2 hours");
-        yield* Ref.set(
-          currentShell,
-          shell({
-            ...snooze,
-            status: "completed",
-            latestRunCompletedAt: DateTime.makeUnsafe("2026-09-04T12:30:00.000Z"),
-          }),
-        );
-        yield* relay.publishThread(THREAD_ID);
-        yield* TestClock.adjust("5 seconds");
-        yield* relay.drain;
-        assert.deepEqual(
-          publications.map((publication) => publication.state?.phase ?? null),
-          ["running", null],
-        );
-      }),
-  );
-
-  it.effect("still publishes a completion when the thread settles during the hold", () =>
-    Effect.gen(function* () {
-      const { relay, currentShell, publications } = yield* makeTestRelay();
-      yield* relay.publishThread(THREAD_ID);
-      const completed = shell({ status: "completed" });
-      yield* Ref.set(currentShell, completed);
-      yield* relay.publishThread(THREAD_ID);
-      yield* Ref.set(currentShell, {
-        ...completed,
-        settledOverride: "settled",
-        settledAt: yield* DateTime.now,
-        lastVisitedAt: null,
-      });
-      yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-      assert.deepEqual(
-        publications.map((publication) => publication.state?.phase ?? null),
-        ["running", "completed"],
-      );
-
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-      assert.deepEqual(
-        publications.map((publication) => publication.state?.phase ?? null),
-        ["running", "completed", null],
-      );
-    }),
-  );
-
   it.effect("publishes a cleared thread's tombstone once while it stays cleared", () =>
     Effect.gen(function* () {
       const { relay, currentShell, publications } = yield* makeTestRelay();
@@ -830,8 +716,7 @@ describe("AgentAwarenessRelay", () => {
       yield* relay.drain;
       yield* Ref.set(currentShell, {
         ...completed,
-        settledOverride: "settled",
-        settledAt: yield* DateTime.now,
+        archivedAt: yield* DateTime.now,
         lastVisitedAt: null,
       });
       yield* relay.publishThread(THREAD_ID);
@@ -864,8 +749,7 @@ describe("AgentAwarenessRelay", () => {
       const { relay, currentShell, publications } = yield* makeTestRelay();
       yield* Ref.set(currentShell, {
         ...oldCompleted,
-        settledOverride: "settled",
-        settledAt: DateTime.makeUnsafe(NOW),
+        archivedAt: DateTime.makeUnsafe(NOW),
         lastVisitedAt: null,
       });
       yield* relay.publishThread(THREAD_ID);
@@ -887,45 +771,6 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
-  it.effect("alerts a completion settled during its hold after an earlier tombstone", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe(NOW)));
-      const { relay, currentShell, publications } = yield* makeTestRelay();
-      const settledAt = DateTime.makeUnsafe(NOW);
-      yield* Ref.set(currentShell, {
-        ...shell({ status: "completed" }),
-        settledOverride: "settled",
-        settledAt,
-        lastVisitedAt: null,
-      });
-      yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-
-      const completed = shell({
-        status: "completed",
-        latestRunCompletedAt: DateTime.makeUnsafe("2026-09-04T12:00:06.000Z"),
-      });
-      yield* Ref.set(currentShell, completed);
-      yield* relay.publishThread(THREAD_ID);
-      yield* Ref.set(currentShell, {
-        ...completed,
-        settledOverride: "settled",
-        settledAt,
-        lastVisitedAt: null,
-      });
-      yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-      assert.deepEqual(
-        publications.map((publication) => publication.state?.phase ?? null),
-        [null, "completed", null],
-      );
-    }),
-  );
-
   it.effect("drops a held completion when a queued continuation hides the thread", () =>
     Effect.gen(function* () {
       const { relay, currentShell, publications } = yield* makeTestRelay();
@@ -940,39 +785,6 @@ describe("AgentAwarenessRelay", () => {
         publications.map((publication) => publication.state?.phase ?? null),
         "completed",
       );
-    }),
-  );
-
-  it.effect("retries a failed completion even after the thread settles", () =>
-    Effect.gen(function* () {
-      const { relay, currentShell, publications } = yield* makeTestRelay({
-        respond: (attempt) =>
-          attempt === 2
-            ? new Response("unavailable", { status: 503 })
-            : Response.json({ ok: true, deliveries: [] }),
-      });
-      yield* relay.publishThread(THREAD_ID);
-      const completed = shell({ status: "completed" });
-      yield* Ref.set(currentShell, completed);
-      yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-      yield* Ref.set(currentShell, {
-        ...completed,
-        settledOverride: "settled",
-        settledAt: yield* DateTime.now,
-        lastVisitedAt: null,
-      });
-      yield* TestClock.adjust("1 second");
-      yield* relay.drain;
-      assert.deepEqual(
-        publications.map((publication) => publication.state?.phase ?? null),
-        ["running", "completed", "completed"],
-      );
-
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-      assert.equal(publications.at(-1)?.state ?? null, null);
     }),
   );
 
@@ -1013,30 +825,6 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
-  it.effect("keeps settled live work until its awaited monitor finishes", () =>
-    Effect.gen(function* () {
-      const { relay, currentShell, publications } = yield* makeTestRelay();
-      yield* relay.publishThread(THREAD_ID);
-      const held = shell({
-        status: "completed",
-        settledOverride: "settled",
-        pendingBackgroundTasks: [{ taskId: "watch", kind: "monitor", awaited: true }],
-      });
-      yield* Ref.set(currentShell, held);
-      yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-      assert.equal(publications.length, 1);
-      assert.equal(publications[0]?.state?.phase, "running");
-
-      yield* Ref.set(currentShell, { ...held, pendingBackgroundTasks: [] });
-      yield* relay.publishThread(THREAD_ID);
-      yield* TestClock.adjust("5 seconds");
-      yield* relay.drain;
-      assert.equal(publications.length, 2);
-      assert.equal(publications[1]?.state, null);
-    }),
-  );
   it.effect("publishes a held completion when its background item ends, not on tool output", () =>
     Effect.gen(function* () {
       const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -1138,8 +926,6 @@ describe("AgentAwarenessRelay", () => {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },

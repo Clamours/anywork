@@ -48,7 +48,6 @@ function failedThread(
   return {
     id: "thread-1",
     updatedAt: new Date(0).toISOString(),
-    snoozedUntil: null,
     latestRun: { runId: "run-1", completedAt: new Date(0).toISOString() },
     limitRecovery: null,
     runtime: { status: "failed", lastErrorClass, lastErrorCode, usageLimitResetAt: resetAt },
@@ -65,7 +64,7 @@ describe("UsageLimitRecoveryCard", () => {
       CHATGPT_USAGE_LIMIT_CODE,
       "usage_limit",
       new Date(DAY_MS).toISOString(),
-      ["Manage usage", "Resume at reset", "Snooze until reset"],
+      ["Manage usage", "Resume at reset"],
     ],
   ])("shows one ChatGPT notice for %s (%s, reset %s)", (code, errorClass, resetAt, actions) => {
     const container = document.createElement("div");
@@ -129,30 +128,5 @@ describe("UsageLimitRecoveryCard", () => {
     expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1);
     await act(async () => first.resolve(true));
     expect(container.textContent).toContain("Request copied");
-  });
-
-  it("disables Snooze once a reset more than 24.8 days away passes", () => {
-    using _timers = { [Symbol.dispose]: () => vi.useRealTimers() };
-    vi.useFakeTimers({ now: 0 });
-    const container = document.createElement("div");
-    const root = createRoot(container);
-    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
-    act(() =>
-      root.render(
-        <UsageLimitRecoveryCard
-          thread={failedThread(new Date(30 * DAY_MS).toISOString())}
-          environmentId={"env-1" as EnvironmentId}
-        />,
-      ),
-    );
-    const snooze = () =>
-      [...container.querySelectorAll("button")].find(
-        (button) => button.textContent === "Snooze until reset",
-      );
-    expect(snooze()?.disabled).toBe(false);
-
-    act(() => vi.advanceTimersByTime(30 * DAY_MS));
-
-    expect(snooze()?.disabled).toBe(true);
   });
 });

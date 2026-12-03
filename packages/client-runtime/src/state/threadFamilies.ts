@@ -68,10 +68,10 @@ export function threadFamilyRowsMissingFromShell(input: {
 }
 
 /**
- * Shells with `omitIdleSubagents` or `omitOlderSettled` leave rows to on-demand reads: a family is
- * every active thread sharing a `lineage.rootThreadId`, read once per shell generation; shelf pages
- * and search rows mount through `mountRows`. All merge behind shell rows, which win (deltas carry
- * every change), and are never persisted.
+ * Shells with `omitIdleSubagents` leave rows to on-demand reads: a family is every active thread
+ * sharing a `lineage.rootThreadId`, read once per shell generation; search rows mount through
+ * `mountRows`. All merge behind shell rows, which win (deltas carry every change), and are never
+ * persisted.
  */
 export function createThreadFamilyAtoms<R, ER, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry.EnvironmentRegistry | R, ER>,
@@ -210,12 +210,7 @@ export function createThreadFamilyAtoms<R, ER, E>(
       const snapshot = state === null ? null : Option.getOrNull(state.snapshot);
       const mounts = get(mountsAtom(environmentId));
       if (snapshot === null || state === null || mounts.size === 0) return snapshot;
-      // A read from before the latest authoritative snapshot can hold threads removed before it,
-      // and that snapshot cleared those removals; such reads (a cached search) wait for new ones.
-      const cut = snapshot.olderSettled?.asOfSequence ?? 0;
-      const families = [...mounts.values()].flatMap(({ rows }) =>
-        get(rows).filter((read) => read.snapshotSequence >= cut),
-      );
+      const families = [...mounts.values()].flatMap(({ rows }) => get(rows));
       // Most shell updates move only the cursor. With the same rows, removals and families, keep
       // the merged rows so thread lists skip their rebuild.
       const unchanged =

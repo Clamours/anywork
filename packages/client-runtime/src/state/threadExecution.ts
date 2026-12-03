@@ -19,7 +19,6 @@ import {
   type ServerProvider,
   type ServerProviderModel,
   type OrchestrationV2ExecutionNode,
-  type OrchestrationV2LimitRecovery,
   type OrchestrationV2ThreadProjection,
   orchestrationV2RunWorkStartedAt,
   type RunId,
@@ -536,23 +535,30 @@ export function withoutUsageLimitNoticeRows<
   return rows.some(hidden) ? rows.filter((row) => !hidden(row)) : rows;
 }
 
-/** Whether a usage-limit recovery holds the thread's snooze, so its notice offers Wake now. */
-export function limitRecoveryOwnsSnooze(input: {
-  readonly runId: RunId | null | undefined;
-  readonly resetAt: string | null | undefined;
-  readonly recovery: OrchestrationV2LimitRecovery | null | undefined;
-  readonly snoozedUntil: string | null | undefined;
+/**
+ * Whether the latest run failed after the user last saw the thread. Only the run dates the
+ * failure, since the shell's updatedAt also moves on renames. A failed run without a
+ * completion time, from older data, is dated by its start.
+ */
+export function hasUnseenRunFailure(thread: {
+  readonly latestRun?:
+    | {
+        readonly status: string;
+        readonly completedAt?: string | null | undefined;
+        readonly startedAt?: string | null | undefined;
+        readonly requestedAt?: string | null | undefined;
+      }
+    | null
+    | undefined;
+  readonly lastVisitedAt?: string | null | undefined;
 }): boolean {
-  const { runId, resetAt, recovery, snoozedUntil } = input;
-  return (
-    recovery?.snooze === true &&
-    runId != null &&
-    recovery.runId === runId &&
-    resetAt != null &&
-    recovery.resetAt === resetAt &&
-    snoozedUntil != null &&
-    Date.parse(snoozedUntil) === Date.parse(resetAt)
-  );
+  const run = thread.latestRun;
+  if (run?.status !== "failed") return false;
+  if (!thread.lastVisitedAt) return true;
+  const failedAtMs = Date.parse(run.completedAt ?? run.startedAt ?? run.requestedAt ?? "");
+  const lastVisitedAtMs = Date.parse(thread.lastVisitedAt);
+  if (Number.isNaN(failedAtMs) || Number.isNaN(lastVisitedAtMs)) return true;
+  return failedAtMs > lastVisitedAtMs;
 }
 
 export function threadRuntimeHasInterruptibleRun(

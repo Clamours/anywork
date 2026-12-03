@@ -81,8 +81,6 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       createdAt: NOW,
       updatedAt: NOW,
       archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
       lastVisitedAt: null,
       deletedAt: null,
     };
@@ -421,8 +419,6 @@ describe("ThreadPullRequestServiceV2 reads", () => {
       Effect.gen(function* () {
         const thread = {
           ...threadShell("worktree-thread"),
-          settledOverride: "settled" as const,
-          settledAt: NOW,
           branch: "feature/worktree",
           worktreePath: "/workspace/worktree",
         };

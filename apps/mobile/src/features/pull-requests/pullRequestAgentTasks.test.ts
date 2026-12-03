@@ -29,26 +29,16 @@ describe("PR agent tasks", () => {
     };
     expect(pullRequestAgentThread([thread, archived])).toBeUndefined();
     expect(pullRequestAgentThread([archived])).toBeUndefined();
-    const settled = { ...thread, settled: true };
-    expect(pullRequestAgentThread([settled])).toBeUndefined();
-    expect(pullRequestAgentThread([settled], settled.id)).toBe(settled);
-    expect(pullRequestAgentThread([thread, { ...settled, id: archived.id }])).toBeUndefined();
     expect(pullRequestAgentThread([thread, archived], archived.id)).toBe(archived);
-    const actions = pullRequestAgentThreadActions([settled, archived], "ask", true);
+    const actions = pullRequestAgentThreadActions([thread, archived], "ask", true);
     expect(actions.map((action) => action.title)).toEqual([
       "Start a new thread",
       "Existing work",
-      "Settled threads",
-    ]);
-    expect(actions[2]?.subactions).toMatchObject([
-      { id: `ask:${settled.id}`, subtitle: "Settled thread" },
+      "Existing work",
     ]);
     expect(pullRequestAgentThreadActions([thread], "ask", false)).toMatchObject([
       { id: `ask:${thread.id}`, subtitle: "Continue thread" },
     ]);
-    expect(
-      pullRequestAgentThreadActions([settled], "feedback", false)[0]?.subactions,
-    ).toMatchObject([{ id: `feedback:${settled.id}`, attributes: { disabled: false } }]);
     expect(pullRequestAgentThreadActions([archived], "feedback", true)[1]).toMatchObject({
       attributes: { disabled: true },
     });

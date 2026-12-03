@@ -2,7 +2,6 @@ import {
   CommandId,
   type OrchestrationProjectShell,
   type OrchestrationV2DomainEvent,
-  type OrchestrationV2ThreadShell,
   type PullRequestSummary,
   type ThreadId,
   type ThreadLinkedPullRequest,
@@ -105,12 +104,9 @@ export function projectWorkspaceMatchesSnapshot(
   );
 }
 
-const BACKFILL_ATTEMPTS = 5;
-
 interface RefreshRequest {
   readonly threadId: ThreadId | null;
   readonly refresh: boolean;
-  readonly backfill?: boolean;
 }
 
 export const make = Effect.gen(function* () {
@@ -123,25 +119,10 @@ export const make = Effect.gen(function* () {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const backgroundPolicy = yield* BackgroundPolicy.BackgroundPolicy;
-  const pendingBackfill = new Map<ThreadId, number>();
   const noPullRequestRechecks = makeNoPullRequestRechecks();
 
-  const finishBackfill = (threads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id">>) => {
-    for (const thread of threads) pendingBackfill.delete(thread.id);
-  };
-  const failBackfill = (threads: ReadonlyArray<Pick<OrchestrationV2ThreadShell, "id">>) => {
-    for (const thread of threads) {
-      const remaining = pendingBackfill.get(thread.id);
-      if (remaining === undefined) continue;
-      if (remaining <= 1) pendingBackfill.delete(thread.id);
-      else pendingBackfill.set(thread.id, remaining - 1);
-    }
-  };
-
-  const readThreadSnapshot = ({ threadId, backfill }: RefreshRequest) =>
-    orchestrator.getPullRequestSnapshot(
-      threadId === null ? { unsettledOnly: !(backfill || pendingBackfill.size > 0) } : { threadId },
-    );
+  const readThreadSnapshot = ({ threadId }: RefreshRequest) =>
+    orchestrator.getPullRequestSnapshot(threadId === null ? {} : { threadId });
 
   const synchronize = Effect.fn("ThreadPullRequestServiceV2.synchronize")(function* (
     request: RefreshRequest,
@@ -159,45 +140,22 @@ export const make = Effect.gen(function* () {
         : threadSnapshot.threads;
     const projects = new Map(projectShells.map((project) => [project.id, project]));
     const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
-    if (request.backfill) {
-      for (const thread of snapshotThreads) {
-        if (
-          (thread.settledOverride === "settled" || thread.settledAt !== null) &&
-          thread.branchPullRequest == null
-        ) {
-          pendingBackfill.set(thread.id, BACKFILL_ATTEMPTS);
-        }
-      }
-    }
-    const visibleThreadIds = new Set(
-      snapshotThreads.filter((thread) => thread.branch !== null).map((thread) => thread.id),
-    );
-    const checkedIds = request.threadId === null ? [...pendingBackfill.keys()] : [request.threadId];
-    for (const threadId of checkedIds) {
-      if (!visibleThreadIds.has(threadId)) pendingBackfill.delete(threadId);
-    }
     const threads = snapshotThreads.filter(
       (thread) =>
-        thread.archivedAt === null &&
-        ((thread.settledOverride !== "settled" && thread.settledAt === null) ||
-          request.threadId !== null ||
-          pendingBackfill.has(thread.id)) &&
-        (thread.branch !== null || thread.branchPullRequest != null),
+        thread.archivedAt === null && (thread.branch !== null || thread.branchPullRequest != null),
     );
     const groups = Map.groupBy(threads, (thread) =>
       JSON.stringify([thread.projectId, thread.worktreePath, thread.branch]),
     );
 
-    // A thread's own events and a backfill read at once; only scheduled sweeps wait.
+    // A thread's own events read at once; only scheduled sweeps wait.
     const scheduled = new Map(
       request.threadId !== null
         ? []
         : [...groups].filter(
             ([, group]) =>
               group[0]!.branch !== null &&
-              group.every(
-                (thread) => thread.branchPullRequest == null && !pendingBackfill.has(thread.id),
-              ),
+              group.every((thread) => thread.branchPullRequest == null),
           ),
     );
     const scheduledLookups = noPullRequestRechecks.select(
@@ -214,13 +172,13 @@ export const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const first = group[0]!;
           const project = projects.get(first.projectId);
-          if (project === undefined) return finishBackfill(group);
+          if (project === undefined) return;
           if (scheduled.has(key) && !scheduledLookups.has(key)) return;
           const { project: resolvedProject, repository } =
             yield* resolveProjectForPullRequestDiscovery(project, repositoryIdentities, {
               refresh: request.refresh,
             });
-          if (first.branch !== null && repository === null) return finishBackfill(group);
+          if (first.branch !== null && repository === null) return;
           // A worktree folder can outlive its .git, and git there fails with not_a_repository.
           // An unreadable .git keeps the worktree rather than failing the whole group.
           const cwd =
@@ -240,7 +198,7 @@ export const make = Effect.gen(function* () {
                 );
           if (first.branch !== null) noPullRequestRechecks.record(key, nowMs, detected !== null);
           if (detected !== null && !pullRequestMatchesProject(detected, resolvedProject)) {
-            return finishBackfill(group);
+            return;
           }
           const detectedReference =
             detected !== null && repository !== null
@@ -304,7 +262,6 @@ export const make = Effect.gen(function* () {
                 samePullRequest(thread.branchPullRequest, branchPullRequest) &&
                 replacement === undefined
               ) {
-                pendingBackfill.delete(thread.id);
                 return null;
               }
               return { thread, branchPullRequest, replacement };
@@ -315,10 +272,7 @@ export const make = Effect.gen(function* () {
                   Effect.logWarning("thread pull request discovery failed", {
                     threadId: thread.id,
                     cause: Cause.pretty(cause),
-                  }).pipe(
-                    Effect.tap(() => Effect.sync(() => failBackfill([thread]))),
-                    Effect.as(null),
-                  ),
+                  }).pipe(Effect.as(null)),
               ),
             ),
           );
@@ -344,7 +298,7 @@ export const make = Effect.gen(function* () {
                 repositoryIdentity: currentIdentity,
               })
             ) {
-              return failBackfill(updates.map((update) => update.thread));
+              return;
             }
           }
 
@@ -355,7 +309,7 @@ export const make = Effect.gen(function* () {
                 // Discovery yields to network I/O; recheck the project at commit to reject deleted projects or changed checkouts.
                 const currentProject = yield* projectStore.getShell(project.id);
                 if (!projectWorkspaceMatchesSnapshot(currentProject, project.workspaceRoot)) {
-                  return failBackfill([thread]);
+                  return;
                 }
                 const uuid = yield* random.uuidV4();
                 yield* orchestrator.dispatch({
@@ -374,7 +328,6 @@ export const make = Effect.gen(function* () {
                   branchPullRequest,
                   ...(replacement === undefined ? {} : { linkedPullRequest: replacement }),
                 });
-                pendingBackfill.delete(thread.id);
               }).pipe(
                 Effect.catchCauseIf(
                   (cause) => !Cause.hasInterruptsOnly(cause),
@@ -382,7 +335,7 @@ export const make = Effect.gen(function* () {
                     Effect.logWarning("thread pull request update failed", {
                       threadId: thread.id,
                       cause: Cause.pretty(cause),
-                    }).pipe(Effect.tap(() => Effect.sync(() => failBackfill([thread])))),
+                    }),
                 ),
               ),
             { discard: true },
@@ -394,7 +347,7 @@ export const make = Effect.gen(function* () {
               Effect.logWarning("thread branch pull request lookup failed", {
                 threadIds: group.map((thread) => thread.id),
                 cause: Cause.pretty(cause),
-              }).pipe(Effect.tap(() => Effect.sync(() => failBackfill(group)))),
+              }),
           ),
         ),
       // Batch concurrent branch lookups into one GitHub GraphQL document.
@@ -460,7 +413,6 @@ export const make = Effect.gen(function* () {
       case "thread.unarchived":
       case "thread.metadata-updated":
         return enqueueThread(event.threadId, false);
-      case "thread.unsettled":
       case "checkpoint.captured":
         return enqueueThread(event.threadId, true);
       case "run.updated":
@@ -490,7 +442,7 @@ export const make = Effect.gen(function* () {
     );
     yield* forkParked(
       Effect.gen(function* () {
-        yield* worker.enqueue({ threadId: null, refresh: false, backfill: true });
+        yield* worker.enqueue({ threadId: null, refresh: false });
         yield* worker.drain;
         yield* Effect.gen(function* () {
           // The sweep only catches pull requests opened outside a turn, which

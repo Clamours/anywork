@@ -1,6 +1,7 @@
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import { scopeThreadRef, scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
+import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { threadPullRequestSearchTerms } from "@t3tools/shared/threadPullRequests";
@@ -20,11 +21,7 @@ import {
 } from "@t3tools/contracts";
 import type { SidebarProjectSortOrder, SidebarThreadSortOrder } from "@t3tools/contracts/settings";
 import type { AsyncResult } from "effect/reactivity";
-import {
-  effectiveSnoozed,
-  hasUnseenRunFailure,
-  type ThreadSnoozeShell,
-} from "@t3tools/client-runtime/state/thread-settled";
+import { hasUnseenRunFailure } from "@t3tools/client-runtime/state/thread-execution";
 import {
   getThreadSortTimestamp,
   planPinnedReorder,
@@ -39,7 +36,6 @@ import { isLatestRunSettled } from "../session-logic";
 import { THREAD_STATUS_TEXT } from "@t3tools/client-runtime/state/thread-activity-announcement";
 import { observeIntersection } from "../lib/observeIntersection";
 import { deadlineAfter, deadlineStore, type ClockStore } from "@t3tools/client-runtime/clock";
-import { useDeadlinePassed } from "../hooks/useDeadline";
 import { legacyProjectCwdPreferenceKey } from "../uiStateStore";
 import { isElectron } from "../env";
 import { shouldShowThreadJumpHintsForModifiers } from "../keybindings";
@@ -49,22 +45,6 @@ import { isModelPickerOpen, subscribeToModelPickerVisibility } from "../modelPic
 import { shortcutModifierStore } from "../shortcutModifierState";
 import { selectThreadTerminalUiState, useTerminalUiStateStore } from "../terminalUiStateStore";
 import { selectActiveRightPanel, useRightPanelStore } from "../rightPanelStore";
-
-export function shouldNavigateAfterThreadPark(input: {
-  readonly threadKey: string;
-  readonly currentThreadKey: string | null;
-  readonly action: "settle" | "snooze";
-  readonly now: string;
-  readonly thread: (ThreadSnoozeShell & Pick<SidebarThreadSummary, "settledOverride">) | null;
-}): boolean {
-  return (
-    input.threadKey === input.currentThreadKey &&
-    input.thread !== null &&
-    (input.action === "settle"
-      ? input.thread.settledOverride === "settled"
-      : effectiveSnoozed(input.thread, { now: input.now }))
-  );
-}
 
 export const THREAD_JUMP_HINT_SHOW_DELAY_MS = 200;
 
@@ -129,37 +109,6 @@ export function setFileDragActive(setActive: (active: boolean) => void, active: 
   fileDragClears.add(setActive);
 }
 
-/**
- * A clock that advances exactly when a snooze wake time passes, so a woken
- * thread leaves the shelf on time without a per-second clock.
- */
-export function useSnoozeWakeClock(
-  threads: ReadonlyArray<{ readonly snoozedUntil?: string | null | undefined }>,
-): number {
-  const [clockMs, setClockMs] = React.useState(() => Date.now());
-  const wakeTimes: number[] = [];
-  let nextWakeAt: number | null = null;
-  for (const thread of threads) {
-    const wakeAt = thread.snoozedUntil == null ? Number.NaN : Date.parse(thread.snoozedUntil);
-    if (!(wakeAt > clockMs)) continue;
-    wakeTimes.push(wakeAt);
-    if (nextWakeAt === null || wakeAt < nextWakeAt) nextWakeAt = wakeAt;
-  }
-  const woke = useDeadlinePassed(nextWakeAt);
-  // Advancing to the latest wake that has passed skips every wake that elapsed
-  // meanwhile, e.g. across a laptop sleep. Stepping one wake at a time would
-  // re-render once per elapsed wake and hit React's limit.
-  if (woke && nextWakeAt !== null) {
-    let nextClockMs = nextWakeAt;
-    for (const wakeAt of wakeTimes) {
-      if (wakeAt > nextClockMs && deadlineStore(wakeAt).getSnapshot()) nextClockMs = wakeAt;
-    }
-    setClockMs(nextClockMs);
-    return nextClockMs;
-  }
-  return clockMs;
-}
-
 // Live status that says the cwd is not a repository means the checkout was removed.
 export function withoutRemovedCheckout<
   T extends { readonly branch: string | null; readonly worktreePath: string | null },
@@ -183,33 +132,19 @@ export function useRetainedValue<T>(key: string | null, value: T | null): T | nu
 export const animateSidebarLayoutChanges: AnimateLayoutChanges = (args) =>
   args.isSorting ? defaultAnimateLayoutChanges(args) : false;
 
-// Snoozed rows cannot accept drops without a wake time. Working rows only drag out as chat context.
+// Working rows only drag out as chat context.
 
-export type SidebarSection = "pinned" | "active" | "working" | "snoozed" | "settled";
-
-export function resolveSidebarThreadSection(input: {
-  readonly snoozed: boolean;
-  readonly settled: boolean;
-  readonly pinned: boolean;
-}): SidebarSection {
-  if (input.snoozed) return "snoozed";
-  if (input.settled) return "settled";
-  if (input.pinned) return "pinned";
-  return "active";
-}
+export type SidebarSection = "pinned" | "active" | "working";
 
 const SIDEBAR_MARKER_PREFIX = "sidebar-marker-";
 
 export type SidebarListMarker =
   | "pinned-header"
   | "active-placeholder"
-  | "settled-placeholder"
   | "pinned-divider"
-  | "working-header"
-  | "snoozed-header"
-  | "settled-header";
+  | "working-header";
 
-export function sidebarMarkerId(marker: SidebarListMarker): string {
+function sidebarMarkerId(marker: SidebarListMarker): string {
   return `${SIDEBAR_MARKER_PREFIX}${marker}`;
 }
 
@@ -217,7 +152,7 @@ export type SidebarListItem =
   | { readonly kind: "thread"; readonly key: string; readonly section: SidebarSection }
   | { readonly kind: "marker"; readonly marker: SidebarListMarker };
 
-export function sidebarListItemId(item: SidebarListItem): string {
+function sidebarListItemId(item: SidebarListItem): string {
   return item.kind === "thread" ? item.key : sidebarMarkerId(item.marker);
 }
 
@@ -228,14 +163,12 @@ function sectionAtSidebarSlot(items: readonly SidebarListItem[], index: number):
     if (item.kind !== "marker") continue;
     if (item.marker === "pinned-divider") section = "active";
     else if (item.marker === "working-header") section = "working";
-    else if (item.marker === "snoozed-header") section = "snoozed";
-    else if (item.marker === "settled-header") section = "settled";
   }
   return section;
 }
 
 type SidebarDropTarget = {
-  readonly section: "pinned" | "active" | "settled";
+  readonly section: "pinned" | "active";
   readonly pinnedOrder: readonly string[];
   readonly activeOrder: readonly string[];
 };
@@ -251,19 +184,14 @@ export function resolveSidebarDropTarget(
   const moved = items.filter((_, index) => index !== activeIndex);
   moved.splice(overIndex, 0, items[activeIndex]!);
   const section = sectionAtSidebarSlot(moved, overIndex);
-  if (section === "working" || section === "snoozed") return null;
+  if (section === "working") return null;
   const pinnedOrder: string[] = [];
   const activeOrder: string[] = [];
   let currentSection: SidebarSection = "pinned";
   for (const item of moved) {
     if (item.kind === "marker") {
       if (item.marker === "pinned-divider") currentSection = "active";
-      else if (
-        item.marker === "working-header" ||
-        item.marker === "snoozed-header" ||
-        item.marker === "settled-header"
-      )
-        break;
+      else if (item.marker === "working-header") break;
     } else if (currentSection === "pinned") pinnedOrder.push(item.key);
     else activeOrder.push(item.key);
   }
@@ -288,23 +216,18 @@ type SidebarThreadDropPlan =
       readonly order: readonly string[] | null;
       readonly assignments: ReadonlyArray<{ readonly id: string; readonly orderKey: string }>;
       readonly unpin: boolean;
-      readonly unsettle: boolean;
-      readonly unsnooze: boolean;
-    }
-  | { readonly kind: "settle" };
+    };
 
-export type SidebarDropVerb = "pin" | "unpin" | "settle" | "unsettle" | "wake";
+export type SidebarDropVerb = "pin" | "unpin";
 
 export function resolveSidebarDropVerb(
   from: SidebarSection,
   to: SidebarSection | null,
 ): SidebarDropVerb | null {
-  if (to === null || to === from || to === "working" || to === "snoozed") return null;
+  if (to === null || to === from || to === "working") return null;
   if (to === "pinned") return "pin";
-  if (to === "settled") return "settle";
   if (from === "pinned") return "unpin";
-  if (from === "settled") return "unsettle";
-  return "wake";
+  return null;
 }
 
 export function resolveSidebarSweepKeys(
@@ -317,17 +240,6 @@ export function resolveSidebarSweepKeys(
   const target = orderedKeys.indexOf(targetKey);
   if (origin === -1 || target === -1) return [];
   return orderedKeys.slice(Math.min(origin, target), Math.max(origin, target) + 1).filter(canApply);
-}
-
-export function sidebarThreadKeyAtY(list: HTMLElement, y: number): string | null {
-  const viewport = list.closest('[data-slot="scroll-area-viewport"]')?.getBoundingClientRect();
-  const visibleY = viewport ? Math.min(Math.max(y, viewport.top), viewport.bottom - 1) : y;
-  let key: string | null = null;
-  for (const row of list.querySelectorAll<HTMLElement>("li[data-thread-item]")) {
-    if (key !== null && row.getBoundingClientRect().top > visibleY) break;
-    key = row.dataset.threadItem ?? null;
-  }
-  return key;
 }
 
 export function resolveSidebarReorderableThreadKeys(input: {
@@ -360,8 +272,6 @@ export function planSidebarThreadDrop(input: {
   readonly activeKey: string;
   readonly activeSection: SidebarSection;
   readonly activePinned?: boolean;
-  readonly activeSettled?: boolean;
-  readonly supportsSettlement?: boolean;
   readonly target: SidebarDropTarget;
   readonly pinnedOrder: readonly string[];
   readonly pinnedKeysById: ReadonlyMap<string, string | null | undefined>;
@@ -375,7 +285,6 @@ export function planSidebarThreadDrop(input: {
     activeKey,
     activeSection,
     activePinned = activeSection === "pinned",
-    activeSettled = activeSection === "settled",
     target,
     pinnedOrder,
     pinnedKeysById,
@@ -385,9 +294,6 @@ export function planSidebarThreadDrop(input: {
     activeReorderableKeys,
   } = input;
   if (activeSection === "working") return { kind: "none" };
-  if (input.supportsSettlement === false && (target.section === "settled" || activeSettled)) {
-    return { kind: "none" };
-  }
   const arrange = (
     order: readonly string[],
     keysById: ReadonlyMap<string, string | null | undefined>,
@@ -433,8 +339,6 @@ export function planSidebarThreadDrop(input: {
               order: null,
               assignments: [],
               unpin: activePinned,
-              unsettle: activeSettled,
-              unsnooze: activeSection === "snoozed",
             };
       }
       const order = target.activeOrder;
@@ -452,12 +356,8 @@ export function planSidebarThreadDrop(input: {
         order,
         assignments,
         unpin: activePinned,
-        unsettle: activeSettled,
-        unsnooze: activeSection === "snoozed",
       };
     }
-    case "settled":
-      return activeSection === "settled" ? { kind: "none" } : { kind: "settle" };
     case "pinned": {
       const order = target.pinnedOrder;
       if (
@@ -484,43 +384,6 @@ export function planSidebarThreadDrop(input: {
       };
     }
   }
-}
-
-export function applySidebarThreadDrop<
-  T extends Pick<
-    SidebarThreadSummary,
-    | "pinnedAt"
-    | "pinOrderKey"
-    | "activeOrderKey"
-    | "snoozedAt"
-    | "snoozedUntil"
-    | "settledAt"
-    | "settledOverride"
-    | "unsettledAt"
-  >,
->(thread: T, section: "pinned" | "active" | "settled", now: string, orderKey?: string): T {
-  const wasSettled = thread.settledOverride === "settled";
-  const awake = { ...thread, snoozedAt: null, snoozedUntil: null };
-  if (section === "settled") {
-    return {
-      ...awake,
-      pinnedAt: null,
-      pinOrderKey: null,
-      activeOrderKey: null,
-      settledOverride: "settled",
-      settledAt: wasSettled ? (thread.settledAt ?? now) : now,
-      unsettledAt: null,
-    };
-  }
-  const resumed = wasSettled
-    ? { ...awake, settledOverride: "active" as const, settledAt: null, unsettledAt: now }
-    : awake;
-  return {
-    ...resumed,
-    pinnedAt: section === "pinned" ? (thread.pinnedAt ?? now) : null,
-    pinOrderKey: section === "pinned" ? (orderKey ?? thread.pinOrderKey) : null,
-    ...(section === "active" && orderKey !== undefined ? { activeOrderKey: orderKey } : {}),
-  };
 }
 
 type SidebarProject = {
@@ -879,7 +742,6 @@ export type SidebarThreadStatus =
 export function shouldRecedeSidebarThread(input: {
   status: SidebarThreadStatus;
   isUnread: boolean;
-  isWoke: boolean;
   isActive: boolean;
   isSelected: boolean;
 }): boolean {
@@ -895,7 +757,7 @@ export function shouldRecedeSidebarThread(input: {
     return true;
   }
   if (input.status === "ready" || input.status === "approval") {
-    return !input.isUnread && !input.isWoke;
+    return !input.isUnread;
   }
   return false;
 }
@@ -1055,9 +917,7 @@ function workThreadActivityMs(thread: WorkSidebarThreadInput): number {
  * Project-centric chat ordering: pinned conversations stay at the top, followed
  * by remaining conversations sorted by latest activity descending.
  */
-export function sortWorkSidebarThreads<T extends WorkSidebarThreadInput>(
-  threads: readonly T[],
-): T[] {
+function sortWorkSidebarThreads<T extends WorkSidebarThreadInput>(threads: readonly T[]): T[] {
   const pinned: T[] = [];
   const regular: T[] = [];
   for (const thread of threads) {
@@ -1167,6 +1027,47 @@ export function sliceWorkSidebarThreads<
   return visible;
 }
 
+/**
+ * Picks an existing non-archived scratch project for starting a Recents chat
+ * when live scratch-environment discovery is unavailable, preferring the
+ * primary environment, then the active thread/draft environment.
+ */
+export function resolveSidebarScratchProject<
+  TProject extends {
+    readonly environmentId: EnvironmentId;
+    readonly workspaceRoot: string;
+    readonly archivedAt?: string | null | undefined;
+    readonly isScratch?: true;
+  },
+>(input: {
+  readonly projects: readonly TProject[];
+  readonly serverConfigs: ReadonlyMap<
+    EnvironmentId,
+    Pick<EnvironmentServerConfig, "scratchWorkspaceRoot">
+  >;
+  readonly primaryEnvironmentId: EnvironmentId | null;
+  readonly fallbackEnvironmentId: EnvironmentId | null;
+}): TProject | null {
+  const scratchProjects = input.projects.filter(
+    (project) =>
+      project.archivedAt == null &&
+      isScratchProject(
+        project,
+        input.serverConfigs.get(project.environmentId)?.scratchWorkspaceRoot,
+      ),
+  );
+  return (
+    (input.primaryEnvironmentId !== null
+      ? scratchProjects.find((project) => project.environmentId === input.primaryEnvironmentId)
+      : undefined) ??
+    (input.fallbackEnvironmentId !== null
+      ? scratchProjects.find((project) => project.environmentId === input.fallbackEnvironmentId)
+      : undefined) ??
+    scratchProjects[0] ??
+    null
+  );
+}
+
 export type SidebarV2TopStatusKind =
   | "approval"
   | "done"
@@ -1175,12 +1076,9 @@ export type SidebarV2TopStatusKind =
   | "input"
   | "request"
   | "waiting"
-  | "woke"
   | "working";
 
-export function firstValidTimestampMs(
-  ...candidates: ReadonlyArray<string | null | undefined>
-): number {
+function firstValidTimestampMs(...candidates: ReadonlyArray<string | null | undefined>): number {
   for (const candidate of candidates) {
     if (candidate == null) continue;
     const parsed = Date.parse(candidate);
@@ -1189,11 +1087,7 @@ export function firstValidTimestampMs(
   return 0;
 }
 
-export { sortActiveThreadsByOrderKey as sortThreadsForSidebar } from "@t3tools/client-runtime/state/thread-sort";
-export {
-  sortInboxThreadsByReturn,
-  sortWorkingThreadsBySend,
-} from "@t3tools/client-runtime/state/thread-inbox";
+export { sortInboxThreadsByReturn } from "@t3tools/client-runtime/state/thread-inbox";
 
 export { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
 export { sortPinnedThreadsByOrderKey as sortPinnedThreadsForSidebar } from "@t3tools/client-runtime/state/thread-sort";
@@ -1352,23 +1246,17 @@ export function resolveThreadStatusPill(input: {
 }
 
 export function getFallbackThreadIdAfterDelete<
-  T extends Pick<
-    Thread,
-    "id" | "projectId" | "createdAt" | "updatedAt" | "settledOverride" | "lineage"
-  > &
+  T extends Pick<Thread, "id" | "projectId" | "createdAt" | "updatedAt" | "lineage"> &
     ThreadSortInput &
-    ThreadSnoozeShell &
     Pick<Thread, "environmentId">,
 >(input: {
   threads: readonly T[];
   deletedThreadId: T["id"];
   sortOrder: SidebarThreadSortOrder;
-  now: string;
   deletedThreadIds?: ReadonlySet<T["id"]>;
   delegatedUnderParent: ReadonlySet<string>;
 }): T["id"] | null {
-  const { deletedThreadId, deletedThreadIds, sortOrder, now, threads, delegatedUnderParent } =
-    input;
+  const { deletedThreadId, deletedThreadIds, sortOrder, threads, delegatedUnderParent } = input;
   const deletedThread = threads.find((thread) => thread.id === deletedThreadId);
   if (!deletedThread) {
     return null;
@@ -1381,8 +1269,6 @@ export function getFallbackThreadIdAfterDelete<
           thread.projectId === deletedThread.projectId &&
           thread.id !== deletedThreadId &&
           !deletedThreadIds?.has(thread.id) &&
-          thread.settledOverride !== "settled" &&
-          !effectiveSnoozed(thread, { now }) &&
           !isShownUnderParent(
             { environmentId: thread.environmentId, threadId: thread.id },
             thread.lineage,

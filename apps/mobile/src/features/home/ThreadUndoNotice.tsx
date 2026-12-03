@@ -84,13 +84,7 @@ export function ThreadUndoNotice(props: { readonly visible: boolean }) {
       pointerEvents="box-none"
     >
       <Toast
-        message={
-          notice.action === "Settled"
-            ? gt("Settled thread")
-            : notice.action === "Snoozed"
-              ? gt("Snoozed thread")
-              : gt("Unpinned thread")
-        }
+        message={gt("Unpinned thread")}
         action={{
           label: gt("Undo"),
           onPress: () => {

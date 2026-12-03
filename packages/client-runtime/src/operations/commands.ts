@@ -103,12 +103,6 @@ export interface DeleteThreadInput extends ThreadCommandInput {
 }
 export type ArchiveThreadInput = ThreadCommandInput;
 export type UnarchiveThreadInput = ThreadCommandInput;
-export type SettleThreadInput = ThreadCommandInput;
-
-export interface UnsettleThreadInput extends ThreadCommandInput {
-  readonly reason: "user";
-  readonly restoreUnsettledAt?: string | null;
-}
 
 export interface PinThreadInput extends ThreadCommandInput {
   readonly orderKey?: string;
@@ -121,14 +115,6 @@ export interface ReorderPinnedThreadInput extends ThreadCommandInput {
 
 export interface ReorderActiveThreadInput extends ThreadCommandInput {
   readonly orderKey: string;
-}
-
-export interface SnoozeThreadInput extends ThreadCommandInput {
-  readonly snoozedUntil: string;
-}
-
-export interface UnsnoozeThreadInput extends ThreadCommandInput {
-  readonly reason: "user";
 }
 
 export interface VisitThreadInput extends ThreadCommandInput {
@@ -494,7 +480,6 @@ function simpleThreadCommand(
   type:
     | "thread.archive"
     | "thread.unarchive"
-    | "thread.settle"
     | "thread.pin"
     | "thread.unpin"
     | "thread.guest-share.close",
@@ -567,12 +552,6 @@ export const unarchiveThread = Effect.fn("EnvironmentCommands.unarchiveThread")(
   return yield* simpleThreadCommand("thread.unarchive", input);
 });
 
-export const settleThread = Effect.fn("EnvironmentCommands.settleThread")(function* (
-  input: SettleThreadInput,
-) {
-  return yield* simpleThreadCommand("thread.settle", input);
-});
-
 export const pinThread = Effect.fn("EnvironmentCommands.pinThread")(function* (
   input: PinThreadInput,
 ) {
@@ -582,20 +561,6 @@ export const pinThread = Effect.fn("EnvironmentCommands.pinThread")(function* (
     commandId,
     threadId: input.threadId,
     ...(input.orderKey === undefined ? {} : { orderKey: input.orderKey }),
-  });
-});
-
-export interface SetThreadAutoSettleInput extends ThreadCommandInput {
-  readonly enabled: boolean;
-}
-export const setThreadAutoSettle = Effect.fn("EnvironmentCommands.setThreadAutoSettle")(function* (
-  input: SetThreadAutoSettleInput,
-) {
-  return yield* dispatch({
-    type: "thread.auto-settle.set",
-    commandId: yield* allocateCommandId(input),
-    threadId: input.threadId,
-    enabled: input.enabled,
   });
 });
 
@@ -626,42 +591,6 @@ export const unpinThread = Effect.fn("EnvironmentCommands.unpinThread")(function
   input: UnpinThreadInput,
 ) {
   return yield* simpleThreadCommand("thread.unpin", input);
-});
-
-export const unsettleThread = Effect.fn("EnvironmentCommands.unsettleThread")(function* (
-  input: UnsettleThreadInput,
-) {
-  return yield* dispatch({
-    type: "thread.unsettle",
-    commandId: yield* allocateCommandId(input),
-    threadId: input.threadId,
-    reason: input.reason,
-    ...(input.restoreUnsettledAt === undefined
-      ? {}
-      : { restoreUnsettledAt: input.restoreUnsettledAt }),
-  });
-});
-
-export const snoozeThread = Effect.fn("EnvironmentCommands.snoozeThread")(function* (
-  input: SnoozeThreadInput,
-) {
-  return yield* dispatch({
-    type: "thread.snooze",
-    commandId: yield* allocateCommandId(input),
-    threadId: input.threadId,
-    snoozedUntil: input.snoozedUntil,
-  });
-});
-
-export const unsnoozeThread = Effect.fn("EnvironmentCommands.unsnoozeThread")(function* (
-  input: UnsnoozeThreadInput,
-) {
-  return yield* dispatch({
-    type: "thread.unsnooze",
-    commandId: yield* allocateCommandId(input),
-    threadId: input.threadId,
-    reason: input.reason,
-  });
 });
 
 export const visitThread = Effect.fn("EnvironmentCommands.visitThread")(function* (
@@ -1021,7 +950,7 @@ export const revertThreadCheckpoint = Effect.fn("EnvironmentCommands.revertThrea
     if (input.checkpointId !== undefined && input.scopeId !== undefined) {
       return yield* dispatch({
         type: "checkpoint.rollback",
-        ...(input.restoreFiles === undefined ? {} : { restoreFiles: input.restoreFiles }),
+        restoreFiles: false,
         commandId: yield* allocateCommandId(input),
         threadId: input.threadId,
         scopeId: CheckpointScopeId.make(input.scopeId),
@@ -1040,9 +969,7 @@ export const revertThreadCheckpoint = Effect.fn("EnvironmentCommands.revertThrea
       );
     if (
       checkpoint === undefined ||
-      // Missing snapshots support conversation rewind only.
-      (checkpoint.status !== "ready" &&
-        !(input.restoreFiles === false && checkpoint.status === "missing"))
+      (checkpoint.status !== "ready" && checkpoint.status !== "missing")
     ) {
       const target =
         input.checkpointId === undefined
@@ -1055,7 +982,7 @@ export const revertThreadCheckpoint = Effect.fn("EnvironmentCommands.revertThrea
     }
     return yield* dispatch({
       type: "checkpoint.rollback",
-      ...(input.restoreFiles === undefined ? {} : { restoreFiles: input.restoreFiles }),
+      restoreFiles: false,
       commandId: yield* allocateCommandId(input),
       threadId: input.threadId,
       scopeId: checkpoint.scopeId,

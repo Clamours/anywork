@@ -20,17 +20,16 @@ import * as Effect from "effect/Effect";
 
 import * as ThreadForkService from "./ThreadForkService.ts";
 
-const sourceThreadId = ThreadId.make("thread:fork-snoozed-source");
-const targetThreadId = ThreadId.make("thread:fork-awake-target");
-const sourceRunId = RunId.make("run:fork-snoozed-source");
+const sourceThreadId = ThreadId.make("thread:fork-source");
+const targetThreadId = ThreadId.make("thread:fork-target");
+const sourceRunId = RunId.make("run:fork-source");
 const providerInstanceId = ProviderInstanceId.make("codex");
 const modelSelection = {
   instanceId: providerInstanceId,
   model: "gpt-5.4",
 } satisfies ModelSelection;
 const sourceCreatedAt = DateTime.makeUnsafe("2026-07-24T09:00:00.000Z");
-const snoozedAt = DateTime.makeUnsafe("2026-07-24T09:05:00.000Z");
-const snoozedUntil = DateTime.makeUnsafe("2026-07-25T09:00:00.000Z");
+const sourceUpdatedAt = DateTime.makeUnsafe("2026-07-24T09:05:00.000Z");
 const forkCreatedAt = DateTime.makeUnsafe("2026-07-24T09:10:00.000Z");
 
 function makeSourceThread(): OrchestrationV2AppThread {
@@ -38,15 +37,15 @@ function makeSourceThread(): OrchestrationV2AppThread {
     createdBy: "user",
     creationSource: "web",
     id: sourceThreadId,
-    projectId: ProjectId.make("project:fork-snooze"),
-    title: "Snoozed source",
+    projectId: ProjectId.make("project:fork-source"),
+    title: "Source thread",
     providerInstanceId,
     modelSelection,
     runtimeMode: "full-access",
     interactionMode: "plan",
     branch: "feature/source",
     worktreePath: "/tmp/source-worktree",
-    activeProviderThreadId: ProviderThreadId.make("provider-thread:fork-snoozed-source"),
+    activeProviderThreadId: ProviderThreadId.make("provider-thread:fork-source"),
     lineage: {
       parentThreadId: null,
       relationshipToParent: null,
@@ -54,13 +53,9 @@ function makeSourceThread(): OrchestrationV2AppThread {
     },
     forkedFrom: null,
     createdAt: sourceCreatedAt,
-    updatedAt: snoozedAt,
+    updatedAt: sourceUpdatedAt,
     archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
     lastVisitedAt: null,
-    snoozedUntil,
-    snoozedAt,
     deletedAt: null,
   };
 }
@@ -72,15 +67,15 @@ function makeSourceRun(status: OrchestrationV2Run["status"]): OrchestrationV2Run
     ordinal: 1,
     providerInstanceId,
     modelSelection,
-    providerThreadId: ProviderThreadId.make("provider-thread:fork-snoozed-source"),
-    userMessageId: MessageId.make("message:fork-snoozed-source"),
+    providerThreadId: ProviderThreadId.make("provider-thread:fork-source"),
+    userMessageId: MessageId.make("message:fork-source"),
     rootNodeId: null,
     activeAttemptId: null,
     status,
     queuePosition: null,
     requestedAt: sourceCreatedAt,
     startedAt: sourceCreatedAt,
-    completedAt: snoozedAt,
+    completedAt: sourceUpdatedAt,
     checkpointId: null,
     contextHandoffId: null,
   };
@@ -105,7 +100,7 @@ function makeSourceProjection(sourceRun: OrchestrationV2Run): OrchestrationV2Thr
     contextHandoffs: [],
     contextTransfers: [],
     visibleTurnItems: [],
-    updatedAt: snoozedAt,
+    updatedAt: sourceUpdatedAt,
   };
 }
 
@@ -124,9 +119,9 @@ const planFork = (
         threadId: sourceThreadId,
         runId: sourceRunId,
       },
-      transferId: ContextTransferId.make("context-transfer:fork-snoozed-source"),
+      transferId: ContextTransferId.make("context-transfer:fork-source"),
       targetThreadId,
-      title: "Awake fork",
+      title: "Forked thread",
       ...options,
       createdBy: "user",
       creationSource: "mobile",
@@ -134,16 +129,14 @@ const planFork = (
     });
   }).pipe(Effect.provide(ThreadForkService.layer));
 
-it.effect("resets a fork's pin, snooze, settle and delegation state but keeps its origin", () =>
+it.effect("resets a fork's pin and delegation state but keeps its origin", () =>
   Effect.gen(function* () {
     const linkOrigin = { sessionId: "mcp-session:fork-source", label: "Linked laptop" };
     const sourceThread: OrchestrationV2AppThread = {
       ...makeSourceThread(),
-      lastSnoozeWakeAt: snoozedAt,
-      pinnedAt: snoozedAt,
+      pinnedAt: sourceUpdatedAt,
       pinOrderKey: "a0",
       activeOrderKey: "a1",
-      autoSettleDisabledAt: snoozedAt,
       delegatedFrom: {
         environmentId: EnvironmentId.make("linked-environment"),
         threadId: ThreadId.make("linked-parent"),
@@ -159,13 +152,9 @@ it.effect("resets a fork's pin, snooze, settle and delegation state but keeps it
       thread: sourceThread,
     });
 
-    assert.isNull(result.targetThread.snoozedUntil);
-    assert.isNull(result.targetThread.snoozedAt);
-    assert.isNull(result.targetThread.lastSnoozeWakeAt);
     assert.isNull(result.targetThread.pinnedAt);
     assert.isNull(result.targetThread.pinOrderKey);
     assert.isNull(result.targetThread.activeOrderKey);
-    assert.isNull(result.targetThread.autoSettleDisabledAt);
     assert.isUndefined(result.targetThread.delegatedFrom);
     assert.equal(result.targetThread.historyOrigin, "v1_import");
     assert.deepEqual(result.targetThread.linkOrigin, linkOrigin);
@@ -196,7 +185,7 @@ it.effect("starts a fork without the source thread's pending title regeneration"
     const sourceRun = makeSourceRun("completed");
     const titleRegeneration = {
       requestId: CommandId.make("command:fork-source-title"),
-      startedAt: snoozedAt,
+      startedAt: sourceUpdatedAt,
     };
     const sourceProjection = {
       ...makeSourceProjection(sourceRun),
@@ -218,7 +207,7 @@ it.effect("preserves pull request context without inheriting any watches", () =>
       failedChecks: ["lint"],
       passed: false,
       passedChecks: [],
-      remarksThrough: DateTime.formatIso(snoozedAt),
+      remarksThrough: DateTime.formatIso(sourceUpdatedAt),
       remarkIds: ["review-1"],
       conflicting: true,
       wakes: 2,
@@ -239,7 +228,7 @@ it.effect("preserves pull request context without inheriting any watches", () =>
             baseBranch: "main",
             isDraft: false,
             updatedAt: null,
-            syncedAt: DateTime.formatIso(snoozedAt),
+            syncedAt: DateTime.formatIso(sourceUpdatedAt),
           },
           stack: {
             kind: "native",

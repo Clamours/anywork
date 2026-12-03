@@ -50,13 +50,7 @@ interface LegacyThreadRow {
   readonly created_at: string;
   readonly updated_at: string;
   readonly archived_at: string | null;
-  readonly settled_override: string | null;
-  readonly settled_at: string | null;
-  readonly unsettled_at: string | null;
-  readonly snoozed_until: string | null;
-  readonly snoozed_at: string | null;
   readonly pinned_at: string | null;
-  readonly auto_settle_disabled_at: string | null;
   readonly pin_order_key: string | null;
   readonly pull_requests_json: string;
   readonly linked_pull_request_json: string | null;
@@ -182,10 +176,6 @@ function interactionModeFor(value: string): OrchestrationV2AppThread["interactio
   return value === "plan" ? "plan" : "default";
 }
 
-function settledOverrideFor(value: string | null): OrchestrationV2AppThread["settledOverride"] {
-  return value === "settled" || value === "active" ? value : null;
-}
-
 // V1 rows can hold unparseable timestamps; fall back to another time rather than fail the import.
 function dateTimeOr(value: string | null, fallback: DateTime.Utc): DateTime.Utc {
   return value === null ? fallback : Option.getOrElse(DateTime.make(value), () => fallback);
@@ -241,13 +231,7 @@ function importedThread(row: LegacyThreadRow, importedAt: DateTime.Utc): Orchest
     createdAt,
     updatedAt,
     archivedAt: nullableDateTime(row.archived_at, updatedAt),
-    settledOverride: settledOverrideFor(row.settled_override),
-    settledAt: nullableDateTime(row.settled_at, updatedAt),
-    unsettledAt: nullableDateTime(row.unsettled_at, updatedAt),
-    snoozedUntil: nullableDateTime(row.snoozed_until, updatedAt),
-    snoozedAt: nullableDateTime(row.snoozed_at, updatedAt),
     pinnedAt: nullableDateTime(row.pinned_at, updatedAt),
-    autoSettleDisabledAt: nullableDateTime(row.auto_settle_disabled_at, updatedAt),
     pinOrderKey: row.pin_order_key?.trim() || null,
     lastVisitedAt: null,
     deletedAt: nullableDateTime(row.deleted_at, updatedAt),
@@ -454,13 +438,7 @@ const make = Effect.gen(function* () {
         thread.created_at,
         thread.updated_at,
         thread.archived_at,
-        thread.settled_override,
-        thread.settled_at,
-        thread.unsettled_at,
-        thread.snoozed_until,
-        thread.snoozed_at,
         thread.pinned_at,
-        thread.auto_settle_disabled_at,
         thread.pin_order_key,
         (SELECT json_group_array(json_object('host', pr.host, 'repository', pr.repository, 'number', pr.number, 'url', pr.url, 'source', pr.source, 'linkedAt', pr.linked_at, 'snapshot', json(pr.snapshot_json), 'stack', json(pr.stack_json))) FROM projection_thread_pull_requests pr WHERE pr.thread_id = thread.thread_id) AS pull_requests_json,
         thread.linked_pull_request_json,
@@ -475,9 +453,6 @@ const make = Effect.gen(function* () {
         ON projection.thread_id = legacy_import.thread_id
       WHERE json_type(projection.payload_json, '$.pinnedAt') IS NULL
          OR json_type(projection.payload_json, '$.pinOrderKey') IS NULL
-         OR json_type(projection.payload_json, '$.snoozedUntil') IS NULL
-         OR json_type(projection.payload_json, '$.snoozedAt') IS NULL
-         OR json_type(projection.payload_json, '$.unsettledAt') IS NULL
          OR json_type(projection.payload_json, '$.linkedPullRequest') IS NULL
          OR json_type(projection.payload_json, '$.pullRequests') IS NULL
          OR json_type(projection.payload_json, '$.branchPullRequest') IS NULL
@@ -494,15 +469,7 @@ const make = Effect.gen(function* () {
       const repaired: OrchestrationV2AppThread = {
         ...current,
         pinnedAt: current.pinnedAt === undefined ? legacy.pinnedAt : current.pinnedAt,
-        autoSettleDisabledAt:
-          current.autoSettleDisabledAt === undefined
-            ? legacy.autoSettleDisabledAt
-            : current.autoSettleDisabledAt,
         pinOrderKey: current.pinOrderKey === undefined ? legacy.pinOrderKey : current.pinOrderKey,
-        snoozedUntil:
-          current.snoozedUntil === undefined ? legacy.snoozedUntil : current.snoozedUntil,
-        snoozedAt: current.snoozedAt === undefined ? legacy.snoozedAt : current.snoozedAt,
-        unsettledAt: current.unsettledAt === undefined ? legacy.unsettledAt : current.unsettledAt,
         linkedPullRequest:
           current.linkedPullRequest === undefined
             ? legacy.linkedPullRequest
@@ -558,13 +525,7 @@ const make = Effect.gen(function* () {
         thread.created_at,
         thread.updated_at,
         thread.archived_at,
-        thread.settled_override,
-        thread.settled_at,
-        thread.unsettled_at,
-        thread.snoozed_until,
-        thread.snoozed_at,
         thread.pinned_at,
-        thread.auto_settle_disabled_at,
         thread.pin_order_key,
         (SELECT json_group_array(json_object('host', pr.host, 'repository', pr.repository, 'number', pr.number, 'url', pr.url, 'source', pr.source, 'linkedAt', pr.linked_at, 'snapshot', json(pr.snapshot_json), 'stack', json(pr.stack_json))) FROM projection_thread_pull_requests pr WHERE pr.thread_id = thread.thread_id) AS pull_requests_json,
         thread.linked_pull_request_json,

@@ -495,31 +495,6 @@ it.live("the agent asks without waiting, and the user links the box after its tu
         { kind: "user_input" },
       );
 
-      for (const secretStatus of ["pending", "saved"] as const) {
-        yield* a.orchestrator.dispatch({
-          type: "secret_request.record",
-          commandId: CommandId.make("command:secret-" + secretStatus),
-          threadId,
-          runId,
-          nodeId: rootNode,
-          turnItemId: TurnItemId.make("turn-item:snoozed-secret"),
-          label: "Credential",
-          reason: "Connect",
-          secretStatus,
-        });
-        if (secretStatus === "pending") {
-          yield* a.orchestrator.dispatch({
-            type: "thread.snooze",
-            commandId: CommandId.make("command:snooze-secret"),
-            threadId,
-            snoozedUntil: "2099-01-01T00:00:00.000Z",
-          });
-          expect((yield* a.projections.getThread(threadId)).snoozedUntil).not.toBeNull();
-        } else {
-          expect((yield* a.projections.getThread(threadId)).snoozedUntil).toBeNull();
-        }
-      }
-
       // The agent ends its turn; the card stays answerable, and the thread still asks.
       yield* endRun(a);
       expect(yield* cardOf(a)).toMatchObject({ status: "waiting", linkStatus: "pending" });
@@ -531,7 +506,6 @@ it.live("the agent asks without waiting, and the user links the box after its tu
           yield* a.orchestrator.getThreadProjection(threadId),
         ).pendingRuntimeRequest,
       ).toMatchObject({ kind: "user_input" });
-      expect(yield* a.projections.getSettlementCandidates(threadId)).toEqual([]);
 
       // Once the user writes in the thread again, the card stops asking but stays answerable.
       const wroteAt = DateTime.add(card.startedAt!, { seconds: 1 });
@@ -566,18 +540,7 @@ it.live("the agent asks without waiting, and the user links the box after its tu
           yield* a.orchestrator.getThreadProjection(threadId),
         ).pendingRuntimeRequest,
       ).toBeNull();
-      expect(
-        (yield* a.projections.getSettlementCandidates(threadId)).map((thread) => thread.id),
-      ).toEqual([threadId]);
       expect(yield* cardOf(a)).toMatchObject({ status: "waiting", linkStatus: "pending" });
-
-      yield* a.orchestrator.dispatch({
-        type: "thread.snooze",
-        commandId: CommandId.make("command:snooze-link"),
-        threadId,
-        snoozedUntil: "2099-01-01T00:00:00.000Z",
-      });
-      expect((yield* a.projections.getThread(threadId)).snoozedUntil).not.toBeNull();
 
       // The user's client mints a code on the box and picks more than the agent suggested.
       const pairing = yield* b.auth.issuePairingCredential();
@@ -586,8 +549,6 @@ it.live("the agent asks without waiting, and the user links the box after its tu
         turnItemId: card.id,
         answer: { type: "link", urls: [b.url], access: "auto", pairingCode: pairing.credential },
       });
-
-      expect((yield* a.projections.getThread(threadId)).snoozedUntil).toBeNull();
 
       const link = yield* a.links.get(box.environmentId);
       expect(Option.getOrUndefined(link)?.access).toBe("auto");
@@ -884,24 +845,6 @@ it.live("archiving the thread closes its open card", () =>
         threadId,
       });
       expect(yield* cardOf(a)).toMatchObject({ status: "cancelled", linkStatus: "cancelled" });
-    }),
-  ),
-);
-
-it.live("settling the thread closes its open card, so it no longer reads as asking", () =>
-  withBoth((a, b) =>
-    Effect.gen(function* () {
-      yield* seedThread(a);
-      yield* a.call({ url: b.url });
-      yield* pendingCard(a);
-      yield* endRun(a);
-      yield* a.orchestrator.dispatch({
-        type: "thread.settle",
-        commandId: CommandId.make("command:settle:laptop"),
-        threadId,
-      });
-      expect(yield* cardOf(a)).toMatchObject({ status: "cancelled", linkStatus: "cancelled" });
-      expect((yield* a.orchestrator.getThreadShell(threadId))?.pendingRuntimeRequest).toBeNull();
     }),
   ),
 );

@@ -93,7 +93,6 @@ describe("createThreadFamilyAtoms", () => {
           projects: [],
           threads: [row("kept")],
           archivedThreads: [],
-          olderSettled: { before: "2026-10-01T00:00:00.000Z", asOfSequence: 4, counts: [] },
         } as OrchestrationV2ShellSnapshot),
         removedAt: new Map([[ThreadId.make("removed"), 9]]),
       }),
@@ -102,13 +101,11 @@ describe("createThreadFamilyAtoms", () => {
     const registry = AtomRegistry.make();
     const merged = () => registry.get(families.snapshotAtom(TARGET.environmentId))?.threads;
     registry.mount(families.snapshotAtom(TARGET.environmentId));
-    // A settled shelf page read at sequence 5: the shell's copy wins, a later removal drops a row.
+    // A page read at sequence 5: the shell's copy wins, a later removal drops a row.
     const page = Atom.make<ReadonlyArray<OrchestrationV2ThreadFamily>>([
       { snapshotSequence: 5, threads: [row("kept", "page copy"), row("old"), row("removed")] },
-      // Read before the latest authoritative snapshot (sequence 4), whose removals it cleared.
-      { snapshotSequence: 3, threads: [row("stale-search-row")] },
     ]);
-    const release = families.mountRows(registry, TARGET.environmentId, "older-settled:page", page);
+    const release = families.mountRows(registry, TARGET.environmentId, "family:page", page);
     expect(merged()?.map(({ id, title }) => [id, title])).toEqual([
       ["kept", "kept"],
       ["old", "old"],

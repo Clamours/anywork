@@ -843,7 +843,6 @@ describe("environment shell synchronization", () => {
         initialConfig: Effect.succeed({
           shellResumeCompletionMarker: true,
           shellThreadFamilies: true,
-          shellOlderSettled: true,
           environment: { serverVersion: "1.0.0", databaseMigration: 70 },
         } as never),
       };
@@ -889,11 +888,8 @@ describe("environment shell synchronization", () => {
       expect(yield* Queue.take(subscribeInputs)).toMatchObject({
         afterSequence: 1,
         omitIdleSubagents: true,
-        omitOlderSettled: true,
       });
-      expect(yield* Ref.get(loadOptions)).toEqual([
-        { omitIdleSubagents: true, omitOlderSettled: true },
-      ]);
+      expect(yield* Ref.get(loadOptions)).toEqual([{ omitIdleSubagents: true }]);
       const loaded = Option.getOrThrow(yield* stateWhere((state) => state.generation > 0));
       expect(loaded.removedAt.size).toBe(0);
 
@@ -928,7 +924,6 @@ describe("environment shell synchronization", () => {
       expect(yield* Queue.take(subscribeInputs)).toMatchObject({
         afterSequence: 5,
         omitIdleSubagents: true,
-        omitOlderSettled: true,
       });
       expect(yield* Ref.get(loadOptions)).toHaveLength(1);
 
@@ -1157,21 +1152,19 @@ describe("environment shell cold start", () => {
     serverVersion: "1.0.0",
     databaseMigration: null,
     omitIdleSubagents: false,
-    omitOlderSettled: false,
   };
   const RECENT_ORIGIN = { ...CURRENT_ORIGIN, snapshotAt: NOW - HOUR };
 
   // A server that names its shell flags in the descriptor, and the matching live config.
   const FAMILY_DESCRIPTOR = {
     serverVersion: "1.0.0",
-    capabilities: { shellThreadFamilies: true, shellOlderSettled: true },
+    capabilities: { shellThreadFamilies: true },
   } as ExecutionEnvironmentDescriptor;
   const FAMILY_CONFIG = {
     shellThreadFamilies: true,
-    shellOlderSettled: true,
     environment: { serverVersion: "1.0.0" },
   };
-  const FAMILY_FLAGS = { omitIdleSubagents: true, omitOlderSettled: true };
+  const FAMILY_FLAGS = { omitIdleSubagents: true };
 
   const makeColdStart = Effect.fn("test.makeColdStartShell")(function* (
     origin: Persistence.ShellCacheOrigin | undefined,
@@ -1415,7 +1408,7 @@ describe("environment shell cold start", () => {
       origin: undefined,
       serverResumes: false,
       config: { environment: { serverVersion: "1.0.0" } },
-      loads: [FAMILY_FLAGS, { omitIdleSubagents: false, omitOlderSettled: false }],
+      loads: [FAMILY_FLAGS, { omitIdleSubagents: false }],
       subscribes: { afterSequence: HTTP_SEQUENCE + 1, knownProjectIdentities: "identities-2" },
     },
   ])(

@@ -17,6 +17,7 @@ import { SortableContext } from "@dnd-kit/sortable";
 import { asLaunchingThread } from "@t3tools/client-runtime/state/thread-inbox";
 import {
   threadRuntimeCanArchive,
+  type EnvironmentProject,
   type EnvironmentThreadShell,
 } from "@t3tools/client-runtime/state/models";
 import {
@@ -28,14 +29,10 @@ import {
 import {
   AuthOrchestrationOperateScope,
   type ContextMenuSource,
-  ProjectId,
   type ScopedThreadRef,
   type ThreadId,
 } from "@t3tools/contracts";
-import {
-  resolveListedAncestorThreadRef,
-  type OlderSettledScope,
-} from "@t3tools/client-runtime/state/threads";
+import { resolveListedAncestorThreadRef } from "@t3tools/client-runtime/state/threads";
 
 import {
   CheckIcon,
@@ -46,6 +43,7 @@ import {
   SettingsIcon,
 } from "lucide-react";
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useReducer,
@@ -95,6 +93,7 @@ import { canTurnThreadIntoProject, useThreadActions } from "../hooks/useThreadAc
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { useOrderWhileOpen } from "../hooks/useOrderWhileOpen";
 import { useProjectPin } from "../hooks/useProjectGroupUpdate";
+import { useScratchProject } from "../hooks/useScratchProject";
 import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
 import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
 import { startNewThreadFromContext } from "../lib/chatThreadActions";
@@ -117,7 +116,6 @@ import { environmentPresentations } from "../state/presentation";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { environmentProjects } from "../state/projects";
 import { threadEnvironment } from "../state/threads";
-import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../state/olderSettledShelf";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { readEnvironmentScope, useEnvironmentScope } from "../state/session";
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -146,6 +144,7 @@ import {
   isTrailingDoubleClick,
   reduceSidebarProjectScopeMenuState,
   resolveAdjacentThreadId,
+  resolveSidebarScratchProject,
   threadShortcutContext,
   useThreadJumpHintsVisible,
 } from "./Sidebar.logic";
@@ -181,6 +180,7 @@ import {
 import { SidebarContent, SidebarGroup, useSidebar } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
+import { SidebarBotsSection } from "./sidebar/SidebarBotsSection";
 import { SidebarWorkNav } from "./sidebar/SidebarWorkNav";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 import {
@@ -250,7 +250,6 @@ const sidebarProviderEntriesAtom = Atom.make((get) => {
 const EMPTY_PROVIDER_ENTRIES: ReadonlyMap<string, SidebarProviderEntry> = new Map();
 const EMPTY_THREADS: readonly EnvironmentThreadShell[] = [];
 const EMPTY_PROJECT_LIMITS: Readonly<Record<string, number>> = {};
-const NOOP = () => {};
 
 const PROJECT_THREADS_INITIAL_COUNT = 5;
 const PROJECT_THREADS_PAGE_COUNT = 20;
@@ -279,7 +278,6 @@ function routeThreadOnly(
 function useSidebarThreads(input: {
   readonly projectScopeKey: string | null;
   readonly scopedProjectKeys: ReadonlySet<string> | null;
-  readonly environmentIds: ReadonlyArray<EnvironmentId>;
   readonly threads: readonly EnvironmentThreadShell[];
   readonly delegatedUnderParent: ReadonlySet<string>;
   readonly routeRowThreadKey: string | null;
@@ -290,7 +288,6 @@ function useSidebarThreads(input: {
   const {
     projectScopeKey,
     scopedProjectKeys,
-    environmentIds,
     threads,
     delegatedUnderParent,
     routeRowThreadKey,
@@ -331,29 +328,10 @@ function useSidebarThreads(input: {
     scopedProjectKeys,
     delegatedUnderParent,
   );
-  const settledVisibleThreads = visibleThreads.filter(
-    (thread) => thread.settledOverride === "settled",
-  );
-
-  // Older auto-settled conversations load seamlessly without a separate Settled triage shelf.
-  const olderSettledShelf = useOlderSettledShelf({
-    scopes: olderSettledScopes(environmentIds, scopedProjectKeys),
-    expanded: true,
-    visibleCount: recentsVisibleCount,
-  });
-  const listedSettledThreads = settledVisibleThreads.filter(olderSettledShelf.isListed);
-  useOlderSettledShelfGrowth(olderSettledShelf, listedSettledThreads);
-
-  const listedVisibleThreads = visibleThreads.filter(
-    (thread) =>
-      thread.settledOverride !== "settled" ||
-      olderSettledShelf.isListed(thread) ||
-      threadShellKey(thread) === routeRowThreadKey,
-  );
 
   const { projectFolders: groupedProjectFolders, standaloneThreads } = partitionWorkSidebarThreads({
     projectGroups: candidateProjectGroups,
-    threads: listedVisibleThreads,
+    threads: visibleThreads,
     isScratchGroup: isScratchSpaceGroup,
   });
 
@@ -382,9 +360,10 @@ function useSidebarThreads(input: {
     recentsVisibleCount,
     routeRowThreadKey,
   );
-  const unloadedOlderCount = olderSettledShelf.unloadedCount(visibleThreads);
-  const hiddenStandaloneCount =
-    Math.max(0, standaloneThreads.length - visibleStandaloneThreads.length) + unloadedOlderCount;
+  const hiddenStandaloneCount = Math.max(
+    0,
+    standaloneThreads.length - visibleStandaloneThreads.length,
+  );
 
   const orderedThreads = [
     ...(projectsSectionExpanded ? projectFolders.flatMap((folder) => folder.visibleThreads) : []),
@@ -393,7 +372,6 @@ function useSidebarThreads(input: {
 
   return {
     searchableThreads: visibleThreads,
-    olderSettledShelf,
     projectFolders,
     standaloneThreads,
     visibleStandaloneThreads,
@@ -420,23 +398,6 @@ function useSidebarThreads(input: {
     orderedThreadKeys: orderedThreads.map(threadShellKey),
     threadByKey: new Map(orderedThreads.map((thread) => [threadShellKey(thread), thread] as const)),
   };
-}
-
-/** The sidebar's scope per environment: the scoped projects there, or every project. */
-function olderSettledScopes(
-  environmentIds: ReadonlyArray<EnvironmentId>,
-  scopedProjectKeys: ReadonlySet<string> | null,
-): ReadonlyArray<OlderSettledScope> {
-  if (scopedProjectKeys === null) {
-    return environmentIds.map((environmentId) => ({ environmentId, projectIds: null }));
-  }
-  return environmentIds.flatMap((environmentId) => {
-    const prefix = `${environmentId}:`;
-    const projectIds = [...scopedProjectKeys].flatMap((key) =>
-      key.startsWith(prefix) ? [ProjectId.make(key.slice(prefix.length))] : [],
-    );
-    return projectIds.length === 0 ? [] : [{ environmentId, projectIds }];
-  });
 }
 
 // Build maps in a hook so the compiler can prove they are frozen and cache them.
@@ -501,6 +462,61 @@ function ProjectScopeRowIcon(props: { isSelected: boolean; children: ReactNode }
     </span>
   );
 }
+
+// Isolated from Sidebar so environment presentation updates do not re-render thread rows.
+const RecentsNewChatButton = memo(function RecentsNewChatButton({
+  fallbackEnvironmentId,
+  existingScratchProject,
+  onStartProjectThread,
+}: {
+  fallbackEnvironmentId: EnvironmentId | null;
+  existingScratchProject: Pick<EnvironmentProject, "environmentId" | "id"> | null;
+  onStartProjectThread: (projectRef: ScopedProjectRef) => void;
+}) {
+  const gt = useGT();
+  const { isMobile, setOpenMobile } = useSidebar();
+  const { scratchEnvironmentId, startScratchThread } = useScratchProject();
+  const scratchTargetEnvironmentId = scratchEnvironmentId(fallbackEnvironmentId);
+
+  if (scratchTargetEnvironmentId === null && existingScratchProject === null) {
+    return null;
+  }
+
+  return (
+    <span className="opacity-65 transition-opacity hover:opacity-100 focus-within:opacity-100">
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Button
+              size="icon-xs"
+              variant="ghost-muted"
+              data-testid="sidebar-recents-new-chat"
+              aria-label={gt("New chat")}
+              onClick={() => {
+                if (isMobile) setOpenMobile(false);
+                if (scratchTargetEnvironmentId !== null) {
+                  void startScratchThread(scratchTargetEnvironmentId);
+                } else if (existingScratchProject !== null) {
+                  onStartProjectThread(
+                    scopeProjectRef(
+                      existingScratchProject.environmentId,
+                      existingScratchProject.id,
+                    ),
+                  );
+                }
+              }}
+            >
+              <PlusIcon className="size-3.5" aria-hidden />
+            </Button>
+          }
+        />
+        <TooltipPopup side="top">
+          <T>New chat</T>
+        </TooltipPopup>
+      </Tooltip>
+    </span>
+  );
+});
 
 function canOperateThreads(
   threads: ReadonlyArray<Pick<SidebarThreadSummary, "environmentId">>,
@@ -901,9 +917,22 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       openProjectSettings(projectGroup);
     },
   );
-  const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
+  const startThreadInProjectRef = useStableCallback((projectRef: ScopedProjectRef) => {
     if (isMobile) setOpenMobile(false);
-    void handleNewThread(scopeProjectRef(group.environmentId, group.id));
+    void handleNewThread(projectRef);
+  });
+  const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
+    startThreadInProjectRef(scopeProjectRef(group.environmentId, group.id));
+  });
+  const recentsScratchFallbackEnvironmentId =
+    newThreadContext.activeThread?.environmentId ??
+    newThreadContext.activeDraftThread?.environmentId ??
+    null;
+  const existingScratchProject = resolveSidebarScratchProject({
+    projects,
+    serverConfigs,
+    primaryEnvironmentId,
+    fallbackEnvironmentId: recentsScratchFallbackEnvironmentId,
   });
   const handleProjectFolderContextMenu = useStableCallback(
     (
@@ -958,7 +987,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
 
   const {
     searchableThreads,
-    olderSettledShelf,
     projectFolders,
     visibleStandaloneThreads,
     hiddenStandaloneCount,
@@ -970,7 +998,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   } = useSidebarThreads({
     projectScopeKey,
     scopedProjectKeys,
-    environmentIds: [...serverConfigs.keys()],
     threads: listedThreads,
     delegatedUnderParent,
     routeRowThreadKey,
@@ -1496,10 +1523,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     }
                   : null,
               isPinned,
-              isSettled: false,
-              autoSettleEnabled: true,
-              isSnoozed: false,
-              canSnoozeNow: false,
               isRegeneratingTitle,
               isRunning: !threadRuntimeCanArchive(thread.runtime),
               canShareWithGuest: appAtomRegistry.get(
@@ -1508,13 +1531,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               canTurnIntoProject: canTurnThreadIntoProject(threadRef),
               canRename: true,
               supports: {
-                settlement: false,
-                autoSettleOptOut: false,
-                snooze: false,
                 pinning: configLoaded,
                 titleRegeneration: configLoaded,
               },
-              snoozePresets: [],
             }),
             position,
             source,
@@ -2067,16 +2086,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           thread={thread}
                           variant={folderRow ? "folder" : "card"}
                           navigationParent={folderRow}
-                          variantAction="settle"
-                          settlementSupported={false}
-                          snoozeSupported={false}
                           pinningSupported={serverConfigs.has(thread.environmentId)}
                           isPinned={thread.pinnedAt != null}
                           dropVerb={null}
                           dragOverPinned={false}
-                          sweepAction={null}
-                          snoozeWakeLabelText={null}
-                          wokeAt={null}
                           isActive={routeRowThreadKey === threadKey}
                           revealRef={routeRowThreadKey === threadKey ? revealActiveRow : undefined}
                           isRouteThread={routeThreadKey === threadKey}
@@ -2108,13 +2121,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           isRenaming={renamingThreadKey === threadKey}
                           renamingTitle={renamingThreadKey === threadKey ? renamingTitle : ""}
                           onContextMenu={handleThreadContextMenu}
-                          onSettle={NOOP}
-                          onActionSweepStart={NOOP}
-                          onUnsettle={NOOP}
-                          onSnooze={NOOP}
-                          onUnsnooze={NOOP}
                           onUnpin={attemptUnpin}
-                          onAcknowledgeWoke={NOOP}
                           onFileDropThreads={handleThreadFileDrop}
                         />
                       );
@@ -2130,6 +2137,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         onNavigateToDraft={navigateToDraft}
                         onDraftContextMenu={handleDraftContextMenu}
                       />,
+                      <SidebarBotsSection key="section-bots" />,
                     ];
 
                     if (projectFolders.length > 0) {
@@ -2243,13 +2251,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         <li
                           key="section-recents"
                           className={cn(
-                            "list-none px-(--sidebar-row-content-inset) pb-0.5",
+                            "flex list-none items-center justify-between gap-1 px-(--sidebar-row-content-inset) pb-0.5",
                             projectFolders.length > 0 ? "pt-4" : "pt-1",
                           )}
                         >
-                          <span className="text-xs font-medium text-sidebar-muted-foreground/75">
+                          <span className="truncate text-xs font-medium text-sidebar-muted-foreground/75">
                             <T>Recents</T>
                           </span>
+                          <RecentsNewChatButton
+                            fallbackEnvironmentId={recentsScratchFallbackEnvironmentId}
+                            existingScratchProject={existingScratchProject}
+                            onStartProjectThread={startThreadInProjectRef}
+                          />
                         </li>,
                       );
                       for (const thread of visibleStandaloneThreads) {
@@ -2261,25 +2274,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             <button
                               type="button"
                               data-sidebar-row="recents:more"
-                              aria-disabled={olderSettledShelf.loading}
-                              onClick={() => {
-                                if (olderSettledShelf.loading) return;
-                                olderSettledShelf.retry();
-                                showMoreRecents();
-                              }}
-                              className="flex h-8.5 w-full cursor-pointer items-center gap-2 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left text-xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring aria-disabled:cursor-default"
+                              onClick={showMoreRecents}
+                              className="flex h-8.5 w-full cursor-pointer items-center gap-2 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left text-xs text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                             >
                               <ChevronDownIcon aria-hidden className="size-3.5 shrink-0" />
-                              {olderSettledShelf.loading
-                                ? gt("Loading")
-                                : olderSettledShelf.failed
-                                  ? gt("Could not load older threads. Retry")
-                                  : gt(
-                                      "{count, plural, one {Show {count} more} other {Show {count} more}}",
-                                      {
-                                        count: Math.min(hiddenStandaloneCount, RECENTS_PAGE_COUNT),
-                                      },
-                                    )}
+                              {gt(
+                                "{count, plural, one {Show {count} more} other {Show {count} more}}",
+                                {
+                                  count: Math.min(hiddenStandaloneCount, RECENTS_PAGE_COUNT),
+                                },
+                              )}
                             </button>
                           </li>,
                         );

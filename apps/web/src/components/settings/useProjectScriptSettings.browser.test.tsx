@@ -71,7 +71,6 @@ const input: NewProjectScriptInput = {
   icon: lint.icon,
   runOnWorktreeCreate: false,
   waitForSetup: false,
-  runOnSettle: false,
   previewUrl: null,
   autoOpenPreview: false,
 };

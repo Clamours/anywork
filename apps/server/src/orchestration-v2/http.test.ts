@@ -72,8 +72,6 @@ const thread = Schema.decodeSync(OrchestrationV2AppThread)({
   createdAt: now,
   updatedAt: now,
   archivedAt: null,
-  settledOverride: null,
-  settledAt: null,
   lastVisitedAt: null,
   deletedAt: null,
 });
@@ -340,27 +338,9 @@ it.effect("exports full history with size, scope, and missing-thread checks", ()
   }),
 );
 
-it.effect("leaves older settled threads out of the HTTP shell only when asked", () =>
+it.effect("resumes from the HTTP shell only when the client cursor is replayable", () =>
   Effect.gen(function* () {
-    const { eventSink, handler } = yield* serveOrchestrationHttp(() => true);
-    yield* eventSink.write({
-      events: Array.from({ length: 26 }, (_, index) => {
-        const id = ThreadId.make(`settled-${index}`);
-        return {
-          id: EventId.make(`create-${id}`),
-          type: "thread.created" as const,
-          threadId: id,
-          occurredAt: now,
-          payload: {
-            ...thread,
-            id,
-            lineage: { ...thread.lineage, rootThreadId: id },
-            settledOverride: "settled" as const,
-            settledAt: DateTime.makeUnsafe(Date.UTC(2026, 8, 1 + index)),
-          },
-        };
-      }),
-    });
+    const { handler } = yield* serveOrchestrationHttp(() => true);
     const shell = (query: string) =>
       Effect.promise(async () => {
         const response = await handler(
@@ -372,25 +352,17 @@ it.effect("leaves older settled threads out of the HTTP shell only when asked", 
           readonly snapshotSequence: number;
           readonly projectIdentities?: string;
           readonly threads: ReadonlyArray<{ readonly id: string }>;
-          readonly olderSettled?: { readonly counts: ReadonlyArray<unknown> };
         };
       });
 
     const full = yield* shell("");
-    expect(full.threads).toHaveLength(27);
-    expect(full.olderSettled).toBeUndefined();
-    const cut = yield* shell("?omitOlderSettled=1");
-    expect(cut.threads.map((row) => row.id).toSorted()).toEqual(
-      [thread.id, ...Array.from({ length: 25 }, (_, index) => `settled-${index + 1}`)].toSorted(),
-    );
-    expect(cut.olderSettled?.counts).toEqual([{ projectId: thread.projectId, count: 1 }]);
-
+    expect(full.threads).toHaveLength(1);
     // A client that holds rows the socket can replay from keeps them; any other cursor reloads.
     expect(full.projectIdentities).toBeTypeOf("string");
     expect(yield* shell(`?resumeFrom=${full.snapshotSequence}`)).toEqual({ resumable: true });
     expect(yield* shell(`?resumeFrom=${full.snapshotSequence - 1}`)).toEqual({ resumable: true });
     for (const cursor of [full.snapshotSequence + 1, "x"]) {
-      expect((yield* shell(`?omitOlderSettled=1&resumeFrom=${cursor}`)).threads).toHaveLength(26);
+      expect((yield* shell(`?resumeFrom=${cursor}`)).threads).toHaveLength(1);
     }
   }),
 );

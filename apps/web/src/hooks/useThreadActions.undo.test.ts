@@ -14,10 +14,6 @@ const commands = vi.hoisted(() => ({
   archive: vi.fn(),
   unarchive: vi.fn(),
   delete: vi.fn(),
-  settle: vi.fn(),
-  unsettle: vi.fn(),
-  snooze: vi.fn(),
-  unsnooze: vi.fn(),
   reorderActive: vi.fn(),
 }));
 const router = vi.hoisted(() => {
@@ -63,8 +59,6 @@ const threadShell = vi.hoisted(() => ({
   pinOrderKey: "a0",
   pinnedAt: null as string | null,
   activeOrderKey: null as string | null,
-  unsettledAt: null as string | null,
-  snoozedUntil: null as string | null,
   projectId: "project",
   environmentId: "undo-env",
   session: null,
@@ -89,14 +83,6 @@ vi.mock("../state/use-atom-command", () => ({
         return commands.unarchive;
       case threadEnvironment.delete:
         return commands.delete;
-      case threadEnvironment.settle:
-        return commands.settle;
-      case threadEnvironment.unsettle:
-        return commands.unsettle;
-      case threadEnvironment.snooze:
-        return commands.snooze;
-      case threadEnvironment.unsnooze:
-        return commands.unsnooze;
       case threadEnvironment.reorderActive:
         return commands.reorderActive;
       default:
@@ -125,8 +111,6 @@ beforeEach(() => {
   router.state.matches[0]!.params = {};
   threadShell.pinnedAt = null;
   threadShell.activeOrderKey = null;
-  threadShell.unsettledAt = null;
-  threadShell.snoozedUntil = null;
   shellLoaded.current = true;
 });
 afterEach(() => {
@@ -137,18 +121,13 @@ afterEach(() => {
 
 describe("concurrent thread action Undo", () => {
   it.each([
-    ["settleThread", "settle", "unsettle", "Settled"],
-    ["snoozeThread", "snooze", "unsnooze", "Snoozed"],
     ["unpinThread", "unpin", "pin", "Unpinned"],
     ["archiveThread", "archive", "unarchive", "Archived"],
   ] as const)(
     "%s retains one undo for concurrent successful requests",
     async (handler, action, inverse, notice) => {
       const actions = useThreadActions();
-      const run = () =>
-        handler === "snoozeThread"
-          ? actions.snoozeThread(target, "2099-01-01T09:00:00.000Z")
-          : actions[handler](target);
+      const run = () => actions[handler](target);
       await Promise.all([run(), run()]);
       expect(commands[action]).toHaveBeenCalledTimes(2);
       expect(useThreadUndoNotice.getState().notice).toMatchObject({ action: notice, count: 1 });
@@ -167,9 +146,8 @@ describe("pin", () => {
 });
 
 describe("unpin Undo", () => {
-  it("restores the original snooze after restoring the pin", async () => {
+  it("restores the pin without re-announcing pinned", async () => {
     threadShell.pinnedAt = "2026-01-01T00:00:00.000Z";
-    threadShell.snoozedUntil = "2030-01-01T09:00:00.000Z";
     await useThreadActions().unpinThread(target);
     vi.mocked(announce).mockClear();
     await currentUndo()();
@@ -178,22 +156,6 @@ describe("unpin Undo", () => {
       environmentId: target.environmentId,
       input: { threadId: target.threadId, orderKey: "a0" },
     });
-    expect(commands.snooze).toHaveBeenCalledExactlyOnceWith({
-      environmentId: target.environmentId,
-      input: { threadId: target.threadId, snoozedUntil: threadShell.snoozedUntil },
-    });
-    expect(commands.pin.mock.invocationCallOrder[0]).toBeLessThan(
-      commands.snooze.mock.invocationCallOrder[0]!,
-    );
-  });
-
-  it("restores the pin without an already expired snooze", async () => {
-    threadShell.pinnedAt = "2026-01-01T00:00:00.000Z";
-    threadShell.snoozedUntil = "2000-01-01T09:00:00.000Z";
-    await useThreadActions().unpinThread(target);
-    await currentUndo()();
-    expect(commands.pin).toHaveBeenCalledOnce();
-    expect(commands.snooze).not.toHaveBeenCalled();
   });
 
   it("ignores an old notice across hook instances and still restores the latest unpin", async () => {
@@ -287,102 +249,6 @@ describe("delete navigation", () => {
   });
 });
 
-describe("settle and snooze Undo", () => {
-  it("un-settles from the notice and expires the Undo after a manual un-settle", async () => {
-    const add = vi.spyOn(toastManager, "add").mockReturnValue("toast");
-    const actions = useThreadActions();
-    await actions.settleThread(target);
-    expect(useThreadUndoNotice.getState().notice).toMatchObject({ action: "Settled", count: 1 });
-    expect(add).not.toHaveBeenCalled();
-    const undo = currentUndo();
-    await actions.unsettleThread(target);
-    await undo();
-    expect(commands.unsettle).toHaveBeenCalledOnce();
-  });
-
-  it("re-pins and re-snoozes a thread that settling had cleared", async () => {
-    const snoozedUntil = "2030-01-01T09:00:00.000Z";
-    threadShell.pinnedAt = "2026-01-01T00:00:00.000Z";
-    threadShell.snoozedUntil = snoozedUntil;
-    const actions = useThreadActions();
-    await actions.settleThread(target);
-    await currentUndo()();
-    expect(commands.unsettle).toHaveBeenCalledOnce();
-    expect(commands.pin).toHaveBeenCalledExactlyOnceWith({
-      environmentId: target.environmentId,
-      input: { threadId: target.threadId, orderKey: "a0" },
-    });
-    expect(commands.snooze).toHaveBeenCalledExactlyOnceWith({
-      environmentId: target.environmentId,
-      input: { threadId: target.threadId, snoozedUntil },
-    });
-  });
-
-  it("puts a manually ordered thread back in its active position", async () => {
-    threadShell.activeOrderKey = "b5";
-    await useThreadActions().settleThread(target);
-    await currentUndo()();
-    expect(commands.unsettle).toHaveBeenCalledOnce();
-    expect(commands.reorderActive).toHaveBeenCalledExactlyOnceWith({
-      environmentId: target.environmentId,
-      input: { threadId: target.threadId, orderKey: "b5" },
-    });
-    expect(commands.unsettle.mock.invocationCallOrder[0]).toBeLessThan(
-      commands.reorderActive.mock.invocationCallOrder[0]!,
-    );
-  });
-
-  it("puts an automatically ordered thread back at its Active anchor", async () => {
-    threadShell.unsettledAt = "2026-01-02T00:00:00.000Z";
-    await useThreadActions().settleThread(target);
-    await currentUndo()();
-    expect(commands.unsettle).toHaveBeenCalledExactlyOnceWith({
-      environmentId: target.environmentId,
-      input: {
-        threadId: target.threadId,
-        reason: "user",
-        restoreUnsettledAt: "2026-01-02T00:00:00.000Z",
-      },
-    });
-    expect(commands.reorderActive).not.toHaveBeenCalled();
-  });
-
-  it("stops settle restoration if restoring the pin fails", async () => {
-    threadShell.pinnedAt = "2026-01-01T00:00:00.000Z";
-    threadShell.snoozedUntil = "2030-01-01T09:00:00.000Z";
-    commands.pin.mockResolvedValue({ _tag: "Failure", cause: Cause.fail(new Error("Pin failed")) });
-    vi.spyOn(toastManager, "add").mockReturnValue("toast");
-    await useThreadActions().settleThread(target);
-    await currentUndo()();
-    expect(commands.unsettle).toHaveBeenCalledOnce();
-    expect(commands.pin).toHaveBeenCalledOnce();
-    expect(commands.snooze).not.toHaveBeenCalled();
-  });
-
-  it("expires an older unpin Undo when the thread is settled", async () => {
-    const actions = useThreadActions();
-    await actions.unpinThread(target);
-    const staleUnpinUndo = currentUndo();
-    await actions.settleThread(target);
-    await staleUnpinUndo();
-    expect(commands.pin).not.toHaveBeenCalled();
-  });
-
-  // regression: #12972 the sidebar undo notice must reverse a snooze
-  it("wakes the thread from the snooze notice", async () => {
-    const add = vi.spyOn(toastManager, "add").mockReturnValue("toast");
-    const actions = useThreadActions();
-    await actions.snoozeThread(target, "2100-01-01T00:00:00.000Z");
-    expect(useThreadUndoNotice.getState().notice).toMatchObject({ action: "Snoozed", count: 1 });
-    expect(add).not.toHaveBeenCalled();
-    await currentUndo()();
-    expect(commands.unsnooze).toHaveBeenCalledExactlyOnceWith({
-      environmentId: target.environmentId,
-      input: { threadId: target.threadId, reason: "user" },
-    });
-  });
-});
-
 describe("archive and delete Undo expiry", () => {
   const otherThread = { environmentId: target.environmentId, threadId: ThreadId.make("other") };
   const otherEnvironment = {
@@ -392,41 +258,32 @@ describe("archive and delete Undo expiry", () => {
   const failure = { _tag: "Failure", cause: Cause.fail(new Error("Request failed")) };
 
   describe.each(["archiveThread", "deleteThread"] as const)("%s", (lifecycle) => {
-    it.each([
-      ["settleThread", "unsettle"],
-      ["snoozeThread", "unsnooze"],
-      ["unpinThread", "pin"],
-    ] as const)(
-      "expires an earlier %s Undo for that thread only, across hook instances",
-      async (handler, inverse) => {
-        const sidebar = useThreadActions();
-        const header = useThreadActions();
-        for (const ref of [otherThread, otherEnvironment, target]) {
-          await (handler === "snoozeThread"
-            ? sidebar.snoozeThread(ref, "2099-01-01T09:00:00.000Z")
-            : sidebar[handler](ref));
-        }
-        const staleUndo = currentUndo();
-        await header[lifecycle](target);
-        await staleUndo();
-        expect(commands[inverse]).toHaveBeenCalledTimes(2);
-        expect(commands[inverse]).not.toHaveBeenCalledWith(
-          expect.objectContaining({
-            environmentId: target.environmentId,
-            input: expect.objectContaining({ threadId: target.threadId }),
-          }),
-        );
-      },
-    );
+    it("expires an earlier unpinThread Undo for that thread only, across hook instances", async () => {
+      const sidebar = useThreadActions();
+      const header = useThreadActions();
+      for (const ref of [otherThread, otherEnvironment, target]) {
+        await sidebar.unpinThread(ref);
+      }
+      const staleUndo = currentUndo();
+      await header[lifecycle](target);
+      await staleUndo();
+      expect(commands.pin).toHaveBeenCalledTimes(2);
+      expect(commands.pin).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          environmentId: target.environmentId,
+          input: expect.objectContaining({ threadId: target.threadId }),
+        }),
+      );
+    });
 
     it("keeps the earlier Undo when the request fails", async () => {
       const actions = useThreadActions();
-      await actions.settleThread(target);
+      await actions.unpinThread(target);
       commands[lifecycle === "archiveThread" ? "archive" : "delete"].mockResolvedValue(failure);
       await actions[lifecycle](target);
-      expect(useThreadUndoNotice.getState().notice).toMatchObject({ action: "Settled" });
+      expect(useThreadUndoNotice.getState().notice).toMatchObject({ action: "Unpinned" });
       await currentUndo()();
-      expect(commands.unsettle).toHaveBeenCalledOnce();
+      expect(commands.pin).toHaveBeenCalledOnce();
     });
   });
 

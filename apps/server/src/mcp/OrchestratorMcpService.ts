@@ -1,5 +1,6 @@
 import {
   CommandId,
+  IsoDateTime,
   type RunId,
   isProviderAvailable,
   MessageId,
@@ -27,6 +28,8 @@ import {
   type OrchestratorMcpRequestSecretResult,
   type OrchestratorMcpDeleteScheduledTaskResult,
   type OrchestratorMcpListScheduledTasksResult,
+  type OrchestratorMcpProposeScheduledTaskInput,
+  type OrchestratorMcpProposeScheduledTaskResult,
   type OrchestratorMcpScheduledTask,
   type OrchestratorMcpScheduleTaskInput,
   type OrchestratorMcpScheduleTaskResult,
@@ -56,6 +59,7 @@ import {
   ProviderRequestKind,
   type RuntimeMode,
   type ScheduledTask,
+  type ScheduledTaskProposal,
   type ScheduledTaskUpsertInput,
   scheduledTaskThreadMode,
   type ServerProvider,
@@ -76,7 +80,6 @@ import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
-import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -89,6 +92,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
+import * as BotStore from "../bots/BotStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   subagentResultForRun,
@@ -113,7 +117,6 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
-import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -196,6 +199,10 @@ export interface OrchestratorMcpServiceShape {
     scope: McpInvocationScope,
     input: OrchestratorMcpScheduleTaskInput,
   ) => Effect.Effect<OrchestratorMcpScheduleTaskResult, OrchestratorMcpFailure>;
+  readonly proposeScheduledTask: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpProposeScheduledTaskInput,
+  ) => Effect.Effect<OrchestratorMcpProposeScheduledTaskResult, OrchestratorMcpFailure>;
   readonly listScheduledTasks: (
     scope: McpInvocationScope,
     input: OrchestratorMcpListScheduledTasksInput,
@@ -879,28 +886,6 @@ function threadTitle(input: {
   return `${detail.slice(0, end)}...`;
 }
 
-function threadSettlement(
-  thread: Pick<OrchestrationV2ThreadShell, "settledOverride" | "settledAt">,
-): Pick<OrchestratorMcpThreadListItem, "settled" | "settledAt"> {
-  const settled = thread.settledOverride === "settled";
-  return {
-    settled,
-    settledAt: settled && thread.settledAt !== null ? DateTime.formatIso(thread.settledAt) : null,
-  };
-}
-
-function threadSnooze(
-  thread: Parameters<typeof isSnoozed>[0],
-  nowMs: number,
-): Pick<OrchestratorMcpThreadListItem, "snoozed" | "snoozedUntil"> {
-  const snoozed = isSnoozed(thread, nowMs);
-  return {
-    snoozed,
-    snoozedUntil:
-      snoozed && thread.snoozedUntil != null ? DateTime.formatIso(thread.snoozedUntil) : null,
-  };
-}
-
 // Provider-internal links (parentTaskId, providerInstanceId) stay out of agent results.
 function threadBackgroundWork(
   thread: Pick<OrchestrationV2ThreadShell, "blockedOnThreadWait" | "pendingBackgroundTasks">,
@@ -980,7 +965,6 @@ function listedThreadStatus(shell: OrchestrationV2ThreadShell) {
 function listItemFromShell(
   scope: McpInvocationScope,
   shell: OrchestrationV2ThreadShell,
-  nowMs: number,
 ): OrchestratorMcpThreadListItem {
   return {
     threadId: shell.id,
@@ -997,8 +981,6 @@ function listItemFromShell(
     interactionMode: shell.interactionMode,
     linkedPullRequest: shell.linkedPullRequest ?? null,
     ...threadPullRequests(shell.pullRequests),
-    ...threadSettlement(shell),
-    ...threadSnooze(shell, nowMs),
     pinned: shell.pinnedAt != null,
     ...threadBackgroundWork(shell),
     parentThreadId: shell.lineage.parentThreadId,
@@ -1016,7 +998,6 @@ function threadDetail(
   runCount: number,
   itemCount: number,
   shell: OrchestrationV2ThreadShell,
-  nowMs: number,
   firstPage: boolean,
 ): OrchestratorMcpThreadDetail {
   const latest = ThreadManagementService.latestRun(projection);
@@ -1065,8 +1046,6 @@ function threadDetail(
       (request) => request.status === "pending",
     ).length,
     archived: projection.thread.archivedAt !== null,
-    ...threadSettlement(projection.thread),
-    ...threadSnooze(shell, nowMs),
     pinned: shell.pinnedAt != null,
     ...threadBackgroundWork(shell),
     createdAt: DateTime.formatIso(projection.thread.createdAt),
@@ -1308,6 +1287,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const botStoreOpt = yield* Effect.serviceOption(BotStore.BotStore);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -2361,9 +2341,12 @@ const make = Effect.gen(function* () {
       const projectId = yield* resolveProjectTarget(parent, input.projectId);
       yield* assertLiveCallerForOtherProject(scope, parent, projectId);
       const project = yield* requireProject(projectId);
+      const callerBotId = scope.thread?.botId ?? null;
+      // Bot routines default to isolated background threads so quiet checks never pollute the DM;
+      // callers can still pass `bindToCurrentThread: true` to explicitly target the DM thread.
       const bindToCurrentThread =
         input.bindToCurrentThread ??
-        (parent !== undefined && parent.thread.projectId === projectId);
+        (callerBotId === null && parent !== undefined && parent.thread.projectId === projectId);
       if (bindToCurrentThread && (parent === undefined || parent.thread.projectId !== projectId)) {
         return yield* failure(
           "invalid_request",
@@ -2379,6 +2362,11 @@ const make = Effect.gen(function* () {
         .slice(0, 80)
         .replace(/[\uD800-\uDBFF]$/, "");
       const title = input.title ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
+      const threadMode = bindToCurrentThread
+        ? input.freshSession === true || (callerBotId !== null && input.freshSession !== false)
+          ? "fresh_session"
+          : "continue"
+        : "new_thread";
       const upsertInput: ScheduledTaskUpsertInput = {
         title,
         prompt: input.prompt,
@@ -2386,11 +2374,13 @@ const make = Effect.gen(function* () {
         schedule: input.schedule,
         projectId,
         threadId: bindToCurrentThread && parent !== undefined ? parent.thread.id : null,
-        threadMode: input.freshSession
-          ? "fresh_session"
-          : bindToCurrentThread
-            ? "continue"
-            : "new_thread",
+        threadMode,
+        ...(callerBotId !== null
+          ? {
+              botId: callerBotId,
+              silentUnlessSent: true,
+            }
+          : {}),
         workspaceStrategy: yield* scheduledTaskWorkspaceStrategy(bindToCurrentThread, projectId),
         modelSelection,
         runtimeMode: limits.runtimeMode,
@@ -2418,9 +2408,106 @@ const make = Effect.gen(function* () {
         );
       return yield* summarizeScheduledTask(scope, { parent, limits }, task);
     }),
+    proposeScheduledTask: Effect.fn("OrchestratorMcpService.proposeScheduledTask")(
+      function* (scope, input) {
+        const { parent, limits } = yield* loadCaller(scope, []);
+        const projectId = yield* resolveProjectTarget(parent, input.projectId);
+        const project = yield* requireProject(projectId);
+        const callerBotId = scope.thread?.botId ?? null;
+        const botName =
+          callerBotId !== null && Option.isSome(botStoreOpt)
+            ? yield* botStoreOpt.value.getById(callerBotId).pipe(
+                Effect.map(Option.map((bot) => bot.name)),
+                Effect.map(Option.getOrUndefined),
+                Effect.orElseSucceed(() => undefined),
+              )
+            : undefined;
+        const bindToCurrentThread =
+          input.bindToCurrentThread ??
+          (callerBotId === null && parent !== undefined && parent.thread.projectId === projectId);
+        if (
+          bindToCurrentThread &&
+          (parent === undefined || parent.thread.projectId !== projectId)
+        ) {
+          return yield* failure(
+            "invalid_request",
+            parent === undefined
+              ? "bindToCurrentThread needs an agent running inside a T3 thread."
+              : "bindToCurrentThread binds to this thread, which belongs to a different project.",
+          );
+        }
+        if (input.schedule.type === "once") {
+          const runAtMs = Date.parse(input.schedule.runAt);
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          if (!Number.isFinite(runAtMs) || runAtMs <= nowMs) {
+            return yield* failure(
+              "invalid_request",
+              "A one-time scheduled task must run at a future time.",
+            );
+          }
+        }
+        const modelSelection =
+          parent?.thread.modelSelection ?? (yield* projectDefaultModelSelection(project));
+        const derivedTitle = (input.prompt.split("\n")[0]?.trim() ?? "")
+          .slice(0, 80)
+          .replace(/[\uD800-\uDBFF]$/, "");
+        const title = input.title ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
+        const threadMode = bindToCurrentThread
+          ? input.freshSession === true || (callerBotId !== null && input.freshSession !== false)
+            ? "fresh_session"
+            : "continue"
+          : "new_thread";
+        const workspaceStrategy = yield* scheduledTaskWorkspaceStrategy(
+          bindToCurrentThread,
+          projectId,
+        );
+        const silentUnlessSent =
+          input.silentUnlessSent !== undefined ? input.silentUnlessSent : callerBotId !== null;
+        const proposalId =
+          input.clientRequestId !== undefined
+            ? String(
+                stableCommandId({
+                  scope,
+                  requestKey: input.clientRequestId,
+                  operation: "propose-scheduled-task",
+                }),
+              )
+            : `proposal:${yield* random.uuidV4()}`;
+        const scheduledTaskProposal: ScheduledTaskProposal = {
+          proposalId,
+          title,
+          prompt: input.prompt,
+          ...(input.rationale !== undefined ? { rationale: input.rationale } : {}),
+          schedule:
+            input.schedule.type === "once"
+              ? {
+                  type: "once",
+                  runAt: DateTime.formatIso(DateTime.makeUnsafe(input.schedule.runAt)),
+                }
+              : input.schedule,
+          projectId,
+          ...(project.title.trim().length > 0 ? { projectName: project.title.trim() } : {}),
+          threadId: bindToCurrentThread && parent !== undefined ? parent.thread.id : null,
+          threadMode,
+          ...(callerBotId !== null ? { botId: callerBotId } : {}),
+          ...(botName !== undefined ? { botName } : {}),
+          ...(silentUnlessSent ? { silentUnlessSent: true } : {}),
+          workspaceStrategy,
+          modelSelection,
+          runtimeMode: limits.runtimeMode,
+          interactionMode: limits.interactionMode,
+        };
+        return {
+          scheduledTaskProposal,
+          message:
+            "Proposed scheduled task card shown to the user for one-click activation. Do not call `schedule_task` unless the user asks you to create it directly.",
+        };
+      },
+    ),
     listScheduledTasks: Effect.fn("OrchestratorMcpService.listScheduledTasks")(
       function* (scope, input) {
         const { parent } = yield* loadCaller(scope, []);
+        const callerBotId = scope.thread?.botId ?? null;
         const projectId = input.projectId ?? parent?.thread.projectId;
         const { tasks } = yield* scheduledTasks
           .list()
@@ -2431,11 +2518,21 @@ const make = Effect.gen(function* () {
           );
         return {
           tasks: tasks
-            .filter(
-              (task) =>
-                (projectId === undefined || task.projectId === projectId) &&
-                (input.scheduledTaskId === undefined || task.id === input.scheduledTaskId),
-            )
+            .filter((task) => {
+              if (input.scheduledTaskId !== undefined && task.id !== input.scheduledTaskId) {
+                return false;
+              }
+              if (input.projectId !== undefined) {
+                return task.projectId === input.projectId;
+              }
+              if (callerBotId !== null) {
+                return (
+                  task.botId === callerBotId ||
+                  (projectId !== undefined && task.projectId === projectId)
+                );
+              }
+              return projectId === undefined || task.projectId === projectId;
+            })
             .map((task) => scheduledTaskSummary(task, false)),
         };
       },
@@ -3406,13 +3503,27 @@ const make = Effect.gen(function* () {
       }
       const listFailure = (error: unknown) =>
         failure("orchestration_error", `Unable to list threads: ${errorMessage(error)}`);
+      const updatedAfterMs =
+        input.updatedAfter === undefined
+          ? null
+          : Option.match(DateTime.make(input.updatedAfter), {
+              onNone: () => null,
+              onSome: (timestamp) => DateTime.toEpochMillis(timestamp),
+            });
+      if (input.updatedAfter !== undefined && updatedAfterMs === null) {
+        return yield* failure(
+          "invalid_request",
+          `updatedAfter must be a valid ISO-8601 timestamp, received: ${input.updatedAfter}`,
+        );
+      }
+      // Capture before reading threads so concurrent updates cannot be missed by the next poll.
+      const checkedAt = IsoDateTime.make(DateTime.formatIso(yield* DateTime.now));
       const projectThreads = yield* threadManagement
         .listProjectThreads({
           projectId: projectId ?? undefined,
           includeSubagents: input.includeSubagents !== false,
         })
         .pipe(Effect.mapError(listFailure));
-      const nowMs = yield* Clock.currentTimeMillis;
       // An empty list is no filter: clients that fill every optional field send `[]`.
       const statuses =
         input.statuses === undefined || input.statuses.length === 0
@@ -3433,20 +3544,15 @@ const make = Effect.gen(function* () {
             )
           : null;
       const candidates = projectThreads
+        .filter((thread) => thread.botOwnership?.role !== "scheduled")
         .filter((thread) => mayBeLiveIds === null || mayBeLiveIds.has(thread.id))
         .filter(
           (thread) =>
-            input.settled === undefined || threadSettlement(thread).settled === input.settled,
+            updatedAfterMs === null || DateTime.toEpochMillis(thread.updatedAt) > updatedAfterMs,
         )
         .filter(
           (thread) =>
             titleContains === undefined || thread.title.toLocaleLowerCase().includes(titleContains),
-        )
-        // Only a snooze that ends later can hold, so the rest skip building a shell.
-        .filter(
-          (thread) =>
-            input.snoozed !== true ||
-            (thread.snoozedUntil != null && DateTime.toEpochMillis(thread.snoozedUntil) > nowMs),
         );
       // Shells are the costly part, so build them only for the threads the page needs.
       const shellsOf = (threads: ReadonlyArray<{ readonly id: ThreadId }>) =>
@@ -3465,16 +3571,14 @@ const make = Effect.gen(function* () {
       const limit = input.limit ?? DEFAULT_THREAD_LIST_LIMIT;
       let page: ReadonlyArray<OrchestrationV2ThreadShell>;
       let total: number;
-      if (statuses === null && input.snoozed === undefined) {
+      if (statuses === null) {
         total = candidates.length;
         page = yield* shellsOf(candidates.slice(cursor, cursor + limit));
       } else {
-        // Status and snooze state are derived from the shell.
-        const filtered = (yield* shellsOf(candidates))
-          .filter((thread) => statuses === null || statuses.has(listedThreadStatus(thread)))
-          .filter(
-            (thread) => input.snoozed === undefined || isSnoozed(thread, nowMs) === input.snoozed,
-          );
+        // Status is derived from the shell.
+        const filtered = (yield* shellsOf(candidates)).filter((thread) =>
+          statuses.has(listedThreadStatus(thread)),
+        );
         total = filtered.length;
         page = filtered.slice(cursor, cursor + limit);
       }
@@ -3482,9 +3586,10 @@ const make = Effect.gen(function* () {
       return {
         projectId,
         currentThreadId: parent?.thread.id ?? null,
-        threads: page.map((shell) => listItemFromShell(scope, shell, nowMs)),
+        threads: page.map((shell) => listItemFromShell(scope, shell)),
         nextCursor,
         total,
+        checkedAt,
       } satisfies OrchestratorMcpThreadListResult;
     }),
     readThread: Effect.fn("OrchestratorMcpService.readThread")(function* (scope, input) {
@@ -3535,7 +3640,6 @@ const make = Effect.gen(function* () {
         runCount,
         timeline.totalItems,
         shell,
-        yield* Clock.currentTimeMillis,
         input.afterPosition === undefined &&
           input.beforePosition === undefined &&
           input.itemId === undefined,

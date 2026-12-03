@@ -19,7 +19,6 @@ import {
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 
 import {
   makeSubagentChildThread,
@@ -32,12 +31,10 @@ import {
 } from "@t3tools/provider-core/server/subagentProjection";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 
-import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
-import { resolveAutoSettlementAt } from "./ThreadSettlementService.ts";
 
-const parentThreadId = ThreadId.make("thread:subagent-snoozed-parent");
-const childThreadId = ThreadId.make("thread:subagent-awake-child");
+const parentThreadId = ThreadId.make("thread:subagent-parent");
+const childThreadId = ThreadId.make("thread:subagent-child");
 const parentProviderInstanceId = ProviderInstanceId.make("codex");
 const childProviderInstanceId = ProviderInstanceId.make("claude");
 const parentModelSelection = {
@@ -49,8 +46,7 @@ const childModelSelection = {
   model: "claude-opus-4-1",
 } satisfies ModelSelection;
 const parentCreatedAt = DateTime.makeUnsafe("2026-07-24T09:00:00.000Z");
-const snoozedAt = DateTime.makeUnsafe("2026-07-24T09:05:00.000Z");
-const snoozedUntil = DateTime.makeUnsafe("2026-07-25T09:00:00.000Z");
+const updatedAt = DateTime.makeUnsafe("2026-07-24T09:05:00.000Z");
 const childCreatedAt = DateTime.makeUnsafe("2026-07-24T09:10:00.000Z");
 
 function makeParentThread(): OrchestrationV2AppThread {
@@ -58,15 +54,15 @@ function makeParentThread(): OrchestrationV2AppThread {
     createdBy: "user",
     creationSource: "web",
     id: parentThreadId,
-    projectId: ProjectId.make("project:subagent-snooze"),
-    title: "Snoozed parent",
+    projectId: ProjectId.make("project:subagent"),
+    title: "Parent thread",
     providerInstanceId: parentProviderInstanceId,
     modelSelection: parentModelSelection,
     runtimeMode: "full-access",
     interactionMode: "plan",
     branch: "feature/source",
     worktreePath: "/tmp/source-worktree",
-    activeProviderThreadId: ProviderThreadId.make("provider-thread:subagent-snoozed-parent"),
+    activeProviderThreadId: ProviderThreadId.make("provider-thread:subagent-parent"),
     lineage: {
       parentThreadId: null,
       relationshipToParent: null,
@@ -74,29 +70,27 @@ function makeParentThread(): OrchestrationV2AppThread {
     },
     forkedFrom: null,
     createdAt: parentCreatedAt,
-    updatedAt: snoozedAt,
+    updatedAt,
     archivedAt: null,
-    settledOverride: null,
-    settledAt: null,
     lastVisitedAt: null,
-    snoozedUntil,
-    snoozedAt,
     deletedAt: null,
     historyOrigin: "v1_import",
   };
 }
 
-it("resets a subagent child's snooze, title job and remote delegation but keeps its workspace", () => {
+it("resets a subagent child's pin, title job and remote delegation but keeps its workspace", () => {
   const parentThread: OrchestrationV2AppThread = {
     ...makeParentThread(),
-    titleRegeneration: { requestId: CommandId.make("command:parent-title"), startedAt: snoozedAt },
+    pinnedAt: parentCreatedAt,
+    pinOrderKey: "a0",
+    titleRegeneration: { requestId: CommandId.make("command:parent-title"), startedAt: updatedAt },
     delegatedFrom: {
       environmentId: EnvironmentId.make("linked-environment"),
       threadId: ThreadId.make("linked-parent"),
       title: "Linked parent",
     },
   };
-  const childProviderThreadId = ProviderThreadId.make("provider-thread:subagent-awake-child");
+  const childProviderThreadId = ProviderThreadId.make("provider-thread:subagent-child");
   const parentNodeId = NodeId.make("node:subagent-parent");
   const childThread = makeSubagentChildThread({
     parentThread,
@@ -105,14 +99,14 @@ it("resets a subagent child's snooze, title job and remote delegation but keeps 
     activeProviderThreadId: childProviderThreadId,
     providerInstanceId: childProviderInstanceId,
     modelSelection: childModelSelection,
-    title: "Awake child",
+    title: "Child thread",
     now: childCreatedAt,
     createdBy: "agent",
     creationSource: "provider",
   });
 
-  assert.isNull(childThread.snoozedUntil);
-  assert.isNull(childThread.snoozedAt);
+  assert.isNull(childThread.pinnedAt);
+  assert.isNull(childThread.pinOrderKey);
   assert.isNull(childThread.titleRegeneration);
   assert.isUndefined(childThread.delegatedFrom);
   assert.equal(childThread.projectId, parentThread.projectId);
@@ -134,82 +128,6 @@ it("resets a subagent child's snooze, title job and remote delegation but keeps 
     nodeId: parentNodeId,
   });
 });
-
-it.effect.each(["provider", "mcp"] as const)(
-  "a %s child does not inherit parent settlement protections and settles once its parent settles",
-  (creationSource) =>
-    Effect.gen(function* () {
-      const store = yield* ProjectionStore.ProjectionStoreV2;
-      const parentThread = {
-        ...makeParentThread(),
-        pinnedAt: parentCreatedAt,
-        pinOrderKey: "a0",
-        autoSettleDisabledAt: parentCreatedAt,
-      };
-      const childThread = makeSubagentChildThread({
-        parentThread,
-        childThreadId,
-        parentNodeId: NodeId.make("node:subagent-parent"),
-        activeProviderThreadId: null,
-        providerInstanceId: childProviderInstanceId,
-        modelSelection: childModelSelection,
-        title: "Child",
-        now: childCreatedAt,
-        createdBy: "agent",
-        creationSource,
-      });
-
-      assert.equal(parentThread.pinnedAt, parentCreatedAt);
-      assert.equal(parentThread.pinOrderKey, "a0");
-      assert.isNull(childThread.pinnedAt);
-      assert.isNull(childThread.pinOrderKey);
-      assert.isNull(childThread.autoSettleDisabledAt);
-
-      for (const thread of [parentThread, childThread]) {
-        yield* store.apply({
-          id: EventId.make(`event:${thread.id}`),
-          type: "thread.created",
-          threadId: thread.id,
-          occurredAt: thread.createdAt,
-          payload: thread,
-        });
-      }
-      const savedParent = yield* store.getThread(parentThreadId);
-      assert.deepEqual(savedParent.pinnedAt, parentCreatedAt);
-      assert.equal(savedParent.pinOrderKey, "a0");
-      assert.deepEqual(savedParent.autoSettleDisabledAt, parentCreatedAt);
-      // A subagent child waits for its parent, so settle the pinned parent first.
-      assert.deepEqual(yield* store.getSettlementCandidates(), []);
-      yield* store.apply({
-        id: EventId.make(`event:${parentThreadId}:settled`),
-        type: "thread.settled",
-        threadId: parentThreadId,
-        occurredAt: childCreatedAt,
-        payload: {
-          ...savedParent,
-          settledOverride: "settled",
-          settledAt: childCreatedAt,
-          pinnedAt: null,
-          pinOrderKey: null,
-        },
-      });
-      const candidates = yield* store.getSettlementCandidates();
-      assert.deepEqual(
-        candidates.map((candidate) => candidate.id),
-        [childThreadId],
-      );
-      const settledAt = resolveAutoSettlementAt({
-        thread: candidates[0]!,
-        pullRequest: null,
-        nowMs: DateTime.toEpochMillis(DateTime.add(childCreatedAt, { days: 4 })),
-        autoSettleAfterDays: 3,
-        autoSettleOnMerge: false,
-      });
-      assert.equal(settledAt && DateTime.formatIso(settledAt), DateTime.formatIso(childCreatedAt));
-    }).pipe(
-      Effect.provide(ProjectionStore.layer.pipe(Layer.provideMerge(SqlitePersistence.layerMemory))),
-    ),
-);
 
 function taskFixture() {
   const projection = ProjectionStore.emptyProjection({

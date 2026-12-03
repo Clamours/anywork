@@ -217,8 +217,6 @@ function threadCreatedEvent(
       createdAt: now,
       updatedAt: now,
       archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
       lastVisitedAt: null,
       deletedAt: null,
     };
@@ -263,6 +261,7 @@ it.effect("takes a hub's reset for an unreset usage_limit, then refreshes the sn
         generateThreadTitle: () => Effect.die("unused"),
         generateReviewGuide: () => Effect.die("unused"),
         generateTranscriptionPostProcessing: () => Effect.die("unused"),
+        generateBotMemoryDistillation: () => Effect.die("unused"),
       },
       snapshot: {
         refreshUsage: Deferred.succeed(refreshed, undefined).pipe(Effect.asVoid),

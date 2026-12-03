@@ -438,8 +438,8 @@ it("an interrupted image-only first send of a new thread says it may not have be
   expect(page.getByText("Copy message", { exact: true }).query()).toBeNull();
 });
 
-it("opens the thread actions menu for an older settled thread the shell leaves out", async () => {
-  const thread = { ...threadWithHistory("older-settled", 1), olderSettled: true as const };
+it("opens the thread actions menu for a thread the shell leaves out", async () => {
+  const thread = { ...threadWithHistory("omitted-thread", 1), omittedFromShell: true as const };
   using _environment = installFakeEnvironment([thread]);
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -454,7 +454,7 @@ it("opens the thread actions menu for an older settled thread the shell leaves o
     // AppRoot brings its own router.
     router: false,
   });
-  await expect.element(page.getByText("older-settled: question 0")).toBeVisible();
+  await expect.element(page.getByText("omitted-thread: question 0")).toBeVisible();
 
   await page.getByRole("button", { name: `Thread actions for ${thread.title}` }).click();
   // Without a bound the poll runs to the test deadline and reports a bare timeout.
@@ -763,7 +763,7 @@ it("selecting a side-chat tab focuses that side chat's composer", async () => {
   const sideChat = (name: string) => ({
     ...threadWithHistory(name, 1),
     sideChatOf: parent.id,
-    olderSettled: true as const,
+    omittedFromShell: true as const,
   });
   const side = sideChat("focus-side");
   const otherSide = sideChat("focus-other-side");
@@ -803,6 +803,83 @@ it("selecting a side-chat tab focuses that side chat's composer", async () => {
   await userEvent.click(screen.getByRole("button", { name: side.title, exact: true }));
   await expect.element(sideEditor).toHaveFocus();
   await expect.element(mainEditor).toHaveTextContent("main draft");
+});
+
+it("selecting assistant text and clicking Side question opens a focused side chat with the quote", async () => {
+  await page.viewport(1400, 900);
+  const thread = threadWithHistory("side-selection", 1);
+  using _environment = installFakeEnvironment([thread], { acceptCommands: true });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  using _focus = { [Symbol.dispose]: startWorkspaceFocus(router) };
+  const answerText = `Answer 0 for ${thread.id}.`;
+  const answer = screen.getByText(answerText);
+  await expect.element(answer).toBeVisible();
+
+  await userEvent.tripleClick(answer);
+  const sideQuestionButton = page.getByRole("button", {
+    name: "Ask a side question about selection",
+  });
+  await expect.element(sideQuestionButton).toBeVisible();
+  await sideQuestionButton.click();
+
+  const sideEditor = screen.getByRole("textbox", { name: "Message Side chat", exact: true });
+  await expect.element(sideEditor).toBeVisible();
+  await expect.element(sideEditor).toHaveFocus();
+  await expect.element(sideEditor).toHaveTextContent(answerText);
+});
+
+it("side question pane shows prefixed heading and reply Add to chat inserts into the main composer", async () => {
+  const parent = threadWithHistory("history-parent", 1);
+  const openSide = {
+    ...threadWithHistory("history-open", 1),
+    sideChatOf: parent.id,
+  };
+  await page.viewport(1400, 900);
+  using _environment = installFakeEnvironment([parent, openSide]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const parentRef = scopeThreadRef(ENVIRONMENT_ID, parent.id);
+  useRightPanelStore.getState().openSideChat(parentRef, openSide.id);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${parent.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  using _focus = { [Symbol.dispose]: startWorkspaceFocus(router) };
+
+  await expect
+    .element(screen.getByRole("heading", { name: `Side question: ${openSide.title}` }))
+    .toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Side question history" }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("button", { name: "Delete side chat" }))
+    .not.toBeInTheDocument();
+
+  const addToChatButton = screen.getByRole("button", { name: "Add to chat", exact: true });
+  await expect.element(addToChatButton).toBeVisible();
+  await addToChatButton.click();
+
+  const mainEditor = screen.getByRole("textbox", { name: `Message ${parent.title}`, exact: true });
+  await expect.element(mainEditor).toHaveFocus();
+  await expect.element(mainEditor).toHaveTextContent(openSide.title);
 });
 
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {

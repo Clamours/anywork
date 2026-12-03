@@ -4,7 +4,6 @@ import {
   pinOrderKeyBetween,
   planPinnedReorder,
 } from "@t3tools/client-runtime/state/thread-sort";
-import { effectiveSnoozed } from "@t3tools/client-runtime/state/thread-settled";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { msg } from "gt-react-native";
 
@@ -15,7 +14,7 @@ export type ThreadMoveDestination =
   | "down"
   | {
       readonly targetId: string | null;
-      readonly section?: "pinned" | "active" | "settled";
+      readonly section?: "pinned" | "active";
       readonly placement: "before" | "after";
     };
 
@@ -24,7 +23,6 @@ export function threadOrderAfterMove(
   movedId: string,
   destination: ThreadMoveDestination,
 ): string[] | null {
-  if (typeof destination === "object" && destination.section === "settled") return null;
   const from = orderedIds.indexOf(movedId);
   if (from < 0 && (typeof destination === "string" || destination.section === undefined))
     return null;
@@ -50,13 +48,7 @@ export function threadOrderAfterMove(
 
 export type OrderRow = Pick<
   EnvironmentThreadShell,
-  | "id"
-  | "environmentId"
-  | "pinOrderKey"
-  | "activeOrderKey"
-  | "createdAt"
-  | "unsettledAt"
-  | "pinnedAt"
+  "id" | "environmentId" | "pinOrderKey" | "activeOrderKey" | "createdAt" | "pinnedAt"
 >;
 
 export interface PendingThreadOrder {
@@ -75,7 +67,7 @@ function rowId(row: OrderRow): string {
 function rowOrder(row: OrderRow, section: PendingThreadOrder["section"]) {
   return {
     key: (section === "pinned" ? row.pinOrderKey : row.activeOrderKey) ?? null,
-    anchor: section === "pinned" ? (row.pinnedAt ?? "") : (row.unsettledAt ?? row.createdAt),
+    anchor: section === "pinned" ? (row.pinnedAt ?? "") : row.createdAt,
   };
 }
 
@@ -274,35 +266,22 @@ export function applyPendingThreadOrder<T extends OrderRow>(
   );
 }
 
-export function threadDropLifecycle(
-  thread: EnvironmentThreadShell,
-  section: "pinned" | "active",
-  now: string,
-) {
-  if (section === "pinned") return { pin: true, unpin: false, unsettle: false, unsnooze: false };
+export function threadDropLifecycle(thread: EnvironmentThreadShell, section: "pinned" | "active") {
+  if (section === "pinned") return { pin: true, unpin: false };
   return {
     pin: false,
     unpin: thread.pinnedAt != null,
-    unsettle: thread.settledOverride === "settled",
-    unsnooze: effectiveSnoozed(thread, { now }),
   };
 }
 
-export type ThreadDragSection = "pinned" | "active" | "snoozed" | "settled";
+export type ThreadDragSection = "pinned" | "active";
 
 export function threadDragAction(
   source: ThreadDragSection,
   destination: ThreadDragSection,
   resolve: MessageResolver = m,
 ) {
-  if (destination === "snoozed") return null;
-  if (destination === "settled")
-    return source === "settled"
-      ? null
-      : resolve(msg("Settle", { $context: "verb, thread action" }));
   if (source === destination) return resolve(msg("Reorder", { $context: "verb, thread action" }));
   if (destination === "pinned") return resolve(msg("Pin", { $context: "verb, thread action" }));
-  if (source === "pinned") return resolve(msg("Unpin", { $context: "verb, thread action" }));
-  if (source === "settled") return resolve(msg("Unsettle", { $context: "verb, thread action" }));
-  return resolve(msg("Unsnooze", { $context: "verb, thread action" }));
+  return resolve(msg("Unpin", { $context: "verb, thread action" }));
 }

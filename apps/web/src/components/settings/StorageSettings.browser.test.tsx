@@ -48,7 +48,6 @@ vi.mock(import("./SettingsScopeContext"), async (original) => ({
           capabilities: {
             storageCleanup: true,
             storageCleanupRun: true,
-            settledWorktreeCleanup: true,
           },
         },
       },
@@ -102,7 +101,6 @@ function setup() {
     storageCleanup: {
       worktreeKeepWhen: "uncommitted-changes",
       worktreeAfterDays: null,
-      worktreeSettledAfterDays: null,
       worktreeOnMerge: false,
       worktreeOnDelete: false,
       worktreeUnchanged: false,
@@ -149,7 +147,7 @@ const deleteButton = (container: HTMLElement) =>
     (button) => button.textContent === "Delete now",
   )!;
 
-it("keeps cleanup disabled when settled retention and all other rules are off", async () => {
+it("keeps cleanup disabled when all rules are off", async () => {
   setup();
   await using screen = await render(panel());
   const button = deleteButton(screen.container);

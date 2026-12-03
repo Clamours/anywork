@@ -4,6 +4,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  BotId,
   DEFAULT_SERVER_SETTINGS,
   ChatImageAttachment,
   CommandId,
@@ -301,7 +302,7 @@ it.effect("a pending question read keeps option previews", () => {
 });
 
 it("bounds public command rejections and redacts internal dispatch causes", () => {
-  const command = { commandId: CommandId.make("mcp-core-command"), commandType: "thread.settle" };
+  const command = { commandId: CommandId.make("mcp-core-command"), commandType: "thread.archive" };
   expect(
     dispatchFailure(new OrchestratorDispatchError({ ...command, cause: "🙂".repeat(1001) }))
       .message,
@@ -1095,6 +1096,145 @@ it.effect("a caller cannot rewrite a scheduled task that runs above its own mode
   ),
 );
 
+it.effect(
+  "propose_scheduled_task returns a validated draft without persisting a scheduled task",
+  () => {
+    const upsertCalls: Array<unknown> = [];
+    const shell = McpToolAccessTestkit.liveThreadShell(threadId);
+    const botId = BotId.make("bot-upstream");
+    const projectId = shell.projectId;
+    const botScope: McpInvocationContext.McpInvocationScope = {
+      ...scope,
+      thread: {
+        ...scope.thread!,
+        botId,
+      },
+    };
+    return Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-12-01T00:00:00Z"));
+      const server = yield* McpServer.McpServer;
+      const call = (args: Record<string, unknown>) =>
+        server
+          .callTool({ name: "propose_scheduled_task", arguments: args })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, botScope),
+            Effect.provideService(McpSchema.McpServerClient, client),
+          );
+
+      const proposed = yield* call({
+        title: "Track upstream releases",
+        prompt: "Check upstream GitHub releases daily and call send_to_user if new versions ship.",
+        rationale: "Keeps your fork ahead of breaking changes.",
+        schedule: { type: "fixed_time", timeOfDay: "09:30", weekdays: [1, 2, 3, 4, 5] },
+        clientRequestId: "track-upstream-v1",
+      });
+      expect(proposed.isError).toBe(false);
+      expect(proposed.structuredContent).toMatchObject({
+        scheduledTaskProposal: {
+          title: "Track upstream releases",
+          prompt:
+            "Check upstream GitHub releases daily and call send_to_user if new versions ship.",
+          rationale: "Keeps your fork ahead of breaking changes.",
+          schedule: { type: "fixed_time", timeOfDay: "09:30", weekdays: [1, 2, 3, 4, 5] },
+          projectId,
+          projectName: "Demo Repo",
+          threadId: null,
+          threadMode: "new_thread",
+          botId,
+          silentUnlessSent: true,
+          workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true },
+        },
+      });
+      expect(upsertCalls).toHaveLength(0);
+
+      // Repeating with the same clientRequestId produces the exact same deterministic proposalId.
+      const retried = yield* call({
+        title: "Track upstream releases",
+        prompt: "Check upstream GitHub releases daily and call send_to_user if new versions ship.",
+        schedule: { type: "fixed_time", timeOfDay: "09:30", weekdays: [1, 2, 3, 4, 5] },
+        clientRequestId: "track-upstream-v1",
+      });
+      expect(
+        (retried.structuredContent as { scheduledTaskProposal?: { proposalId?: string } })
+          ?.scheduledTaskProposal?.proposalId,
+      ).toBe(
+        (proposed.structuredContent as { scheduledTaskProposal?: { proposalId?: string } })
+          ?.scheduledTaskProposal?.proposalId,
+      );
+
+      // Rejects a one-time schedule already in the past.
+      const pastOnce = yield* call({
+        prompt: "Run in the past",
+        schedule: { type: "once", runAt: "2020-01-01T00:00:00Z" },
+      });
+      expect(declaredFailure(pastOnce)).toMatchObject({ code: "invalid_request" });
+      expect(upsertCalls).toHaveLength(0);
+    }).pipe(
+      Effect.provide(
+        McpHttpServer.layerOrchestratorToolkit.pipe(
+          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+          Layer.provide(NodeCrypto.layer),
+          Layer.provide(Layer.mock(ThreadLaunchService.ThreadLaunchService)({})),
+          Layer.provide(
+            Layer.mock(GitVcsDriver.GitVcsDriver)({
+              resolvePrimaryRemoteName: () => Effect.succeed("origin"),
+              resolveDefaultBranchName: () => Effect.succeed("main"),
+              resolveCommit: () => Effect.succeed("abc123" as never),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ThreadManagement.ThreadManagementService)({
+              getThreadShell: () => Effect.succeed(shell),
+              getThreadRecords: () =>
+                Effect.succeed({
+                  thread: {
+                    ...shell,
+                    modelSelection: {
+                      instanceId: ProviderInstanceId.make("codex"),
+                      model: "gpt-5",
+                    },
+                    runtimeMode: "auto",
+                    interactionMode: "default",
+                  },
+                } as never),
+            }),
+          ),
+          Layer.provide(ServerSettings.layerTest()),
+          Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
+          Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
+          Layer.provide(
+            Layer.mock(ScheduledTaskService.ScheduledTaskService)({
+              upsert: (input) =>
+                Effect.sync(() => {
+                  upsertCalls.push(input);
+                  return { task: scheduledTask("unexpected", "auto") } as never;
+                }),
+            }),
+          ),
+          Layer.provide(
+            Layer.mock(ProjectService.ProjectService)({
+              getById: () =>
+                Effect.succeedSome({
+                  id: projectId,
+                  title: "Demo Repo",
+                  workspaceRoot: "/repo",
+                  scripts: [],
+                  createdAt: "2026-12-01T00:00:00.000Z",
+                  updatedAt: "2026-12-01T00:00:00.000Z",
+                } as never),
+            }),
+          ),
+          Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
+          Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
+          Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
+          Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
+          Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
+        ),
+      ),
+    );
+  },
+);
+
 it.effect.each([
   {
     scenario: "explains why a webhook task cannot run manually",
@@ -1588,71 +1728,3 @@ it.effect.each([
     ),
   );
 });
-
-it.effect(
-  "t3_thread_list settled:false with an empty statuses list lists the unsettled threads",
-  () => {
-    const unsettled = McpToolAccessTestkit.liveThreadShell(ThreadId.make("unsettled-thread"));
-    const settled = {
-      ...McpToolAccessTestkit.liveThreadShell(ThreadId.make("settled-thread")),
-      settledOverride: "settled",
-    } as const;
-    return Effect.gen(function* () {
-      const server = yield* McpServer.McpServer;
-      const result = yield* server
-        .callTool({
-          name: "t3_thread_list",
-          arguments: { projectId: unsettled.projectId, settled: false, statuses: [] },
-        })
-        .pipe(
-          Effect.provideService(
-            McpInvocationContext.McpInvocationContext,
-            clientScope("full-access"),
-          ),
-          Effect.provideService(McpSchema.McpServerClient, client),
-        );
-      expect(result.isError).toBe(false);
-      expect(result.structuredContent).toMatchObject({
-        threads: [{ threadId: unsettled.id, settled: false }],
-        total: 1,
-      });
-    }).pipe(
-      Effect.provide(
-        layerOrchestratorToolkit.pipe(
-          Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
-          Layer.provide(NodeCrypto.layer),
-          Layer.provide(
-            Layer.mock(ThreadManagement.ThreadManagementService)({
-              listProjectThreads: () => Effect.succeed([unsettled, settled]),
-              getShellSnapshot: () => Effect.succeed({ threads: [unsettled, settled] } as never),
-            }),
-          ),
-          Layer.provide(ServerSettings.layerTest()),
-          Layer.provide(Layer.mock(ProviderRegistry.ProviderRegistry)({})),
-          Layer.provide(Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({})),
-          Layer.provide(Layer.mock(ScheduledTaskService.ScheduledTaskService)({})),
-          Layer.provide(
-            Layer.mock(ProjectService.ProjectService)({
-              getById: (projectId) =>
-                Effect.succeedSome({
-                  id: projectId,
-                  title: "MCP test",
-                  workspaceRoot: "/repo",
-                  defaultModelSelection: null,
-                  scripts: [],
-                  createdAt: "2026-10-18T00:00:00.000Z",
-                  updatedAt: "2026-10-18T00:00:00.000Z",
-                  deletedAt: null,
-                }),
-            }),
-          ),
-          Layer.provide(Layer.mock(SecretRequests.SecretRequests)({})),
-          Layer.provide(Layer.mock(PeerForwarding.PeerForwarding)({})),
-          Layer.provide(Layer.mock(PeerLinkRequests.PeerLinkRequests)({})),
-          Layer.provide(Layer.mock(PeerLinks.PeerLinks)({})),
-          Layer.provide(Layer.mock(RemoteDelegation.RemoteDelegation)({})),
-        ),
-      ),
-    );
-  },
-);

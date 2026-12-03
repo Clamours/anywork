@@ -21,6 +21,8 @@ import {
   TurnItemId,
 } from "./baseSchemas.ts";
 import {
+  ScheduledTaskProposal,
+  ScheduledTaskProposalSchedule,
   ScheduledTaskRunStatus,
   ScheduledTaskSchedule,
   ScheduledTaskUpsertSchedule,
@@ -365,8 +367,10 @@ export const OrchestratorMcpThreadListInput = Schema.Struct({
     Schema.Array(OrchestratorMcpThreadStatus).check(Schema.isMaxLength(10)),
   ),
   titleContains: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(256))),
-  settled: Schema.optional(Schema.Boolean),
-  snoozed: Schema.optional(Schema.Boolean),
+  updatedAfter: Schema.optional(IsoDateTime).annotate({
+    description:
+      "Only return threads updated strictly after this ISO-8601 timestamp (e.g. a prior checkedAt or newest updatedAt watermark).",
+  }),
   includeSubagents: Schema.optional(Schema.Boolean),
   cursor: Schema.optional(NonNegativeInt),
   limit: Schema.optional(clampedPositiveInt(100)),
@@ -413,10 +417,6 @@ export const OrchestratorMcpThreadListItem = Schema.Struct({
   pullRequests: Schema.optional(Schema.Array(OrchestratorMcpThreadPullRequest)),
   pullRequestCount: Schema.optional(NonNegativeInt),
   openPullRequestCount: Schema.optional(NonNegativeInt),
-  settled: Schema.Boolean,
-  settledAt: Schema.NullOr(IsoDateTime),
-  snoozed: Schema.Boolean,
-  snoozedUntil: Schema.NullOr(IsoDateTime),
   /** Absent from linked environments that predate it. */
   pinned: Schema.optional(Schema.Boolean),
   /** Absent from linked environments that predate it. */
@@ -440,6 +440,8 @@ export const OrchestratorMcpThreadListResult = Schema.Struct({
   threads: Schema.Array(OrchestratorMcpThreadListItem),
   nextCursor: Schema.NullOr(NonNegativeInt),
   total: NonNegativeInt,
+  /** Server timestamp when this list was evaluated; save as `updatedAfter` for the next incremental check. Absent from older linked environments. */
+  checkedAt: Schema.optional(IsoDateTime),
 });
 export type OrchestratorMcpThreadListResult = typeof OrchestratorMcpThreadListResult.Type;
 
@@ -490,10 +492,6 @@ export const OrchestratorMcpThreadDetail = Schema.Struct({
   itemCount: NonNegativeInt,
   pendingRequestCount: NonNegativeInt,
   archived: Schema.Boolean,
-  settled: Schema.Boolean,
-  settledAt: Schema.NullOr(IsoDateTime),
-  snoozed: Schema.Boolean,
-  snoozedUntil: Schema.NullOr(IsoDateTime),
   /** Absent from linked environments that predate it. */
   pinned: Schema.optional(Schema.Boolean),
   /** Absent from linked environments that predate it. */
@@ -761,6 +759,65 @@ export const OrchestratorMcpScheduledTask = Schema.Struct({
   }),
 });
 export type OrchestratorMcpScheduledTask = typeof OrchestratorMcpScheduledTask.Type;
+
+const OrchestratorMcpProposalScheduleFromJsonString = Schema.fromJsonString(
+  ScheduledTaskProposalSchedule,
+).annotate({
+  description: "JSON-text schedule. Prefer the object form.",
+});
+
+const OrchestratorMcpProposalSchedule = Schema.Union([
+  ScheduledTaskProposalSchedule,
+  OrchestratorMcpProposalScheduleFromJsonString,
+]).annotate({
+  description:
+    "Trigger: {type:'interval',everyMs}, {type:'fixed_time',timeOfDay,weekdays?}, or {type:'once',runAt}.",
+});
+
+export const OrchestratorMcpProposeScheduledTaskInput = Schema.Struct({
+  projectId: OrchestratorMcpProjectTarget,
+  prompt: TrimmedNonEmptyString.check(Schema.isMaxLength(3_500)).annotate({
+    description: "Complete self-contained instructions the scheduled task will run.",
+  }),
+  schedule: OrchestratorMcpProposalSchedule,
+  title: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(160)).annotate({
+      description: "Short scannable title shown on the confirmation card.",
+    }),
+  ),
+  rationale: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(500)).annotate({
+      description: "1–2 concise sentences explaining why this recurring check is worth enabling.",
+    }),
+  ),
+  bindToCurrentThread: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Post runs in this thread instead of a new thread per run. Default: false for bots, true in own project otherwise.",
+    }),
+  ),
+  freshSession: Schema.optional(
+    Schema.Boolean.annotate({
+      description: "When bound to one thread, start each run in a fresh provider session.",
+    }),
+  ),
+  silentUnlessSent: Schema.optional(
+    Schema.Boolean.annotate({
+      description:
+        "Run quietly in the background and notify only when `send_to_user` is called. Default: true for bots.",
+    }),
+  ),
+  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+});
+export type OrchestratorMcpProposeScheduledTaskInput =
+  typeof OrchestratorMcpProposeScheduledTaskInput.Type;
+
+export const OrchestratorMcpProposeScheduledTaskResult = Schema.Struct({
+  scheduledTaskProposal: ScheduledTaskProposal,
+  message: Schema.String,
+});
+export type OrchestratorMcpProposeScheduledTaskResult =
+  typeof OrchestratorMcpProposeScheduledTaskResult.Type;
 
 export const OrchestratorMcpScheduleTaskResult = OrchestratorMcpScheduledTask;
 export type OrchestratorMcpScheduleTaskResult = typeof OrchestratorMcpScheduleTaskResult.Type;

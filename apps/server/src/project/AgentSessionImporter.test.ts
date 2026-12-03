@@ -158,8 +158,6 @@ const seedOwner = Effect.fn(function* (
     updatedAt: now,
     archivedAt: lifecycle === "archived" ? now : null,
     deletedAt: lifecycle === "deleted" ? now : null,
-    settledOverride: null,
-    settledAt: null,
     lastVisitedAt: null,
   };
   yield* sink.write({

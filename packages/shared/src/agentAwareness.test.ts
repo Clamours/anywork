@@ -30,7 +30,6 @@ describe("projectThreadAwarenessV2", () => {
         | "pendingBackgroundTasks"
         | "pendingRuntimeRequest"
         | "lineage"
-        | "settledOverride"
       >
     > = {},
   ) => ({
@@ -44,7 +43,6 @@ describe("projectThreadAwarenessV2", () => {
     modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
     status: "running" as const,
     pendingRuntimeRequest: null,
-    settledOverride: null,
     updatedAt,
     ...overrides,
   });
@@ -134,75 +132,6 @@ describe("projectThreadAwarenessV2", () => {
         thread: v2Thread({ status: "cancelled", activityRunStatus: "running" }),
       }),
     ).toMatchObject({ phase: "running", headline: "Agent is working" });
-  });
-
-  it.each([
-    ["completed", "completed", false],
-    ["failed", "failed", false],
-    ["monitor-held", "completed", true],
-  ] as const)("removes settled %s work", (_, status, latestRunBackgroundWake) => {
-    expect(
-      projectThreadAwarenessV2({
-        environmentId: "env-1" as EnvironmentId,
-        project,
-        thread: v2Thread({
-          status,
-          settledOverride: "settled",
-          latestRunBackgroundWake,
-          pendingBackgroundTasks: [{ taskId: "watch", kind: "monitor" }],
-        }),
-      }),
-    ).toBeNull();
-  });
-
-  it.each(["starting", "running", "waiting"] as const)(
-    "keeps settled %s work visible",
-    (status) => {
-      expect(
-        projectThreadAwarenessV2({
-          environmentId: "env-1" as EnvironmentId,
-          project,
-          thread: v2Thread({ status, settledOverride: "settled" }),
-        }),
-      ).toMatchObject({ phase: status === "starting" ? "starting" : "running" });
-    },
-  );
-
-  it.each(["user_input", "command"] as const)(
-    "keeps a settled terminal thread with a pending %s request",
-    (kind) => {
-      expect(
-        projectThreadAwarenessV2({
-          environmentId: "env-1" as EnvironmentId,
-          project,
-          thread: v2Thread({
-            status: "completed",
-            settledOverride: "settled",
-            pendingRuntimeRequest: {
-              id: RuntimeRequestId.make("request-settled"),
-              kind,
-              createdAt: updatedAt,
-            },
-          }),
-        }),
-      ).toMatchObject({
-        phase: kind === "user_input" ? "waiting_for_input" : "waiting_for_approval",
-      });
-    },
-  );
-
-  it("keeps settled work held open by an awaited monitor", () => {
-    expect(
-      projectThreadAwarenessV2({
-        environmentId: "env-1" as EnvironmentId,
-        project,
-        thread: v2Thread({
-          status: "completed",
-          settledOverride: "settled",
-          pendingBackgroundTasks: [{ taskId: "watch", kind: "monitor", awaited: true }],
-        }),
-      }),
-    ).toMatchObject({ phase: "running" });
   });
 
   it.each([

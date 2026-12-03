@@ -5,8 +5,7 @@
     {
       "name": "Dev",
       "command": "vp run dev",
-      "icon": "play",
-      "stopOnSettle": true
+      "icon": "play"
     },
     {
       "name": "Setup Worktree",

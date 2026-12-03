@@ -61,8 +61,6 @@ function records(
       createdAt: at(-MINUTE_MS),
       updatedAt: at(),
       archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
       lastVisitedAt: at(),
       deletedAt: null,
     },

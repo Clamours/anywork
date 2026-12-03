@@ -284,11 +284,7 @@ it.effect("inherited history stops at a missing fork ancestor", () =>
       createdAt: now,
       updatedAt: now,
       archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
       lastVisitedAt: null,
-      snoozedUntil: null,
-      snoozedAt: null,
       deletedAt: null,
     };
     const items = yield* ContextHandoffService.readInheritedHandoffItems(

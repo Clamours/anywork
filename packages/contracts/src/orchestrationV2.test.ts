@@ -495,8 +495,6 @@ describe("thread open stats", () => {
       createdAt: "2026-10-01T00:00:00.000Z",
       updatedAt: "2026-10-01T00:00:00.000Z",
       archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
       deletedAt: null,
     };
     const decode = Schema.decodeUnknownSync(OrchestrationV2ThreadShellJson);

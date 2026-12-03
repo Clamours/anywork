@@ -24,7 +24,7 @@ export type DuoControlState = {
  * the incoming one's orientation, so an unsettled screen's orientation does not say how the
  * phone is held. Stands such as Tent can also rest unsettled on the cover.
  */
-export function duoScreenSettled(screen: Pick<DeviceScreenSize, "screenId" | "hingeAngle">) {
+function duoScreenSettled(screen: Pick<DeviceScreenSize, "screenId" | "hingeAngle">) {
   const angle = screen.hingeAngle ?? (screen.screenId === 1 ? 0 : 180);
   return (screen.screenId === 1) === (angle === 0);
 }

@@ -188,7 +188,6 @@ export const SHOWCASE_THREADS = [
       "Keep hydration errors precise, but make the development copy unexpectedly delightful.",
     response:
       "The diagnostics still lead with the exact mismatch and component stack. A tiny optional haiku now closes the expanded explanation.",
-    snoozeMinutes: 90,
   },
   {
     id: "beautiful-boot",
@@ -211,7 +210,6 @@ export const SHOWCASE_THREADS = [
     request: "Make delayed work easier to follow without adding noise to the scheduler trace.",
     response:
       "Delayed work now carries a concise reason through the trace, so the wait is legible without changing scheduling behavior.",
-    snoozeMinutes: 8 * 60,
   },
   {
     id: "handoff-haptics",
@@ -219,7 +217,6 @@ export const SHOWCASE_THREADS = [
     title: "Tune the handoff haptics",
     branch: "feat/handoff-haptics",
     minutesAgo: 5 * 60,
-    settled: true,
     request: "Give the desktop-to-phone handoff a haptic that lands with the animation.",
     response:
       "The handoff now taps once as the thread lands and stays silent on failure, so the phone never celebrates a handoff that did not happen.",
@@ -230,7 +227,6 @@ export const SHOWCASE_THREADS = [
     title: "Stream the shell before the data",
     branch: "feat/streaming-shell",
     minutesAgo: 28 * 60,
-    settled: true,
     request: "Get the app shell painted before any data request resolves.",
     response:
       "The shell now flushes on first byte and the data boundaries hydrate underneath it, so the first paint no longer waits on the slowest query.",
@@ -241,7 +237,6 @@ export const SHOWCASE_THREADS = [
     title: "Make the OOM killer explain itself",
     branch: "feat/quieter-oom",
     minutesAgo: 2 * 24 * 60,
-    settled: true,
     request: "Make out-of-memory kills legible without adding a single allocation to the hot path.",
     response:
       "Kills now report the winning heuristic and the runner-up alongside the usual dump, assembled entirely from data the path already had.",
@@ -334,30 +329,20 @@ function insertThread(
     readonly branch: string;
     readonly minutesAgo: number;
     readonly state?: "working" | "approval" | "plan";
-    readonly settled?: boolean;
-    readonly snoozeMinutes?: number;
     readonly workspaceRoot: string;
   },
 ): void {
   const turnId = `${input.id}-turn`;
   const updatedAt = minutesBefore(now, input.minutesAgo);
   const isWorking = input.state === "working";
-  const snoozedUntil =
-    input.snoozeMinutes === undefined
-      ? null
-      : new Date(now + input.snoozeMinutes * 60_000).toISOString();
-  const snoozedAt =
-    input.snoozeMinutes === undefined
-      ? null
-      : minutesBefore(now, Math.max(1, Math.floor(input.minutesAgo / 2)));
   database
     .prepare(
       `INSERT INTO projection_threads (
         thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode,
         branch, worktree_path, latest_turn_id, latest_user_message_at, pending_approval_count,
         pending_user_input_count, has_actionable_proposed_plan, created_at, updated_at,
-        archived_at, deleted_at, settled_override, settled_at, snoozed_until, snoozed_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, NULL, ?, ?, ?, ?)`,
+        archived_at, deleted_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, NULL, NULL)`,
     )
     .run(
       input.id,
@@ -374,10 +359,6 @@ function insertThread(
       input.state === "plan" ? 1 : 0,
       minutesBefore(now, input.minutesAgo + 120),
       updatedAt,
-      input.settled ? "settled" : null,
-      input.settled ? updatedAt : null,
-      snoozedUntil,
-      snoozedAt,
     );
   database
     .prepare(
@@ -398,8 +379,6 @@ const SEEDED_V1_TABLES = [
 
 const SEEDED_PROJECTION_TABLES = [...SEEDED_V1_TABLES, "projection_projects"] as const;
 
-const SEEDED_THREAD_COLUMNS = ["snoozed_until", "snoozed_at"] as const;
-
 function hasSeedableSchema(dbPath: string): boolean {
   let database: NodeSqlite.DatabaseSync;
   try {
@@ -413,13 +392,7 @@ function hasSeedableSchema(dbPath: string): boolean {
         `SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'table' AND name IN (${SEEDED_PROJECTION_TABLES.map(() => "?").join(", ")})`,
       )
       .get(...SEEDED_PROJECTION_TABLES) as { count: number };
-    if (tableCount.count !== SEEDED_PROJECTION_TABLES.length) return false;
-
-    const threadColumns = database.prepare("PRAGMA table_info(projection_threads)").all() as Array<{
-      name: string;
-    }>;
-    const threadColumnNames = new Set(threadColumns.map((column) => column.name));
-    return SEEDED_THREAD_COLUMNS.every((column) => threadColumnNames.has(column));
+    return tableCount.count === SEEDED_PROJECTION_TABLES.length;
   } catch {
     return false;
   } finally {

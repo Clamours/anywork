@@ -6,6 +6,7 @@ import {
   ContextTransferId,
   EnvironmentId,
   GitCommandError,
+  IsoDateTime,
   isLiveSubagentShell,
   MessageId,
   NodeId,
@@ -5242,17 +5243,10 @@ describe("OrchestratorMcpService thread list", () => {
     capabilities: new Set(["orchestration"]),
     issuedAt: 1,
   };
-  const shell = (
-    id: string,
-    projectId: string,
-    snoozed: boolean,
-    waiting = false,
-    pinned = false,
-  ) => ({
+  const shell = (id: string, projectId: string, waiting = false, pinned = false) => ({
     ...liveThreadShell(ThreadId.make(id)),
     projectId: ProjectId.make(projectId),
     status: "completed" as const,
-    snoozedUntil: snoozed ? DateTime.makeUnsafe("2099-01-01T00:00:00Z") : null,
     pinnedAt: pinned ? DateTime.makeUnsafe("2026-01-01T00:00:00Z") : null,
     blockedOnThreadWait: waiting,
     pendingBackgroundTasks: waiting
@@ -5270,23 +5264,18 @@ describe("OrchestratorMcpService thread list", () => {
       : [],
   });
   const shells = [
-    shell("thread:a-snoozed", "project:a", true),
-    shell("thread:a-awake", "project:a", false),
-    shell("thread:b-snoozed", "project:b", true, true, true),
+    shell("thread:a-one", "project:a"),
+    shell("thread:a-two", "project:a"),
+    shell("thread:b-pinned", "project:b", true, true),
     {
-      ...shell("thread:a-awaiting-command", "project:a", false),
+      ...shell("thread:a-awaiting-command", "project:a"),
       activityRunStatus: null,
       pendingBackgroundTasks: [
         { taskId: "sleep-600", kind: "command" as const, awaited: true as const },
       ],
     },
     {
-      ...shell("thread:c-settled", "project:c", false),
-      settledOverride: "settled" as const,
-      settledAt: DateTime.makeUnsafe("2026-01-02T00:00:00Z"),
-    },
-    {
-      ...shell("thread:c-awaiting-command", "project:c", false),
+      ...shell("thread:c-awaiting-command", "project:c"),
       activityRunStatus: null,
       pendingBackgroundTasks: [
         { taskId: "sleep-600", kind: "command" as const, awaited: true as const },
@@ -5349,41 +5338,41 @@ describe("OrchestratorMcpService thread list", () => {
     ),
   );
 
-  it.effect("lists snoozed threads across every project with allProjects", () =>
+  it.effect("lists threads across every project with allProjects", () =>
     Effect.gen(function* () {
       const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
       const listed = yield* mcp.listThreads(client, {
         allProjects: true,
         projectId: ProjectId.make("project:a"),
-        snoozed: true,
       });
       assert.equal(listed.projectId, null);
       assert.deepStrictEqual(
         listed.threads.map((thread) => [thread.threadId, thread.projectId]),
         [
-          ["thread:a-snoozed", "project:a"],
-          ["thread:b-snoozed", "project:b"],
+          ["thread:a-one", "project:a"],
+          ["thread:a-two", "project:a"],
+          ["thread:b-pinned", "project:b"],
+          ["thread:a-awaiting-command", "project:a"],
+          ["thread:c-awaiting-command", "project:c"],
         ],
       );
       assert.deepStrictEqual(
         listed.threads.map((thread) => thread.pinned),
-        [false, true],
+        [false, false, true, false, false],
       );
+      const pinnedThread = listed.threads.find((thread) => thread.threadId === "thread:b-pinned");
       assert.deepStrictEqual(
-        listed.threads.map((thread) => [thread.blockedOnThreadWait, thread.pendingBackgroundTasks]),
+        [pinnedThread?.blockedOnThreadWait, pinnedThread?.pendingBackgroundTasks],
         [
-          [false, []],
+          true,
           [
-            true,
-            [
-              {
-                taskId: "task-subagent",
-                kind: "subagent",
-                description: "Review the diff",
-                childThreadId: ThreadId.make("thread:b-child"),
-              },
-              { taskId: "task-tests", kind: "command", awaited: true },
-            ],
+            {
+              taskId: "task-subagent",
+              kind: "subagent",
+              description: "Review the diff",
+              childThreadId: ThreadId.make("thread:b-child"),
+            },
+            { taskId: "task-tests", kind: "command", awaited: true },
           ],
         ],
       );
@@ -5457,6 +5446,96 @@ describe("OrchestratorMcpService thread list", () => {
       assert.equal(error.code, "target_required");
       assert.include(error.message, "allProjects");
     }).pipe(Effect.provide(service)),
+  );
+});
+
+describe("OrchestratorMcpService thread list updatedAfter cursor", () => {
+  const client: McpInvocationScope = {
+    environmentId: EnvironmentId.make("environment:mcp-list-cursor"),
+    requestNamespace: "client:mcp-list-cursor",
+    thread: undefined,
+    client: { sessionId: "mcp-list-cursor", label: "Bot Patrol", access: "full-access" },
+    capabilities: new Set(["orchestration"]),
+    issuedAt: 0,
+  };
+  const threadWithUpdatedAt = (id: string, projectId: string, updatedAt: string) => ({
+    ...liveThreadShell(ThreadId.make(id)),
+    projectId: ProjectId.make(projectId),
+    status: "completed" as const,
+    updatedAt: DateTime.makeUnsafe(updatedAt),
+  });
+  const shells = [
+    threadWithUpdatedAt("thread:newest", "project:b", "2026-11-30T12:00:00.000Z"),
+    threadWithUpdatedAt("thread:boundary", "project:a", "2026-11-30T10:00:00.000Z"),
+    threadWithUpdatedAt("thread:older", "project:a", "2026-11-30T08:00:00.000Z"),
+  ];
+  const shellRequests: Array<ReadonlyArray<ThreadId>> = [];
+  const service = layerOrchestratorService.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        NodeCrypto.layer,
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          listProjectThreads: (input) =>
+            Effect.succeed(
+              shells.filter(
+                (thread) => input.projectId === undefined || thread.projectId === input.projectId,
+              ),
+            ),
+          listActiveShellIndex: () => Effect.succeed([]),
+          getShellSnapshot: (options) => {
+            const threadIds = options?.threadIds ?? shells.map((thread) => thread.id);
+            shellRequests.push(threadIds);
+            return Effect.succeed({
+              threads: shells.filter((thread) => threadIds.includes(thread.id)),
+            } as never);
+          },
+        }),
+        ServerSettings.layerTest(),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+        Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+          list: () => Effect.succeed([]),
+        }),
+        Layer.mock(ProjectService.ProjectService)({
+          getById: () => Effect.succeedNone,
+        }),
+        Layer.mock(SecretRequests.SecretRequests)({}),
+        Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+        Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+      ),
+    ),
+  );
+
+  it.effect(
+    "filters strictly after updatedAfter before loading shells and returns a checkedAt watermark",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(Date.parse("2026-11-30T12:30:00.000Z"));
+        const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+        shellRequests.length = 0;
+
+        const incremental = yield* mcp.listThreads(client, {
+          allProjects: true,
+          updatedAfter: IsoDateTime.make("2026-11-30T10:00:00.000Z"),
+        });
+        assert.deepStrictEqual(
+          incremental.threads.map((thread) => thread.threadId),
+          [ThreadId.make("thread:newest")],
+        );
+        assert.equal(incremental.total, 1);
+        assert.equal(incremental.checkedAt, IsoDateTime.make("2026-11-30T12:30:00.000Z"));
+        assert.deepStrictEqual(shellRequests, [[ThreadId.make("thread:newest")]]);
+
+        // Polling again with the returned checkedAt watermark skips every existing thread without loading shells.
+        shellRequests.length = 0;
+        const followUp = yield* mcp.listThreads(client, {
+          allProjects: true,
+          updatedAfter: incremental.checkedAt,
+        });
+        assert.deepStrictEqual(followUp.threads, []);
+        assert.equal(followUp.total, 0);
+        assert.deepStrictEqual(shellRequests, []);
+      }).pipe(Effect.provide(service)),
   );
 });
 

@@ -320,6 +320,7 @@ function createTextGeneration(
     generateReviewGuide: () => Effect.succeed({ stops: [] }),
     generateTranscriptionPostProcessing: () =>
       Effect.succeed({ transcription: "processed transcript" }),
+    generateBotMemoryDistillation: () => Effect.succeed({}),
     ...overrides,
   };
 
@@ -371,6 +372,7 @@ function createTextGeneration(
     generateReviewGuide: (input) => implementation.generateReviewGuide(input),
     generateTranscriptionPostProcessing: (input) =>
       implementation.generateTranscriptionPostProcessing(input),
+    generateBotMemoryDistillation: (input) => implementation.generateBotMemoryDistillation(input),
   };
 }
 
@@ -3431,8 +3433,6 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
               createdAt,
               updatedAt: createdAt,
               archivedAt: null,
-              settledOverride: null,
-              settledAt: null,
               lastVisitedAt: null,
               deletedAt: null,
             },
@@ -4289,8 +4289,6 @@ it.layer(layerGitManagerTest)("GitManager", (it) => {
               createdAt,
               updatedAt: createdAt,
               archivedAt: null,
-              settledOverride: null,
-              settledAt: null,
               lastVisitedAt: null,
               deletedAt: null,
             },

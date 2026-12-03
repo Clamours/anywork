@@ -33,7 +33,6 @@ import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as McpSessionRegistryTestkit from "../mcp/McpSessionRegistry.testkit.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -81,10 +80,6 @@ const layerVcsDriverRegistryTest = VcsDriverRegistry.layer.pipe(
   Layer.provide(VcsProcess.layer),
   Layer.provide(layerServerConfig),
   Layer.provide(layerPlatformTest),
-);
-
-const layerCheckpointStoreTest = CheckpointStore.layer.pipe(
-  Layer.provide(layerVcsDriverRegistryTest),
 );
 
 const driver = ProviderDriverKind.make("codex");
@@ -158,7 +153,7 @@ const layerTest = Layer.mergeAll(
   Layer.provide(McpSessionRegistryTestkit.layer),
   Layer.provide(McpProviderSessions.layer),
   Layer.provide(SqlitePersistence.layerMemory),
-  Layer.provide(layerCheckpointStoreTest),
+  Layer.provide(layerVcsDriverRegistryTest),
   Layer.provide(layerServerConfig),
   Layer.provide(ServerSettings.layerTest()),
   Layer.provide(layerTestProviderInstanceRegistry),
@@ -1453,8 +1448,6 @@ const seedRestartCancelledChild = (input: {
             createdAt: input.now,
             updatedAt: input.now,
             archivedAt: null,
-            settledOverride: null,
-            settledAt: null,
             lastVisitedAt: null,
             deletedAt: null,
           },
@@ -1961,80 +1954,6 @@ it.layer(layerContinuationWorkerTest)("interrupted completion wakes", (it) => {
       )?.delegatedCompletion?.delivery;
       assert.deepEqual(successor?.taskIds, [sibling.id]);
       assert.notEqual(successor?.messageId, delivery.messageId);
-    }),
-  );
-
-  it.effect("settling with a queued completion wake disposes its running siblings", () =>
-    Effect.gen(function* () {
-      const { orchestrator, sink, now, threadId, originRunId, sibling, wake, completeSibling } =
-        yield* queueCompletionWakeBesideRunningSibling("sibling-settle");
-      const busy = (yield* orchestrator.getThreadProjection(threadId)).runs.find(
-        (run) => run.status === "running",
-      )!;
-      yield* sink.write({
-        events: [
-          {
-            ...runEvent({
-              threadId,
-              runId: busy.id,
-              ordinal: busy.ordinal,
-              status: "cancelled",
-              now,
-            }),
-            payload: { ...busy, status: "cancelled", completedAt: now },
-          },
-          {
-            ...runEvent({ threadId, runId: wake.id, ordinal: wake.ordinal, status: "queued", now }),
-            payload: { ...wake, queueHeld: true },
-          },
-        ],
-      });
-
-      const settled = yield* orchestrator.dispatch({
-        type: "thread.settle",
-        commandId: CommandId.make("sibling-settle-settle"),
-        threadId,
-      });
-      assert.deepEqual(
-        settled.storedEvents.flatMap(({ event }) =>
-          event.type === "run.updated" && event.payload.id === wake.id
-            ? [event.payload.status]
-            : [],
-        ),
-        ["cancelled"],
-      );
-      const afterSettle = yield* orchestrator.getThreadProjection(threadId);
-      assert.equal(
-        afterSettle.subagents.find((task) => task.id === sibling.id)?.completionDelivery?.state,
-        "disposed",
-      );
-
-      const afterSequence = yield* completeSibling;
-      yield* sink.stream({ afterSequence, eventType: "subagent.updated" }).pipe(
-        Stream.filter(
-          (stored) =>
-            stored.event.type === "subagent.updated" &&
-            stored.event.payload.id === sibling.id &&
-            stored.event.payload.status === "completed",
-        ),
-        Stream.take(1),
-        Stream.runDrain,
-      );
-      const afterLateResult = yield* orchestrator.getThreadProjection(threadId);
-      assert.equal(
-        afterLateResult.subagents.find((task) => task.id === sibling.id)?.completionDelivery?.state,
-        "disposed",
-      );
-      assert.deepEqual(
-        afterLateResult.runs.map((run) => run.id),
-        afterSettle.runs.map((run) => run.id),
-      );
-      assert.equal(
-        afterLateResult.runs.find((run) => run.id === originRunId)?.delegatedCompletion
-          ?.disposition,
-        "disposed",
-      );
-      assert.equal(afterLateResult.thread.settledOverride, "settled");
     }),
   );
 });
@@ -5801,8 +5720,6 @@ it.layer(layerTest)("delegated tasks across a server restart", (it) => {
                     createdAt: now,
                     updatedAt: now,
                     archivedAt: null,
-                    settledOverride: null,
-                    settledAt: null,
                     lastVisitedAt: null,
                     deletedAt: null,
                   },

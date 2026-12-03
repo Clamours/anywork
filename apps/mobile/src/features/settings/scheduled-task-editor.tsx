@@ -30,7 +30,7 @@ export function useScheduledTaskThread(
   const ref =
     environmentId === null || threadId === null ? null : scopeThreadRef(environmentId, threadId);
   const shell = useThreadShell(ref);
-  // The shell can omit older settled threads; their family read still carries the row.
+  // The shell can omit threads outside the active window; their family read still carries the row.
   const family = useEnvironmentQuery(
     ref !== null && shell === null
       ? threadFamilies.familyAtom(ref.environmentId, ref.threadId)

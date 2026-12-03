@@ -15,7 +15,6 @@ function thread(id: string, working: boolean) {
     id: ThreadId.make(id),
     environmentId,
     createdAt: "2026-06-01T00:00:00.000Z",
-    unsettledAt: null,
     latestRun: null,
     hasActionableProposedPlan: false,
     hasPendingApprovals: false,
@@ -126,8 +125,6 @@ describe("createInboxReturnTracker", () => {
     { interactionMode: "plan" as const, hasActionableProposedPlan: true },
     { runtime: { ...thread("a", true).runtime!, status: "failed" as const, lastError: "failed" } },
     { pinnedAt: "2026-06-01T00:00:01Z" },
-    { settledOverride: "settled" as const },
-    { snoozedUntil: "2026-06-02T00:00:00Z" },
     { activeOrderKey: "manual-order" },
   ])("ends a grace immediately for attention or manual placement: %j", (change) => {
     const tracker = createInboxReturnTracker();
@@ -136,69 +133,6 @@ describe("createInboxReturnTracker", () => {
     tracker.observe([{ ...thread("a", false), ...change }]);
     expect(tracker.isWorking(thread("a", false))).toBe(false);
     expect(tracker.returnedAt(thread("a", false))).toBe(10_000);
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it.each(["interrupted", "cancelled", "rolled_back"] as const)(
-    "holds a %s run, because the server can still settle it",
-    (status) => {
-      const tracker = createInboxReturnTracker();
-      const stopped = {
-        ...thread("a", false),
-        latestRun: {
-          runId: RunId.make("stopped"),
-          status,
-          requestedAt: null,
-          startedAt: null,
-          completedAt: null,
-          assistantMessageId: null,
-        },
-      };
-      tracker.observe([thread("a", true)]);
-      tracker.observe([stopped]);
-      expect(tracker.isWorking(stopped)).toBe(true);
-      tracker.observe([{ ...stopped, settledOverride: "settled" as const }]);
-      expect(tracker.isWorking(stopped)).toBe(false);
-    },
-  );
-
-  it("grants grace after a retained expired snooze", () => {
-    const tracker = createInboxReturnTracker();
-    const retained = {
-      snoozedAt: "1970-01-01T00:00:01.000Z",
-      snoozedUntil: "1970-01-01T00:00:05.000Z",
-      latestRun: {
-        runId: RunId.make("completed-wake"),
-        status: "completed" as const,
-        requestedAt: "1970-01-01T00:00:02.000Z",
-        startedAt: "1970-01-01T00:00:02.000Z",
-        completedAt: "1970-01-01T00:00:09.000Z",
-        assistantMessageId: null,
-      },
-    };
-    const active = { ...thread("a", true), ...retained };
-    const finished = { ...thread("a", false), ...retained };
-    tracker.observe([active]);
-    tracker.observe([finished]);
-    expect(tracker.isWorking(finished)).toBe(true);
-    expect(tracker.returnedAt(finished)).toBeUndefined();
-    vi.advanceTimersByTime(1_999);
-    expect(tracker.isWorking(finished)).toBe(true);
-    vi.advanceTimersByTime(1);
-    expect(tracker.isWorking(finished)).toBe(false);
-    expect(tracker.returnedAt(finished)).toBe(12_000);
-  });
-
-  it("does not grant grace to a future snooze after background completion", () => {
-    const tracker = createInboxReturnTracker();
-    const retained = {
-      snoozedAt: "1970-01-01T00:00:01.000Z",
-      snoozedUntil: "1970-01-01T00:00:30.000Z",
-    };
-    tracker.observe([{ ...thread("a", true), ...retained }]);
-    const finished = { ...thread("a", false), ...retained };
-    tracker.observe([finished]);
-    expect(tracker.isWorking(finished)).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
   });
 

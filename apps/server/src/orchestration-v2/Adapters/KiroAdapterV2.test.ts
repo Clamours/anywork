@@ -423,8 +423,6 @@ const runKiroScript = Effect.fn("runKiroScript")(function* (input: {
           createdAt: now,
           updatedAt: now,
           archivedAt: null,
-          settledOverride: null,
-          settledAt: null,
           lastVisitedAt: null,
           deletedAt: null,
         },

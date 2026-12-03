@@ -3,8 +3,9 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
 import { ProjectFavicon } from "./ProjectFavicon";
-import { workspaceAreaProps } from "../lib/workspaceFocus";
+import { requestWorkspaceFocus, workspaceAreaProps } from "../lib/workspaceFocus";
 import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
+import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
 import { queuedRunEditBlockedReason } from "@t3tools/client-runtime/queued-run-edit";
 import { ScrollToEndButton, WorkspaceFileDropOverlay } from "./chat/TimelineOverlays";
@@ -54,6 +55,10 @@ import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnviron
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
 import { RightPanelSurfaceContent } from "./chat/RightPanelSurfaceContent";
+import {
+  sendOfficeSelectionToComposer,
+  type OfficeSelectionPayload,
+} from "./files/office/officeEditBridge";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
@@ -67,6 +72,7 @@ import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { ChatBannerLane } from "./chat/ChatBannerLane";
 import * as Schema from "effect/Schema";
 import {
+  ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
   AuthPreviewOperateScope,
@@ -76,7 +82,7 @@ import {
   type ChatFileAttachment,
   isProviderNativeSubagentThread,
   type EnvironmentId,
-  type MessageId,
+  MessageId,
   type ModelSelection,
   type OrchestrationV2ThreadContentChangeEntry,
   type PreviewAnnotationPayload,
@@ -99,7 +105,6 @@ import {
   deriveThreadActivityRun,
   deriveLatestThreadRun,
   deriveThreadStructureRuntime,
-  limitRecoveryOwnsSnooze,
 } from "@t3tools/client-runtime/state/thread-execution";
 import {
   resolveWorkflowOpening,
@@ -141,6 +146,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
 import { WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
@@ -149,7 +155,10 @@ import {
   assistantCitationFromLocation,
   useSideChatCitationReveal,
 } from "../lib/assistantCitationNavigation";
-import type { AssistantCitationSourceAnchor } from "~/lib/assistantTextSelection";
+import {
+  captureAssistantTextSelection,
+  type AssistantCitationSourceAnchor,
+} from "~/lib/assistantTextSelection";
 import { useStore } from "zustand";
 import { shallow } from "zustand/vanilla/shallow";
 import { useShallow } from "zustand/react/shallow";
@@ -162,7 +171,7 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { isElectron } from "../env";
 import { useActiveThreadRef } from "../hooks/useActiveThreadRef";
-import { composerRequiresModifier } from "../composer-logic";
+import { composerRequiresModifier, formatAssistantCitationForComposer } from "../composer-logic";
 import {
   derivePhase,
   deriveActiveWorkStartedAt,
@@ -215,12 +224,15 @@ import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { shortcutLabelForCommand } from "../keybindings";
 import { cn } from "~/lib/utils";
 import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
-import { toastManager } from "./ui/toast";
+import { stackedThreadToast, toastManager } from "./ui/toast";
 import { projectScriptIdFromCommand } from "~/projectScripts";
 import { newMessageId } from "~/lib/utils";
 import {
+  findMainCitationViewport,
+  focusSideChatComposer,
   isInSideChatPane,
   resolveThreadOpenRoute,
+  subscribeNewSideChat,
   type SideChatParentPanel,
 } from "~/lib/sideChatPane";
 import {
@@ -292,6 +304,7 @@ import {
   useThreadStatus,
   useThreadHistory,
   useQuietThreadShell,
+  useSideChats,
   useThreadCheckpointSummaries,
 } from "../state/entities";
 import { useEnvironmentShellHasSnapshot } from "../state/shell";
@@ -310,6 +323,7 @@ import {
 import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { useCitedHistory } from "./chat/citationProcedure";
 import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
+import type { BotTimelinePresentation } from "./chat/botTimelineDecorations";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
@@ -438,6 +452,13 @@ type ChatViewProps =
       forceExpandedMobileComposer?: boolean;
       /** A side chat in its parent's right panel; the parent keeps the keyboard and workspace UI. */
       embedded?: SideChatParentPanel;
+      /** Customizes header, timeline, composer, and empty state for Bot IM direct messages. */
+      botSurface?: {
+        readonly header: ReactNode;
+        readonly bot: BotTimelinePresentation;
+        readonly composerPlaceholder?: string | undefined;
+        readonly emptyState?: ReactNode;
+      };
       routeKind: "server";
       draftId?: never;
     }
@@ -474,6 +495,7 @@ export default function ChatView(props: ChatViewProps) {
     embedded: parentPanel,
   } = props;
   const embedded = parentPanel !== undefined;
+  const botSurface = routeKind === "server" ? props.botSurface : undefined;
   const inlineComposer = routeKind === "draft" ? props.inlineComposer : undefined;
   const suppressShellChrome = embedded || inlineComposer !== undefined;
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
@@ -1078,13 +1100,6 @@ export default function ChatView(props: ChatViewProps) {
     serverRuntime?.status === "failed" && serverRuntime.lastErrorClass === "usage_limit"
       ? (activeThreadShell?.latestRun ?? null)
       : null;
-  // The recovery banner offers Wake now for a snooze it set.
-  const limitRecoveryHoldsSnooze = limitRecoveryOwnsSnooze({
-    runId: limitRecoveryRun?.runId,
-    resetAt: serverRuntime?.usageLimitResetAt,
-    recovery: activeThreadShell?.limitRecovery,
-    snoozedUntil: activeThreadShell?.snoozedUntil,
-  });
   const timelineThreadError =
     limitRecoveryRun !== null && visibleThreadError === serverRuntime?.lastError
       ? null
@@ -1858,6 +1873,7 @@ export default function ChatView(props: ChatViewProps) {
         );
   const showComposerContextStrip =
     !embedded &&
+    botSurface === undefined &&
     !showProviderSubagentBar &&
     shouldShowComposerContextStrip({
       isDraftHeroState,
@@ -2110,8 +2126,7 @@ export default function ChatView(props: ChatViewProps) {
     runningTurnId: activeRunningTurnId,
     latestRun: activeLatestRun,
     latestRunSettled,
-    turnDiffSummaries,
-    isGitRepo: gitStatusQuery.data?.isRepo,
+    threadContentChanges,
     linkedPullRequest: linkedThreadPullRequest,
     hasLinkedPullRequestDetail,
     pullRequestsKey: proactivePullRequestsKey,
@@ -2516,7 +2531,6 @@ export default function ChatView(props: ChatViewProps) {
   const activeThreadOfficeDocuments =
     activeThreadShell?.officeDocuments ?? serverProjection?.thread.officeDocuments;
   const {
-    acknowledgeActiveThreadWoke,
     activeBranchMismatchKey,
     attentionNow,
     workNow,
@@ -2529,7 +2543,6 @@ export default function ChatView(props: ChatViewProps) {
     sendStandaloneCommand,
     setBranchMismatchDismissTick,
     showBranchMismatchBanner,
-    threadStatusLine,
     shortcuts: threadLifecycleShortcuts,
   } = useThreadLifecycle({
     environmentId,
@@ -2543,8 +2556,6 @@ export default function ChatView(props: ChatViewProps) {
     threadDetailRef: routeThreadDetailRef,
     activeThreadKey,
     activeThreadShell,
-    activeLatestRun,
-    limitRecoveryHoldsSnooze,
     activeProjectCwd,
     serverConfig,
     runtimeMode,
@@ -2557,7 +2568,6 @@ export default function ChatView(props: ChatViewProps) {
     activePendingUserInput,
     localCheckoutBranchMismatch,
     gitStatusQuery,
-    nowMinute,
     composerRef,
     composerDraftTarget,
     sendInFlightRef,
@@ -2683,10 +2693,8 @@ export default function ChatView(props: ChatViewProps) {
             errorCode: serverRuntime?.lastErrorCode ?? null,
             resetAt: serverRuntime?.usageLimitResetAt ?? null,
             stoppedAt: limitRecoveryRun.completedAt ?? activeThreadShell.updatedAt,
-            settled: activeThreadShell.settledOverride === "settled",
             requestPending: pendingApprovals.length > 0 || pendingUserInputs.length > 0,
             recovery: activeThreadShell.limitRecovery ?? null,
-            snoozedUntil: activeThreadShell.snoozedUntil,
             timestampFormat,
             onChange: async (limitRecovery) => {
               const result = await updateThreadMetadata({
@@ -2841,6 +2849,133 @@ export default function ChatView(props: ChatViewProps) {
     }
   });
 
+  // A delegated task is a remote thread's subagent.
+  const isSubagentThread =
+    activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
+  // Side chats do not nest or start from subagents, and older servers would fork a listed thread.
+  const sideChatsOffered =
+    !embedded &&
+    canOperateThread &&
+    activeThread?.lineage.sideChat !== true &&
+    !isSubagentThread &&
+    serverConfig?.environment.capabilities.sideChats === true;
+  const sideChat = useSideChat({
+    threadRef: sideChatsOffered && isServerThread ? activeThreadRef : null,
+    readSettings: () => ({
+      runtimeMode,
+      modelSelection: composerRef.current?.getSendContext().selectedModelSelection,
+    }),
+    onError: (message) => {
+      if (activeThread) setThreadError(activeThread.id, message);
+    },
+  });
+  const activeThreadSideChats = useSideChats(
+    sideChatsOffered && isServerThread ? activeThreadRef : null,
+  );
+  // A maximized panel covers the terminal drawer the command runs in.
+  const runSideChatShellCommandStable = useStableCallback((command: string) => {
+    if (activeThreadRef) useRightPanelStore.getState().setMaximized(activeThreadRef, false);
+    runShellCommandStable(command);
+  });
+  // Main-thread surfaces show this reason; `/side` sent anyway gets it as a toast.
+  const sideChatDisabledReason =
+    activeThread?.lineage.sideChat === true
+      ? gt("Side chats cannot start side chats.")
+      : isSubagentThread
+        ? gt("Subagent threads cannot start side chats.")
+        : serverConfig === null
+          ? gt("Side chats are not ready yet. Try again in a moment.")
+          : serverConfig.environment.capabilities.sideChats !== true
+            ? gt("Update this environment's AnyWork server to use side chats.")
+            : sideChatsOffered && !isServerThread
+              ? gt("Side chats start after the first message.")
+              : sideChat.available &&
+                  orchestrationV2WorktreePending(
+                    activeThread?.worktreePath ?? null,
+                    serverProjection?.runs ?? [],
+                  )
+                ? gt("Available once the thread's worktree is set up.")
+                : null;
+  const canStartSideChat = sideChat.available && sideChatDisabledReason === null;
+  const openSideChatStable = useStableCallback(() => void sideChat.open());
+  const sendSideChatStable = useStableCallback(sideChat.open);
+  const openExistingSideChatStable = useStableCallback((targetThreadId: ThreadId) => {
+    if (!activeThreadRef) return;
+    useRightPanelStore.getState().openSideChat(activeThreadRef, targetThreadId);
+    focusSideChatComposer(targetThreadId);
+  });
+  const addSideChatToMainChatStable = useStableCallback(() => {
+    if (!embedded || !sideChatParentRef || !activeThreadRef || !activeThread) return;
+    useComposerDraftStore
+      .getState()
+      .addThreadContexts(
+        sideChatParentRef,
+        [threadContextRecord(activeThreadRef, activeThread.title)],
+        { insertAtCaret: false },
+      );
+    if (
+      selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, sideChatParentRef)
+        .maximized === true
+    ) {
+      useRightPanelStore.getState().setMaximized(sideChatParentRef, false);
+    }
+    requestWorkspaceFocus({ area: "composer" });
+  });
+  const askSideQuestionWithCitationStable = useStableCallback((citation: AssistantCitation) => {
+    if (!canStartSideChat) return;
+    void sideChat.open({
+      draftPrompt: formatAssistantCitationForComposer(citation, citation.comment),
+    });
+  });
+  const openNewSideQuestionFromShortcutStable = useStableCallback(() => {
+    if (!canStartSideChat) {
+      if (sideChatDisabledReason) {
+        toastManager.add(
+          stackedThreadToast({
+            type: "warning",
+            title: gt("Side chat not started"),
+            description: sideChatDisabledReason,
+          }),
+        );
+      }
+      return false;
+    }
+    const viewport = findMainCitationViewport(workspaceLayoutElement);
+    const captured = viewport
+      ? captureAssistantTextSelection(viewport, window.getSelection())
+      : null;
+    const messageId = captured?.source.dataset.assistantCitationSource;
+    if (
+      captured &&
+      messageId &&
+      activeThreadRef &&
+      captured.selector.text.length <= ASSISTANT_CITATION_MAX_TEXT_LENGTH
+    ) {
+      window.getSelection()?.removeAllRanges();
+      void sideChat.open({
+        draftPrompt: formatAssistantCitationForComposer({
+          version: 1,
+          ...activeThreadRef,
+          messageId: MessageId.make(messageId),
+          ...captured.selector,
+        }),
+      });
+      return true;
+    }
+    void sideChat.open();
+    return true;
+  });
+  const sideQuestionShortcutLabel = shortcutLabelForCommand(keybindings, "sideChat.new");
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- handles new side question requests dispatched from the command palette
+  useEffect(() => {
+    if (embedded || backgroundThread || activeThreadKey === null) return;
+    return subscribeNewSideChat((targetThreadKey) => {
+      if (targetThreadKey !== activeThreadKey) return;
+      openNewSideQuestionFromShortcutStable();
+    });
+  }, [activeThreadKey, backgroundThread, embedded, openNewSideQuestionFromShortcutStable]);
+
   useChatShortcuts({
     enabled: activeThreadId !== null && !backgroundThread && inlineComposer === undefined,
     embedded: suppressShellChrome,
@@ -2859,6 +2994,10 @@ export default function ChatView(props: ChatViewProps) {
       ...terminalShortcuts,
       ...rightPanelShortcuts,
       ...threadLifecycleShortcuts,
+      "sideChat.new": ({ event }) => {
+        if (event.repeat) return;
+        return openNewSideQuestionFromShortcutStable();
+      },
       "thread.copyReference": ({ event }) => {
         if (!event.repeat) copyActiveThreadReference();
       },
@@ -2918,52 +3057,6 @@ export default function ChatView(props: ChatViewProps) {
   ]);
 
   usePasteToFocusComposer(suppressShellChrome ? null : activeThreadId, composerRef);
-  // A delegated task is a remote thread's subagent.
-  const isSubagentThread =
-    activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
-  // Side chats do not nest or start from subagents, and older servers would fork a listed thread.
-  const sideChatsOffered =
-    !embedded &&
-    canOperateThread &&
-    activeThread?.lineage.sideChat !== true &&
-    !isSubagentThread &&
-    serverConfig?.environment.capabilities.sideChats === true;
-  const sideChat = useSideChat({
-    threadRef: sideChatsOffered && isServerThread ? activeThreadRef : null,
-    readSettings: () => ({
-      runtimeMode,
-      modelSelection: composerRef.current?.getSendContext().selectedModelSelection,
-    }),
-    onError: (message) => {
-      if (activeThread) setThreadError(activeThread.id, message);
-    },
-  });
-  // A maximized panel covers the terminal drawer the command runs in.
-  const runSideChatShellCommandStable = useStableCallback((command: string) => {
-    if (activeThreadRef) useRightPanelStore.getState().setMaximized(activeThreadRef, false);
-    runShellCommandStable(command);
-  });
-  // Main-thread surfaces show this reason; `/side` sent anyway gets it as a toast.
-  const sideChatDisabledReason =
-    activeThread?.lineage.sideChat === true
-      ? gt("Side chats cannot start side chats.")
-      : isSubagentThread
-        ? gt("Subagent threads cannot start side chats.")
-        : serverConfig === null
-          ? gt("Side chats are not ready yet. Try again in a moment.")
-          : serverConfig.environment.capabilities.sideChats !== true
-            ? gt("Update this environment's AnyWork server to use side chats.")
-            : sideChatsOffered && !isServerThread
-              ? gt("Side chats start after the first message.")
-              : sideChat.available &&
-                  orchestrationV2WorktreePending(
-                    activeThread?.worktreePath ?? null,
-                    serverProjection?.runs ?? [],
-                  )
-                ? gt("Available once the thread's worktree is set up.")
-                : null;
-  const openSideChatStable = useStableCallback(() => void sideChat.open());
-  const sendSideChatStable = useStableCallback(sideChat.open);
   const { onConfirmRevertStable, onForkFromRunStable, onRevertTimelineTurnStable } =
     useTimelineRewind({
       environmentId,
@@ -3105,7 +3198,6 @@ export default function ChatView(props: ChatViewProps) {
     setThreadError,
     setKeepFullHistory,
     anchorNewTurn,
-    acknowledgeActiveThreadWoke,
     onSideChat: sideChat.available ? sendSideChatStable : undefined,
     sideChatDisabledReason,
     handleNewThreadInActiveProject,
@@ -3131,6 +3223,16 @@ export default function ChatView(props: ChatViewProps) {
     void onSend(undefined, "auto", "foreground", { annotation, image });
   };
   const sendPreviewAnnotationStable = useStableCallback(sendPreviewAnnotation);
+  const sendOfficeSelection = (payload: OfficeSelectionPayload) => {
+    const result = sendOfficeSelectionToComposer(composerDraftTarget, payload, {
+      silent: Boolean(payload.autoSend),
+    });
+    if (payload.autoSend) {
+      promptRef.current = result.prompt;
+      void onSend(undefined, "auto", "foreground", undefined, result);
+    }
+  };
+  const sendOfficeSelectionStable = useStableCallback(sendOfficeSelection);
   const onComposerResumeStable = useStableCallback(onResume);
   const onComposerCompactContextStable = useStableCallback(onCompactContext);
   // Read from the projection the footer renders, so the scroll below sees the new message.
@@ -3264,7 +3366,6 @@ export default function ChatView(props: ChatViewProps) {
   const timelineFooter =
     pendingHandoff === null &&
     !hasThreadNow &&
-    threadStatusLine === null &&
     pendingGuestMessageCount === 0 &&
     !hasQueuedTurns ? null : (
       <>
@@ -3285,7 +3386,6 @@ export default function ChatView(props: ChatViewProps) {
           syncPhase={shownThreadSyncPhase}
           goal={goalNow}
         />
-        {threadStatusLine}
         {pendingGuestMessageCount > 0 && isServerThread && activeThread ? (
           <GuestPendingMessages
             threadRef={scopeThreadRef(activeThread.environmentId, activeThread.id)}
@@ -3362,7 +3462,7 @@ export default function ChatView(props: ChatViewProps) {
       workspaceMutationId={workspaceMutationId}
       getShortcutContext={getShortcutContextStable}
       onSendAnnotation={sendPreviewAnnotationStable}
-      onCloseSurface={closeRightPanelSurface}
+      onSendOfficeSelection={sendOfficeSelectionStable}
       sideChatParentPanel={sideChatParentPanel}
       terminal={{
         launchContext: activeTerminalLaunchContext ?? null,
@@ -3410,14 +3510,15 @@ export default function ChatView(props: ChatViewProps) {
     threadPanelPresentation,
     threadPanelPopoverHandle,
     threadPanelShortcutLabel: shortcutLabelForCommand(keybindings, "threadPanel.toggle"),
-    rightPanelAvailable: activeProject !== null || rightPanelState.surfaces.length > 0,
+    rightPanelAvailable:
+      activeProject !== null || rightPanelState.surfaces.length > 0 || sideChatsOffered,
     rightPanelOpen,
     rightPanelShortcutLabel: shortcutLabelForCommand(keybindings, "rightPanel.toggle"),
     onToggleTerminal: toggleTerminalVisibilityStable,
     onToggleThreadPanel: toggleThreadPanelStable,
     onToggleRightPanel: toggleRightPanelStable,
   } satisfies PanelLayoutControlsProps;
-  const showThreadDetailsSurface = !isDraftHeroState && !timelineEmpty;
+  const showThreadDetailsSurface = botSurface === undefined && !isDraftHeroState && !timelineEmpty;
   const panelToggleControls = (
     <PanelLayoutControls
       {...panelToggleControlProps}
@@ -3552,7 +3653,8 @@ export default function ChatView(props: ChatViewProps) {
               activeThreadModelSelection={activeThread?.modelSelection}
               activeProjectId={activeProject?.id ?? null}
               projectName={activeProject?.title}
-              placeholder={inlineComposer?.placeholder}
+              placeholder={botSurface?.composerPlaceholder ?? inlineComposer?.placeholder}
+              minimalSurface={botSurface !== undefined}
               compactThreadUnavailable={compactThreadUnavailable}
               compactDisabled={compactDisabled}
               resolvedTheme={resolvedTheme}
@@ -3690,7 +3792,7 @@ export default function ChatView(props: ChatViewProps) {
       <FileMetadataThreadProvider
         threadRef={activeThreadRef}
         cwd={activeWorkspaceRoot}
-        checkpoints={serverProjection?.checkpoints}
+        contentChanges={threadContentChanges}
       >
         <div
           data-inline-space-composer="true"
@@ -3721,7 +3823,9 @@ export default function ChatView(props: ChatViewProps) {
           state={deviceState}
         />
       )}
-      {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
+      {rightPanelControlsAtRoot && !embedded && botSurface === undefined
+        ? panelLayoutControls
+        : null}
       <div
         className={cn(
           "flex min-h-0 min-w-0 flex-col overflow-x-hidden",
@@ -3738,6 +3842,7 @@ export default function ChatView(props: ChatViewProps) {
             data-chat-header
             className={cn(
               "relative bg-background [[data-panel-animations=true]_&]:motion-safe:transition-[padding-left] [[data-panel-animations=true]_&]:motion-safe:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:motion-safe:ease-out",
+              botSurface !== undefined && "border-b border-border/50",
               isElectron
                 ? cn(
                     "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center px-3 sm:px-5",
@@ -3749,15 +3854,21 @@ export default function ChatView(props: ChatViewProps) {
               COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
             )}
           >
-            {isElectron && rightPanelControlsAtRoot ? (
+            {isElectron && rightPanelControlsAtRoot && botSurface === undefined ? (
               <span
                 aria-hidden
                 className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
               />
             ) : null}
-            {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
-            {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
-            {isDraftHeroState && !isServerThread ? null : (
+            {!rightPanelControlsAtRoot && !rightPanelControlsInPanel && botSurface === undefined
+              ? panelLayoutControls
+              : null}
+            {inlineRightPanelOwnsTitleBar && botSurface === undefined
+              ? threadPanelHeaderControl
+              : null}
+            {botSurface !== undefined ? (
+              botSurface.header
+            ) : isDraftHeroState && !isServerThread ? null : (
               <ChatHeader
                 activeThreadEnvironmentId={activeThread.environmentId}
                 activeThreadId={activeThread.id}
@@ -3839,7 +3950,16 @@ export default function ChatView(props: ChatViewProps) {
                   citationHistory={citationHistory}
                   outputRevealRequest={outputRevealRequest}
                   onCiteAssistantText={citeAssistantTextStable}
+                  onSideQuestionAssistantText={
+                    canStartSideChat ? askSideQuestionWithCitationStable : undefined
+                  }
+                  sideQuestionShortcutLabel={sideQuestionShortcutLabel}
                   onReplyToResponse={replyToResponseStable}
+                  onAddToMainChat={
+                    embedded && sideChatParentRef !== null && activeThreadRef !== null
+                      ? addSideChatToMainChatStable
+                      : undefined
+                  }
                   {...(activeProject
                     ? { onRunShellCommand: parentPanel?.runShellCommand ?? runShellCommandStable }
                     : {})}
@@ -3927,14 +4047,31 @@ export default function ChatView(props: ChatViewProps) {
                   onIsAtEndChange={onIsAtEndChangeStable}
                   onViewportAttach={attachTimelineViewport}
                   onFooterGrow={onTimelineFooterGrowStable}
-                  hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
+                  hideEmptyPlaceholder={
+                    isDraftHeroState || threadDetailLoading || botSurface?.emptyState !== undefined
+                  }
                   emptyPlaceholderInset={composerReservedHeight}
                   topFadeEnabled={!hasTimelineTopBanner}
+                  botPresentation={botSurface?.bot}
                   {...(threadHistoryControls === undefined
                     ? {}
                     : { historyControls: threadHistoryControls })}
                 />
               </WorkspaceMutationIdContext>
+
+              {botSurface?.emptyState !== undefined &&
+              timelineEntriesInput.optimisticMessages.length === 0 &&
+              timelineEntriesInput.anchoredMessages.length === 0 &&
+              (serverProjection?.visibleTurnItems.length ?? 0) === 0 &&
+              !isWorking &&
+              !threadDetailLoading ? (
+                <div
+                  className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6"
+                  style={{ paddingBottom: composerReservedHeight }}
+                >
+                  <div className="pointer-events-auto w-full max-w-lg">{botSurface.emptyState}</div>
+                </div>
+              ) : null}
 
               {showScrollToBottom && !isThreadFindActive && (
                 <ScrollToEndButton
@@ -4078,7 +4215,7 @@ export default function ChatView(props: ChatViewProps) {
                     }
                     gitCwd={gitCwd}
                     workspaceMutationId={workspaceMutationId}
-                    isGitRepo={false}
+                    isGitRepo={isGitRepo}
                     envLocked={envLocked}
                     availableEnvironments={logicalProjectEnvironments}
                     autoEnvironmentLabel={autoEnvironmentLabel}
@@ -4111,7 +4248,6 @@ export default function ChatView(props: ChatViewProps) {
                       ? { onOpenChanges: openChangesFromThreadPanelStable }
                       : {})}
                     threadTitle={activeThread.title}
-                    turnDiffSummaries={turnDiffSummaries}
                     threadContentChanges={threadContentChanges}
                     threadContentChangesTruncated={threadContentChangesTruncated}
                     {...(activeThreadOfficeDocuments
@@ -4209,9 +4345,11 @@ export default function ChatView(props: ChatViewProps) {
           onAddPullRequests={addPullRequestsSurfaceStable}
           onAddDevice={addDeviceSurfaceStable}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
+          sideChats={activeThreadSideChats}
+          onOpenSideChat={sideChatsOffered ? openExistingSideChatStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={false}
-          diffAvailable={false}
+          diffAvailable={isServerThread && isGitRepo}
           filesAvailable={activeProject !== null}
           pullRequestAvailable={false}
           pullRequestsAvailable={false}
@@ -4223,12 +4361,7 @@ export default function ChatView(props: ChatViewProps) {
         </ChatRightPanel>
       ) : null}
 
-      <RevertConfirmHost
-        threadKey={routeThreadKey}
-        checkpoints={serverProjection?.checkpoints}
-        worktreePath={activeThread?.worktreePath ?? null}
-        onConfirm={onConfirmRevertStable}
-      />
+      <RevertConfirmHost threadKey={routeThreadKey} onConfirm={onConfirmRevertStable} />
       {embedded ? null : <LinkPullRequestDialogHost />}
       <ThreadVisitWatermark threadRef={routeThreadRef} />
       <ExpandedImageDialogHost threadKey={routeThreadKey} />
@@ -4238,7 +4371,7 @@ export default function ChatView(props: ChatViewProps) {
     <FileMetadataThreadProvider
       threadRef={activeThreadRef}
       cwd={activeWorkspaceRoot}
-      checkpoints={serverProjection?.checkpoints}
+      contentChanges={threadContentChanges}
     >
       {content}
     </FileMetadataThreadProvider>

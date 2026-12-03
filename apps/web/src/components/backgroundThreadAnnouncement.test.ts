@@ -25,7 +25,6 @@ function thread(
     runId: firstRun,
     runStatus: "running",
     activeRunId: null,
-    snoozed: false,
     ...state,
   };
 }
@@ -137,16 +136,6 @@ describe("nextBackgroundThreadAnnouncement", () => {
         },
       ]),
     ).toEqual(["Needs your input: Update docs"]);
-  });
-
-  it("keeps a snoozed thread quiet, even after it wakes", () => {
-    expect(
-      speak([
-        { threads: [login({ snoozed: true })] },
-        { threads: [login({ snoozed: true, runStatus: "completed" })] },
-        { threads: [login({ runStatus: "completed" })] },
-      ]),
-    ).toEqual([]);
   });
 
   it("speaks threads that change together in one announcement", () => {

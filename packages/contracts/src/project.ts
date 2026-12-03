@@ -38,8 +38,6 @@ export const ProjectScript = Schema.Struct({
   command: TrimmedNonEmptyString,
   icon: ProjectScriptIcon,
   runOnWorktreeCreate: Schema.Boolean,
-  runOnSettle: Schema.optional(Schema.Boolean),
-  stopOnSettle: Schema.optional(Schema.Boolean),
   async: Schema.optional(Schema.Boolean),
   previewUrl: Schema.optional(TrimmedNonEmptyString),
   autoOpenPreview: Schema.optional(Schema.Boolean),
@@ -515,7 +513,7 @@ export class ProjectReadFileError extends Schema.TaggedError<ProjectReadFileErro
 }
 
 // Covers base64-encoded payloads up to the 50 MiB server binary write limit (~69.9 MB).
-export const PROJECT_WRITE_FILE_MAX_CONTENTS_LENGTH = 70 * 1024 * 1024;
+const PROJECT_WRITE_FILE_MAX_CONTENTS_LENGTH = 70 * 1024 * 1024;
 
 export const ProjectWriteFileInput = Schema.Struct({
   cwd: TrimmedNonEmptyString,
@@ -589,7 +587,7 @@ export class ProjectWriteFileError extends Schema.TaggedError<ProjectWriteFileEr
 
 export const PROJECT_IMPORT_FILES_MAX_FILES = 32;
 // Roughly 36 MiB of binary per file once decoded.
-export const PROJECT_IMPORT_FILE_MAX_BASE64_LENGTH = 48 * 1024 * 1024;
+const PROJECT_IMPORT_FILE_MAX_BASE64_LENGTH = 48 * 1024 * 1024;
 
 export const ProjectImportFileItem = Schema.Struct({
   // A file name, not a path; separators and dot segments are rejected server-side.
@@ -652,12 +650,22 @@ export class ProjectTrackedOutputsError extends Schema.TaggedError<ProjectTracke
 ) {}
 
 export const ProjectTrackedOutputSource = Schema.Literals([
+  "presented",
   "checkpoint",
   "file_change",
   "office",
   "workspace",
 ]);
 export type ProjectTrackedOutputSource = typeof ProjectTrackedOutputSource.Type;
+
+export const ProjectTrackedOutputCategory = Schema.Literals([
+  "documents",
+  "slides",
+  "spreadsheets",
+  "pdfs",
+  "images",
+]);
+export type ProjectTrackedOutputCategory = typeof ProjectTrackedOutputCategory.Type;
 
 export const ProjectTrackedOutputHostApp = Schema.Literals([
   "word",
@@ -678,7 +686,9 @@ export const ProjectTrackedOutputEntry = Schema.Struct({
   latestRunId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   latestEntryId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   source: Schema.optional(ProjectTrackedOutputSource),
+  category: Schema.optional(ProjectTrackedOutputCategory),
   title: Schema.optional(TrimmedNonEmptyString),
+  description: Schema.optional(TrimmedNonEmptyString),
   hostApp: Schema.optional(ProjectTrackedOutputHostApp),
   documentUrl: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   isWorkspaceFile: Schema.optional(Schema.Boolean),

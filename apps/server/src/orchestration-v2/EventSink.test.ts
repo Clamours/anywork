@@ -49,10 +49,6 @@ it.effect("rejects a planned fork whose source was deleted before it committed",
       updatedAt: now,
       archivedAt: null,
       deletedAt: null,
-      settledOverride: null,
-      settledAt: null,
-      snoozedUntil: null,
-      snoozedAt: null,
       lastVisitedAt: null,
     };
     yield* sink.write({

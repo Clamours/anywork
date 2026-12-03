@@ -25,7 +25,7 @@ as its second argument, then restart T3 Code.
 
 This setting belongs to the machine hosting the server, including when you
 connect from another device. It does not change provider-run commands or the
-shell used by automatic project setup and settle scripts.
+shell used by automatic project setup scripts.
 
 ## Terminal history
 

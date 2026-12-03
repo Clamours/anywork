@@ -1,7 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 import {
   CommandId,
-  RuntimeRequestId,
   EnvironmentId,
   MessageId,
   RunId,
@@ -40,17 +39,6 @@ import * as ThreadHistoryController from "./threadHistoryController.ts";
 const ENVIRONMENT_ID = EnvironmentId.make("remote");
 const THREAD_ID = ThreadId.make("thread");
 const NOW = DateTime.makeUnsafe("2026-09-12T10:00:00.000Z");
-const FUTURE = DateTime.makeUnsafe("2099-01-01T00:00:00.000Z");
-const APPROVAL = {
-  id: RuntimeRequestId.make("approval"),
-  kind: "command" as const,
-  createdAt: NOW,
-};
-const USER_INPUT = {
-  id: RuntimeRequestId.make("input"),
-  kind: "user_input" as const,
-  createdAt: NOW,
-};
 const SNAPSHOT: OrchestrationV2ShellSnapshot = {
   snapshotSequence: 1,
   schemaVersion: 2,
@@ -83,8 +71,6 @@ const SNAPSHOT: OrchestrationV2ShellSnapshot = {
       createdAt: NOW,
       updatedAt: NOW,
       archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
       pullRequests: [],
       latestUserMessageAt: null,
       hasActionableProposedPlan: false,
@@ -409,13 +395,8 @@ describe("title regeneration", () => {
 
 describe("remote thread lifecycle commands", () => {
   const actions = [
-    ["settle", {}, { settledOverride: "settled", pinnedAt: null, snoozedUntil: null }],
-    ["unsettle", { reason: "user" }, { settledOverride: "active", settledAt: null }],
-    ["snooze", { snoozedUntil: "2099-01-01T00:00:00.000Z" }, { snoozedUntil: FUTURE }],
-    ["unsnooze", { reason: "user" }, { snoozedUntil: null, snoozedAt: null }],
     ["pin", { orderKey: "a" }, { pinnedAt: expect.any(Object), pinOrderKey: "a" }],
     ["unpin", {}, { pinnedAt: null, pinOrderKey: null }],
-    ["setAutoSettle", { enabled: false }, { autoSettleDisabledAt: expect.any(Object) }],
     ["reorderPin", { orderKey: "b" }, { pinOrderKey: "b" }],
     ["reorderActive", { orderKey: "b" }, { activeOrderKey: "b" }],
   ] as const;
@@ -431,15 +412,7 @@ describe("remote thread lifecycle commands", () => {
           threads: [
             {
               ...SNAPSHOT.threads[0]!,
-              ...(action === "unsettle" || action === "pin"
-                ? { settledOverride: "settled" as const, settledAt: NOW }
-                : {}),
-              ...(action === "unsnooze" || action === "settle" || action === "pin"
-                ? { snoozedUntil: FUTURE, snoozedAt: NOW }
-                : {}),
-              ...(action === "unpin" || action === "settle"
-                ? { pinnedAt: NOW, pinOrderKey: "a" }
-                : {}),
+              ...(action === "unpin" ? { pinnedAt: NOW, pinOrderKey: "a" } : {}),
             },
           ],
         };
@@ -451,10 +424,7 @@ describe("remote thread lifecycle commands", () => {
               input: {
                 threadId: THREAD_ID,
                 commandId: CommandId.make(action),
-                reason: "user",
-                enabled: false,
                 orderKey: "a",
-                snoozedUntil: "2099-01-01T00:00:00.000Z",
                 ...input,
               },
             }),
@@ -470,41 +440,14 @@ describe("remote thread lifecycle commands", () => {
       }),
   );
 
-  it.effect("restamps snoozedAt when re-snoozing to the same wake time", () =>
-    Effect.gen(function* () {
-      const h = yield* makeHarness();
-      const earlierSnoozedAt = DateTime.makeUnsafe("2000-01-01T00:00:00.000Z");
-      h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), {
-        ...SNAPSHOT,
-        threads: [{ ...SNAPSHOT.threads[0]!, snoozedUntil: FUTURE, snoozedAt: earlierSnoozedAt }],
-      });
-      const result = yield* Effect.forkChild(
-        Effect.exit(
-          h.commands.snooze.run(h.registry, {
-            environmentId: ENVIRONMENT_ID,
-            input: { threadId: THREAD_ID, snoozedUntil: DateTime.formatIso(FUTURE) },
-          }),
-        ),
-        { startImmediately: true },
-      );
-      const snoozedAt = h.registry.get(h.visibleAtom)?.threads[0]?.snoozedAt;
-      expect(DateTime.toEpochMillis(snoozedAt!)).toBeGreaterThan(
-        DateTime.toEpochMillis(earlierSnoozedAt),
-      );
-      const request = yield* Queue.take(h.requests);
-      yield* Deferred.succeed(request.reply, { sequence: 2 });
-      expect((yield* Fiber.join(result))._tag).toBe("Success");
-    }),
-  );
-
   it.effect("keeps the preview after acknowledgement until the matching shell update arrives", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness();
       const result = yield* Effect.forkChild(
         Effect.exit(
-          h.commands.settle.run(h.registry, {
+          h.commands.pin.run(h.registry, {
             environmentId: ENVIRONMENT_ID,
-            input: { threadId: THREAD_ID },
+            input: { threadId: THREAD_ID, orderKey: "a" },
           }),
         ),
         { startImmediately: true },
@@ -520,7 +463,7 @@ describe("remote thread lifecycle commands", () => {
       h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), changed);
       expect(h.registry.get(h.visibleAtom)?.threads[0]).toMatchObject({
         title: "Renamed remotely",
-        settledOverride: "settled",
+        pinOrderKey: "a",
       });
       const confirmed = {
         ...changed,
@@ -528,15 +471,15 @@ describe("remote thread lifecycle commands", () => {
         threads: [
           {
             ...changed.threads[0]!,
-            settledOverride: "settled" as const,
-            settledAt: DateTime.makeUnsafe("2026-09-12T12:00:00.000Z"),
+            pinnedAt: DateTime.makeUnsafe("2026-09-12T12:00:00.000Z"),
+            pinOrderKey: "a",
           },
         ],
       };
       h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), confirmed);
       expect(h.registry.get(h.visibleAtom)).toBe(confirmed);
       h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), { ...SNAPSHOT, snapshotSequence: 4 });
-      expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBeNull();
+      expect(h.registry.get(h.visibleAtom)?.threads[0]?.pinnedAt).toBeUndefined();
     }),
   );
 
@@ -545,39 +488,39 @@ describe("remote thread lifecycle commands", () => {
     () =>
       Effect.gen(function* () {
         const h = yield* makeHarness();
-        const settle = yield* Effect.forkChild(
+        const pin = yield* Effect.forkChild(
           Effect.exit(
-            h.commands.settle.run(h.registry, {
+            h.commands.pin.run(h.registry, {
+              environmentId: ENVIRONMENT_ID,
+              input: { threadId: THREAD_ID, orderKey: "a" },
+            }),
+          ),
+          { startImmediately: true },
+        );
+        const first = yield* Queue.take(h.requests);
+        const unpin = yield* Effect.forkChild(
+          Effect.exit(
+            h.commands.unpin.run(h.registry, {
               environmentId: ENVIRONMENT_ID,
               input: { threadId: THREAD_ID },
             }),
           ),
           { startImmediately: true },
         );
-        const first = yield* Queue.take(h.requests);
-        const unsettle = yield* Effect.forkChild(
-          Effect.exit(
-            h.commands.unsettle.run(h.registry, {
-              environmentId: ENVIRONMENT_ID,
-              input: { threadId: THREAD_ID, reason: "user" },
-            }),
-          ),
-          { startImmediately: true },
-        );
-        expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBe("active");
-        yield* Deferred.fail(first.reply, new Error("Settle rejected"));
-        yield* Fiber.join(settle);
-        expect(h.registry.get(h.visibleAtom)?.threads[0]?.settledOverride).toBe("active");
+        expect(h.registry.get(h.visibleAtom)?.threads[0]?.pinnedAt).toBeNull();
+        yield* Deferred.fail(first.reply, new Error("Pin rejected"));
+        yield* Fiber.join(pin);
+        expect(h.registry.get(h.visibleAtom)?.threads[0]?.pinnedAt).toBeNull();
         const second = yield* Queue.take(h.requests);
-        expect(second.command.type).toBe("thread.unsettle");
+        expect(second.command.type).toBe("thread.unpin");
         const confirmed = {
           ...SNAPSHOT,
           snapshotSequence: 2,
-          threads: [{ ...SNAPSHOT.threads[0]!, settledOverride: "active" as const }],
+          threads: [{ ...SNAPSHOT.threads[0]!, pinnedAt: null, pinOrderKey: null }],
         };
         h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), confirmed);
         yield* Deferred.succeed(second.reply, { sequence: 2 });
-        yield* Fiber.join(unsettle);
+        yield* Fiber.join(unpin);
         expect(h.registry.get(h.visibleAtom)).toBe(confirmed);
       }),
   );
@@ -588,7 +531,7 @@ describe("remote thread lifecycle commands", () => {
       const otherEnvironment = EnvironmentId.make("other-remote");
       const result = yield* Effect.forkChild(
         Effect.exit(
-          h.commands.settle.run(h.registry, {
+          h.commands.pin.run(h.registry, {
             environmentId: ENVIRONMENT_ID,
             input: { threadId: THREAD_ID },
           }),
@@ -608,19 +551,14 @@ describe("remote thread lifecycle commands", () => {
     }),
   );
 
-  const undoableActions = ["settle", "snooze"] as const;
-
-  it.effect.each(undoableActions)("restores a confirmed %s when a queued undo fails", (action) =>
+  it.effect("restores a confirmed pin when a queued unpin fails", () =>
     Effect.gen(function* () {
       const h = yield* makeHarness();
-      const parked =
-        action === "settle" ? { settledOverride: "settled" as const } : { snoozedUntil: FUTURE };
-      const awake = action === "settle" ? { settledOverride: "active" } : { snoozedUntil: null };
       const result = yield* Effect.forkChild(
         Effect.exit(
-          h.commands[action].run(h.registry, {
+          h.commands.pin.run(h.registry, {
             environmentId: ENVIRONMENT_ID,
-            input: { threadId: THREAD_ID, snoozedUntil: "2099-01-01T00:00:00.000Z" },
+            input: { threadId: THREAD_ID, orderKey: "a" },
           }),
         ),
         { startImmediately: true },
@@ -628,131 +566,29 @@ describe("remote thread lifecycle commands", () => {
       const first = yield* Queue.take(h.requests);
       const undo = yield* Effect.forkChild(
         Effect.exit(
-          h.commands[action === "settle" ? "unsettle" : "unsnooze"].run(h.registry, {
+          h.commands.unpin.run(h.registry, {
             environmentId: ENVIRONMENT_ID,
-            input: { threadId: THREAD_ID, reason: "user" },
+            input: { threadId: THREAD_ID },
           }),
         ),
         { startImmediately: true },
       );
-      expect(h.registry.get(h.visibleAtom)?.threads[0]).toMatchObject(awake);
+      expect(h.registry.get(h.visibleAtom)?.threads[0]).toMatchObject({ pinnedAt: null });
       yield* Deferred.succeed(first.reply, { sequence: 2 });
       expect((yield* Fiber.join(result))._tag).toBe("Success");
-      expect(h.registry.get(h.visibleAtom)?.threads[0]).toMatchObject(awake);
+      expect(h.registry.get(h.visibleAtom)?.threads[0]).toMatchObject({ pinnedAt: null });
       const confirmed = {
         ...SNAPSHOT,
         snapshotSequence: 2,
-        threads: [{ ...SNAPSHOT.threads[0]!, ...parked }],
+        threads: [{ ...SNAPSHOT.threads[0]!, pinnedAt: NOW, pinOrderKey: "a" }],
       };
       h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), confirmed);
-      expect(h.registry.get(h.visibleAtom)?.threads[0]).toMatchObject(awake);
+      expect(h.registry.get(h.visibleAtom)?.threads[0]).toMatchObject({ pinnedAt: null });
       const second = yield* Queue.take(h.requests);
-      expect(second.command.type).toBe(action === "settle" ? "thread.unsettle" : "thread.unsnooze");
+      expect(second.command.type).toBe("thread.unpin");
       yield* Deferred.fail(second.reply, new Error("Undo rejected"));
       expect((yield* Fiber.join(undo))._tag).toBe("Failure");
       expect(h.registry.get(h.visibleAtom)).toBe(confirmed);
-    }),
-  );
-
-  it.effect.each(undoableActions)(
-    "preserves a newer approval when the %s reply arrives after the shell",
-    (action) =>
-      Effect.gen(function* () {
-        const h = yield* makeHarness();
-        const result = yield* Effect.forkChild(
-          Effect.exit(
-            h.commands[action].run(h.registry, {
-              environmentId: ENVIRONMENT_ID,
-              input: { threadId: THREAD_ID, snoozedUntil: "2099-01-01T00:00:00.000Z" },
-            }),
-          ),
-          { startImmediately: true },
-        );
-        const request = yield* Queue.take(h.requests);
-        const newer = {
-          ...SNAPSHOT,
-          snapshotSequence: 3,
-          threads: [{ ...SNAPSHOT.threads[0]!, pendingRuntimeRequest: APPROVAL }],
-        };
-        h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), newer);
-        expect(h.registry.get(h.visibleAtom)?.threads[0]).toBe(newer.threads[0]);
-        yield* Deferred.succeed(request.reply, { sequence: 2 });
-        expect((yield* Fiber.join(result))._tag).toBe("Success");
-        expect(h.registry.get(h.visibleAtom)).toBe(newer);
-      }),
-  );
-
-  it.effect.each(undoableActions)(
-    "shows an accepted %s while the shell still has an old input request",
-    (action) =>
-      Effect.gen(function* () {
-        const h = yield* makeHarness();
-        const stale = {
-          ...SNAPSHOT,
-          threads: [{ ...SNAPSHOT.threads[0]!, pendingRuntimeRequest: USER_INPUT }],
-        };
-        h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), stale);
-        const result = yield* Effect.forkChild(
-          Effect.exit(
-            h.commands[action].run(h.registry, {
-              environmentId: ENVIRONMENT_ID,
-              input: { threadId: THREAD_ID, snoozedUntil: "2099-01-01T00:00:00.000Z" },
-            }),
-          ),
-          { startImmediately: true },
-        );
-        const request = yield* Queue.take(h.requests);
-        if (action === "settle") {
-          expect(h.registry.get(h.visibleAtom)?.threads[0]).toBe(stale.threads[0]);
-        } else {
-          expect(h.registry.get(h.visibleAtom)?.threads[0]).toMatchObject({
-            snoozedUntil: FUTURE,
-            pendingRuntimeRequest: USER_INPUT,
-          });
-        }
-        yield* Deferred.succeed(request.reply, { sequence: 2 });
-        expect((yield* Fiber.join(result))._tag).toBe("Success");
-        expect(h.registry.get(h.visibleAtom)?.threads[0]).toMatchObject(
-          action === "settle" ? { settledOverride: "settled" } : { snoozedUntil: FUTURE },
-        );
-        expect(h.registry.get(h.visibleAtom)?.threads[0]?.pendingRuntimeRequest).toEqual(
-          action === "settle" ? null : USER_INPUT,
-        );
-        expect(h.registry.get(h.snapshotAtom(ENVIRONMENT_ID))).toBe(stale);
-      }),
-  );
-  it.effect("acknowledges a new question when snoozing again to the same wake time", () =>
-    Effect.gen(function* () {
-      const h = yield* makeHarness();
-      const initial = {
-        ...SNAPSHOT,
-        threads: [
-          {
-            ...SNAPSHOT.threads[0]!,
-            pendingRuntimeRequest: USER_INPUT,
-            snoozedAt: DateTime.makeUnsafe("2026-09-12T09:00:00.000Z"),
-            snoozedUntil: FUTURE,
-          },
-        ],
-      };
-      h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), initial);
-      const result = yield* Effect.forkChild(
-        Effect.exit(
-          h.commands.snooze.run(h.registry, {
-            environmentId: ENVIRONMENT_ID,
-            input: { threadId: THREAD_ID, snoozedUntil: "2099-01-01T00:00:00.000Z" },
-          }),
-        ),
-        { startImmediately: true },
-      );
-      const request = yield* Queue.take(h.requests);
-      const snoozed = h.registry.get(h.visibleAtom)?.threads[0];
-      expect(DateTime.toEpochMillis(snoozed!.snoozedAt!)).toBeGreaterThanOrEqual(
-        DateTime.toEpochMillis(USER_INPUT.createdAt),
-      );
-      expect(snoozed?.pendingRuntimeRequest).toEqual(USER_INPUT);
-      yield* Deferred.succeed(request.reply, { sequence: 2 });
-      expect((yield* Fiber.join(result))._tag).toBe("Success");
     }),
   );
 });

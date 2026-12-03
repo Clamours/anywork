@@ -1,7 +1,6 @@
 // @effect-diagnostics globalTimers:off - Shelf placement timers run in web and native clients, outside an Effect runtime.
 import { threadRuntimeIsActive, type EnvironmentThreadShell } from "./models.ts";
 import { toSortableTimestamp } from "./threadSort.ts";
-import { effectiveSnoozed } from "./threadSettled.ts";
 
 type WorkingThreadInput = Pick<
   EnvironmentThreadShell,
@@ -51,7 +50,7 @@ export function asLaunchingThread<T extends EnvironmentThreadShell>(thread: T): 
 
 type InboxThreadInput = Pick<
   EnvironmentThreadShell,
-  "id" | "environmentId" | "createdAt" | "unsettledAt" | "latestRun"
+  "id" | "environmentId" | "createdAt" | "latestRun"
 >;
 
 export function sortInboxThreadsByReturn<T extends InboxThreadInput>(
@@ -63,7 +62,6 @@ export function sortInboxThreadsByReturn<T extends InboxThreadInput>(
       thread,
       Math.max(
         toSortableTimestamp(thread.createdAt) ?? 0,
-        toSortableTimestamp(thread.unsettledAt ?? undefined) ?? 0,
         toSortableTimestamp(thread.latestRun?.requestedAt ?? undefined) ?? 0,
         toSortableTimestamp(thread.latestRun?.completedAt ?? undefined) ?? 0,
         observedReturnAt?.(thread) ?? 0,
@@ -112,15 +110,7 @@ type TrackedInboxThread = WorkingThreadInput &
   Partial<
     Pick<
       EnvironmentThreadShell,
-      | "archivedAt"
-      | "deletedAt"
-      | "pinnedAt"
-      | "settledOverride"
-      | "settledAt"
-      | "snoozedAt"
-      | "snoozedUntil"
-      | "activeOrderKey"
-      | "pendingGuestMessageCount"
+      "archivedAt" | "deletedAt" | "pinnedAt" | "activeOrderKey" | "pendingGuestMessageCount"
     >
   >;
 
@@ -205,8 +195,6 @@ export function createInboxReturnTracker() {
       }
       const present = new Set<string>();
       const at = now();
-      // @effect-diagnostics-next-line globalDate:off - Snooze checks compare wall-clock ISO times.
-      const observedAt = new Date(at).toISOString();
       for (const thread of threads) {
         const key = keyOf(thread);
         present.add(key);
@@ -218,10 +206,6 @@ export function createInboxReturnTracker() {
                 thread.archivedAt,
                 thread.deletedAt,
                 thread.pinnedAt,
-                thread.settledOverride,
-                thread.settledAt,
-                thread.snoozedAt,
-                thread.snoozedUntil,
                 thread.activeOrderKey,
               ])
             : null;
@@ -235,11 +219,7 @@ export function createInboxReturnTracker() {
           thread.latestRun?.status === "failed";
         const moved = previous !== undefined && previous.placement !== placement;
         const excluded =
-          thread.archivedAt != null ||
-          thread.deletedAt != null ||
-          thread.pinnedAt != null ||
-          thread.settledOverride === "settled" ||
-          effectiveSnoozed(thread, { now: observedAt });
+          thread.archivedAt != null || thread.deletedAt != null || thread.pinnedAt != null;
         // Only shelf placement is held: execution state and attention requests stay authoritative.
         const endedAt = toSortableTimestamp(thread.latestRun?.completedAt ?? undefined);
         const endedLongAgo = endedAt !== null && endedAt <= at - STALE_EXIT_MS;
