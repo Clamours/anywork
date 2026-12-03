@@ -162,7 +162,6 @@ const layerRunExecutionServiceProvided = RunExecutionService.layer.pipe(
       McpAppModelContext.layer,
       PreviewAgentActivity.layer,
       ProjectStore.layer,
-      layerCheckpointServiceProvided,
       layerEventSink,
       IdAllocator.layer,
       layerProviderEventIngestorProvided,
@@ -205,7 +204,6 @@ const layerCheckpointRollbackServiceProvided = CheckpointRollbackService.layer.p
   Layer.provide(
     Layer.mergeAll(
       ProjectStore.layer,
-      layerCheckpointServiceProvided,
       layerEventSink,
       IdAllocator.layer,
       ProjectionStore.layer,

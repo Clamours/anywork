@@ -58,7 +58,7 @@ function message(
 }
 
 describe("deriveThreadCheckpointSummaries", () => {
-  it("preserves checkpoint order, status, file references and ISO dates while filtering null keys", () => {
+  it("preserves checkpoint order, status, and ISO dates while dropping legacy snapshot files and null keys", () => {
     const files = Object.freeze([
       { path: "src/one.ts", kind: "modified", additions: 10, deletions: 2 },
     ]);
@@ -85,12 +85,11 @@ describe("deriveThreadCheckpointSummaries", () => {
         checkpointTurnCount: entry.appRunOrdinal,
         checkpointRef: entry.ref,
         status: entry.status,
-        files,
+        files: [],
         assistantMessageId: null,
         completedAt: "2026-10-25T22:30:00.123Z",
       })),
     );
-    for (const summary of summaries) expect(summary.files).toBe(files);
   });
 
   it("selects the last assistant in array order across interleaved runs and duplicate checkpoints", () => {

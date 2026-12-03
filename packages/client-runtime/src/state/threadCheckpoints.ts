@@ -29,6 +29,8 @@ export interface ThreadCheckpointSummary {
   readonly completedAt: string;
 }
 
+const EMPTY_CHECKPOINT_FILES: ThreadCheckpointSummary["files"] = Object.freeze([]);
+
 export function deriveThreadCheckpointSummaries(
   projection: Pick<OrchestrationV2ThreadProjection, "checkpoints" | "messages">,
 ): ReadonlyArray<ThreadCheckpointSummary> {
@@ -69,8 +71,8 @@ export function deriveThreadCheckpointSummaries(
         checkpointTurnCount: checkpoint.appRunOrdinal,
         checkpointRef: checkpoint.ref,
         status: checkpoint.status,
-        files: checkpoint.files,
-        ...(checkpoint.filesTotal === undefined ? {} : { filesTotal: checkpoint.filesTotal }),
+        // Workspace checkpoint snapshots are retired; session file changes come solely from tool calls.
+        files: EMPTY_CHECKPOINT_FILES,
         assistantMessageId,
         completedAt: DateTime.formatIso(checkpoint.capturedAt),
       },
