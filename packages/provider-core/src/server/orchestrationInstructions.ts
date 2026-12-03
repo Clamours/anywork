@@ -1,4 +1,5 @@
 import type { ProviderInteractionMode } from "@t3tools/contracts";
+import type { McpToolExposureMode } from "./mcpSession.ts";
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const T3_CODE_ORCHESTRATION_SECTIONS: ReadonlyArray<string> = [
@@ -12,7 +13,7 @@ Ordinary coding tasks need no T3 tools.
 - Follow a running delegate's \`next\`. Don't poll it (\`task_status\`, \`sleep\`, watchers, Monitor, ScheduleWakeup). Stop a delegate run you replace or no longer need with \`task_cancel\`, never \`t3_thread_interrupt\` on a \`childThreadId\`.
 - As a subagent or child, do the work yourself. Start no subagents unless your task says to.`,
   `- \`t3_thread_launch\` and \`create_threads\` make new top-level threads, only when the user asks for a new thread. "Subagent", "delegate", and "parallel" never mean one. Worktree thread: set \`workspaceStrategy\`. Honor a requested base. Otherwise independent work uses the default branch as \`remote/branch\` with \`startFromOrigin:true\`; with no remote, use the local default. Required unpublished commits and dependent work use their local base. Shell worktrees don't bind it, and no checkout setup in its prompt. No \`workspaceStrategy\`: project root, not your worktree.
-- Given a thread id, \`t3_thread_read\` it before you answer about it. Asked to settle a thread, this one too: \`t3_thread_organize\`.
+- Given a thread id, \`t3_thread_read\` it before you answer about it.
 - Another machine: \`t3_environment_links\` lists linked ones. Pass its \`environmentId\` and that machine's \`threadId\` to T3 tools.
 - Unlinked ("delegate this to my vps"): \`t3_environment_link\` with a \`hint\` from the user's words, never a pairing code in chat. No link tools: say to enable Settings → Labs → Linked environments.
 - In your reply, mention a thread by its \`link\`, verbatim, never a plain title or bare id.
@@ -97,6 +98,12 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
   ` Load them with ToolSearch \`select:${T3_CODE_DEVICE_TOOLS.map((tool) => `mcp__t3-code__${tool}`).join(",")}\`.`,
 );
 
+const T3_CODE_ACP_DEFERRED_INSTRUCTIONS =
+  "Deferred AnyWork tools: only core tools (`orchestrator_capabilities`, `delegate_task`, `task_status`, `present_files`) and `tool_search` are listed initially. For any other AnyWork or external connector tool (including `html_preview`, `html_render`, `office_document_preview`, `office_document_check`, `preview_*`, `t3_thread_*`, `t3_project_*`, `schedule_task`, `propose_scheduled_task`, `request_secret`, `ext__*`, etc.), call `tool_search` first to load it, then call it by name.";
+
+const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
+  "Deferred AnyWork tools: only core tools (`orchestrator_capabilities`, `delegate_task`, `task_status`, `present_files`), `tool_search`, and `tool_call` are declared directly. For any other AnyWork or external connector tool (including `html_preview`, `html_render`, `office_document_preview`, `office_document_check`, `preview_*`, `t3_thread_*`, `t3_project_*`, `schedule_task`, `propose_scheduled_task`, `request_secret`, `ext__*`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
+
 // ACP only: some ACP agents accept the injected MCP server but never expose
 // its tools, so they need the terminal transport other harnesses never use.
 const T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS = `ACP fallback: if the T3 tools are absent and \`T3_ACP_MCP_NODE\` is present, call them through the terminal: \`ELECTRON_RUN_AS_NODE=1 "$T3_ACP_MCP_NODE" \${T3_ACP_MCP_ENTRYPOINT:+"$T3_ACP_MCP_ENTRYPOINT"} acp-mcp-call orchestrator_capabilities '{}'\` (\`T3_ACP_MCP_ENTRYPOINT\` is unset for a standalone executable). Delegate with \`acp-mcp-call delegate_task '{"task":"...","target":{"providerInstanceId":"...","model":"..."},"mode":"async","clientRequestId":"..."}'\`.`;
@@ -112,25 +119,32 @@ Investigate with read-only actions and do not edit files or otherwise execute th
 export interface T3AcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
   readonly hasT3Mcp: boolean;
+  readonly hasBrowserTools?: boolean;
   readonly hasDeviceTools: boolean;
   readonly hasOfficeTools?: boolean;
+  readonly toolExposure?: McpToolExposureMode | undefined;
 }
 
-/** ACP lacks system/developer fields; inject context on first prompt and tool/mode changes. */
-export function t3AcpPromptWithInstructions(input: {
+/**
+ * ACP lacks system/developer fields; build the `<t3_code_instructions>` block on the first prompt
+ * and on tool/mode transitions so adapters can append it after the user's own prompt text.
+ */
+export function t3AcpInstructionsBlock(input: {
   readonly prompt: string;
   readonly state: T3AcpInstructionState;
   readonly previousState?: T3AcpInstructionState;
-}): string {
-  // Native slash commands must remain at the start of the prompt.
-  if (input.prompt.trimStart().startsWith("/")) return input.prompt;
+}): string | undefined {
+  // Native slash commands must remain untouched at the start of the prompt.
+  if (input.prompt.trimStart().startsWith("/")) return undefined;
   if (
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
+    (input.previousState.hasBrowserTools ?? true) === (input.state.hasBrowserTools ?? true) &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
-    (input.previousState.hasOfficeTools ?? false) === (input.state.hasOfficeTools ?? false)
+    (input.previousState.hasOfficeTools ?? false) === (input.state.hasOfficeTools ?? false) &&
+    input.previousState.toolExposure === input.state.toolExposure
   ) {
-    return input.prompt;
+    return undefined;
   }
   const instructions = [
     input.state.interactionMode === "plan"
@@ -138,15 +152,33 @@ export function t3AcpPromptWithInstructions(input: {
       : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
     ...(input.state.hasT3Mcp
       ? [
-          T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim(),
+          ...(input.state.hasBrowserTools !== false
+            ? [T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()]
+            : []),
           ...(input.state.hasOfficeTools ? [T3_WORK_OFFICE_TOOL_INSTRUCTIONS.trim()] : []),
           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
           T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
+          ...(input.state.toolExposure === "deferred-proxy"
+            ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
+            : input.state.toolExposure === "deferred"
+              ? [T3_CODE_ACP_DEFERRED_INSTRUCTIONS]
+              : []),
           T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
         ]
       : []),
   ];
-  return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
+  return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>`;
+}
+
+/** ACP lacks system/developer fields; append context after the user prompt on first prompt and changes. */
+export function t3AcpPromptWithInstructions(input: {
+  readonly prompt: string;
+  readonly state: T3AcpInstructionState;
+  readonly previousState?: T3AcpInstructionState;
+}): string {
+  const block = t3AcpInstructionsBlock(input);
+  if (block === undefined) return input.prompt;
+  return input.prompt.length === 0 ? block : `${input.prompt}\n\n${block}`;
 }
 
 const orchestrationInstructions = (hasDeviceTools: boolean, hasOfficeTools = false) =>

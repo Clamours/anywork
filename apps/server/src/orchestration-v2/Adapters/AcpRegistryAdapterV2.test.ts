@@ -46,7 +46,7 @@ import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRe
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import { ACP_SESSION_MODE_OPTION_ID } from "@t3tools/provider-acp/server/sessionConfig";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
-import { t3AcpPromptWithInstructions } from "@t3tools/provider-core/server/orchestrationInstructions";
+import { t3AcpInstructionsBlock } from "@t3tools/provider-core/server/orchestrationInstructions";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import {
@@ -340,8 +340,6 @@ const openClaudeReplaySession = Effect.fn("openClaudeReplaySession")(function* (
       createdAt: now,
       updatedAt: now,
       archivedAt: null,
-      settledOverride: null,
-      settledAt: null,
       lastVisitedAt: null,
       deletedAt: null,
     },
@@ -1584,7 +1582,7 @@ describe("AcpRegistryAdapterV2", () => {
           ],
         },
       ];
-      const stdio = (authorization: string) => [
+      const stdio = (authorization: string, exposure?: "deferred" | "deferred-proxy") => [
         {
           name: "t3-code",
           command: selfInvocation.command,
@@ -1593,6 +1591,9 @@ describe("AcpRegistryAdapterV2", () => {
             { name: "ELECTRON_RUN_AS_NODE", value: "1" },
             { name: "T3_ACP_MCP_ENDPOINT", value: endpoint },
             { name: "T3_ACP_MCP_AUTHORIZATION", value: authorization },
+            ...(exposure !== undefined
+              ? [{ name: "T3_ACP_MCP_TOOL_EXPOSURE", value: exposure }]
+              : []),
           ],
         },
       ];
@@ -1610,8 +1611,12 @@ describe("AcpRegistryAdapterV2", () => {
         { new: acp, load: acp },
       );
       assert.deepEqual(yield* sessionMcpServers({ agentId: "github-copilot-cli" }), {
-        new: stdio("Bearer opened-token"),
-        load: stdio("Bearer rotated-token"),
+        new: stdio("Bearer opened-token", "deferred"),
+        load: stdio("Bearer rotated-token", "deferred"),
+      });
+      assert.deepEqual(yield* sessionMcpServers({ agentId: "devin" }), {
+        new: stdio("Bearer opened-token", "deferred-proxy"),
+        load: stdio("Bearer rotated-token", "deferred-proxy"),
       });
       assert.deepEqual(yield* sessionMcpServers({ agentId: "gemini" }, { T3_ACP_MCP_HTTP: "1" }), {
         new: stdio("Bearer opened-token"),
@@ -1729,20 +1734,26 @@ describe("AcpRegistryAdapterV2", () => {
       Effect.gen(function* () {
         const runtimeInstructions = {
           type: "text",
-          text: buildRuntimeInstructions({ harness: "acpRegistry", model: "default" }),
+          text: buildRuntimeInstructions({ harness: "Claude Code", model: "default" }),
+        };
+        const t3Instructions = {
+          type: "text",
+          text: t3AcpInstructionsBlock({
+            prompt: "test prompt",
+            state: {
+              interactionMode: "default",
+              hasT3Mcp: false,
+              hasBrowserTools: false,
+              hasDeviceTools: false,
+            },
+          })!,
         };
         const promptBlocks = (ordinal: number) => [
           {
             type: "text",
-            text:
-              ordinal === 1
-                ? t3AcpPromptWithInstructions({
-                    prompt: "test prompt",
-                    state: { interactionMode: "default", hasT3Mcp: false, hasDeviceTools: false },
-                  })
-                : "test prompt",
+            text: "test prompt",
           },
-          ...(ordinal === 1 ? [runtimeInstructions] : []),
+          ...(ordinal === 1 ? [t3Instructions, runtimeInstructions] : []),
         ];
         const echo = (messageId: string, content: ReadonlyArray<unknown>) =>
           claudeFrames.update(CLAUDE_ROOT_SESSION, {
@@ -3943,5 +3954,190 @@ describe("AcpRegistryAdapterV2", () => {
       assert.equal(yield* runTurn(2), "completed");
       assert.equal(spawned, restarts ? 2 : 1);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect.each([
+    {
+      label: "known registry agent (Devin)",
+      settings: { agentId: "devin" },
+      agentInfo: { name: "devin-cli", version: "1.0.0" },
+      expectedHarness: "Devin",
+    },
+    {
+      label: "custom ACP agent via agentInfo.title",
+      settings: { agentId: "custom-agent" },
+      agentInfo: { name: "custom-cli", title: "Custom ACP Agent", version: "1.0.0" },
+      expectedHarness: "Custom ACP Agent",
+    },
+  ])(
+    "identifies $label in runtime_info and sends user text as the first prompt block",
+    ({ settings, agentInfo, expectedHarness }) =>
+      Effect.gen(function* () {
+        const selfInvocation = yield* resolveSelfInvocation();
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const replayDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-acp-registry-harness-",
+        });
+        const scriptPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-replay-agent.ts", import.meta.url),
+        );
+        const sessionId = "harness-session-1";
+        const expectedInstructionsBlock = t3AcpInstructionsBlock({
+          prompt: "Translate this slide deck into English.",
+          state: {
+            interactionMode: "default",
+            hasT3Mcp: false,
+            hasBrowserTools: false,
+            hasDeviceTools: false,
+            hasOfficeTools: false,
+          },
+        })!;
+        const expectedRuntimeBlock = buildRuntimeInstructions({
+          harness: expectedHarness,
+          model: "swe-2-high",
+          pullRequestLinking: false,
+          nonGitWorkspace: true,
+        });
+        const transcript = yield* decodeAcpReplayTranscript(
+          {
+            provider: ACP_REGISTRY_PROVIDER,
+            protocol: "acp.ndjson-jsonrpc",
+            version: "1",
+            scenario: `runtime-harness-${settings.agentId}`,
+            entries: [
+              {
+                type: "expect_outbound",
+                label: "initialize",
+                frame: { kind: "request", method: "initialize", params: "<any>" },
+              },
+              {
+                type: "emit_inbound",
+                label: "initialized",
+                frame: {
+                  kind: "response",
+                  method: "initialize",
+                  result: {
+                    protocolVersion: 1,
+                    agentInfo,
+                    agentCapabilities: { loadSession: true },
+                    authMethods: [],
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                label: "session.new",
+                frame: { kind: "request", method: "session/new", params: "<any>" },
+              },
+              {
+                type: "emit_inbound",
+                label: "session.created",
+                frame: { kind: "response", method: "session/new", result: { sessionId } },
+              },
+              {
+                type: "expect_outbound",
+                label: "session.prompt",
+                frame: {
+                  kind: "request",
+                  method: "session/prompt",
+                  params: {
+                    sessionId,
+                    prompt: [
+                      { type: "text", text: "Translate this slide deck into English." },
+                      { type: "text", text: expectedInstructionsBlock },
+                      { type: "text", text: expectedRuntimeBlock },
+                    ],
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                label: "assistant",
+                frame: {
+                  kind: "notification",
+                  method: "session/update",
+                  params: {
+                    sessionId,
+                    update: {
+                      sessionUpdate: "agent_message_chunk",
+                      content: { type: "text", text: "Done." },
+                    },
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                label: "prompt.completed",
+                frame: {
+                  kind: "response",
+                  method: "session/prompt",
+                  result: { stopReason: "end_turn" },
+                },
+              },
+              { type: "runtime_exit", status: "success" },
+            ],
+          },
+          ACP_REGISTRY_PROVIDER,
+        ).pipe(Effect.orDie);
+        const instanceId = ProviderInstanceId.make("acp-registry-runtime-harness");
+        const threadId = ThreadId.make("thread-acp-registry-runtime-harness");
+        const adapter = yield* makeAcpRegistryAdapterV2({
+          selfInvocation,
+          instanceId,
+          settings: yield* decodeAcpRegistryAdapterSettings(settings),
+          environment: {},
+          makeRuntime: makeAcpReplayRuntime({
+            transcript,
+            statusPath: path.join(replayDir, "status.json"),
+            scriptPath,
+            childProcessSpawner,
+            fileSystem,
+          }),
+          assertComplete: makeAcpReplayCompletenessAssertion(
+            fileSystem,
+            path.join(replayDir, "status.json"),
+            transcript,
+          ),
+        }).pipe(Effect.provide(layerInjectedRuntimeCatalog));
+        const modelSelection = { instanceId, model: "swe-2-high" } as const;
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: replayDir,
+          isGitRepository: false,
+        });
+        const runtime = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("session-acp-registry-runtime-harness"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* runtime.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const now = yield* DateTime.now;
+        yield* runtime.startTurn(
+          makeTurnInput({
+            threadId,
+            providerThread,
+            instanceId,
+            runtimePolicy,
+            now,
+            ordinal: 1,
+            messageText: "Translate this slide deck into English.",
+            modelSelection,
+          }),
+        );
+        const terminal = yield* runtime.events.pipe(
+          Stream.filter((event) => event.type === "turn.terminal"),
+          Stream.take(1),
+          Stream.runCollect,
+        );
+        assert.equal(terminal[0]?.status, "completed");
+      }).pipe(Effect.provide(layerTest)),
   );
 });

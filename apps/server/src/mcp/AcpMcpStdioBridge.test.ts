@@ -7,17 +7,24 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import { vi } from "vite-plus/test";
 
-import { mcpToolSession, runAcpMcpCliFastPath, runAcpMcpStdioBridge } from "./AcpMcpStdioBridge.ts";
+import {
+  type AcpMcpStdioBridgeOptions,
+  mcpToolSession,
+  runAcpMcpCliFastPath,
+  runAcpMcpStdioBridge,
+} from "./AcpMcpStdioBridge.ts";
 
 function makeHarness(
   responder: (request: Request) => Promise<Response> | Response,
   input = new NodeStream.PassThrough(),
+  options?: Pick<AcpMcpStdioBridgeOptions, "toolExposure">,
 ) {
   const written: Array<string> = [];
   const requests: Array<{ readonly headers: Headers; readonly body: string }> = [];
   const bridge = runAcpMcpStdioBridge({
     endpoint: "http://127.0.0.1:1/mcp",
     authorization: "Bearer bridge-test",
+    ...(options?.toolExposure === undefined ? {} : { toolExposure: options.toolExposure }),
     input,
     output: {
       write: (chunk: string) => {
@@ -117,9 +124,29 @@ describe("AcpMcpStdioBridge", () => {
       expect(JSON.parse(written[0]!)).toMatchObject({ id: 1 });
       expect(JSON.parse(written[1]!)).toMatchObject({ id: 2, result: { ok: true } });
       expect(requests[0]?.headers.get("authorization")).toBe("Bearer bridge-test");
+      expect(requests[0]?.headers.get("t3-tool-exposure")).toBeNull();
       expect(requests[1]?.headers.get("mcp-session-id")).toBe("session-42");
       expect(requests[1]?.headers.get("mcp-protocol-version")).toBe("2025-06-18");
     }),
+  );
+
+  it.effect.each(["deferred", "deferred-proxy"] as const)(
+    "forwards the %s tool-exposure header when configured",
+    (toolExposure) =>
+      Effect.gen(function* () {
+        const { input, requests, bridge } = makeHarness(
+          () => Response.json({ jsonrpc: "2.0", id: 1, result: { tools: [] } }),
+          new NodeStream.PassThrough(),
+          { toolExposure },
+        );
+        const fiber = yield* Effect.forkChild(bridge);
+
+        input.end(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })}\n`);
+        yield* Fiber.join(fiber);
+
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.headers.get("t3-tool-exposure")).toBe(toolExposure);
+      }),
   );
 
   it.effect("acknowledges notifications silently and synthesizes errors for failed requests", () =>

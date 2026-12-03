@@ -1,7 +1,11 @@
 import * as Predicate from "effect/Predicate";
 
-export const MCP_HUB_SERVER_PREFIX = "t3-hub:";
+const MCP_HUB_SERVER_PREFIX = "t3-hub:";
 export const MCP_HUB_TOOL_PREFIX = "ext__";
+
+export function isMcpHubProxyToolName(toolName: string): boolean {
+  return toolName.startsWith(MCP_HUB_TOOL_PREFIX);
+}
 
 const MAX_TOOL_NAME_LENGTH = 64;
 const SANITIZE_SEGMENT = /[^a-zA-Z0-9_-]+/g;
@@ -49,10 +53,6 @@ export function buildMcpHubProxyToolName(connectorId: string, upstreamToolName: 
   const suffix = `_${fnv1aHex(`${connectorId}\0${upstreamToolName}`)}`;
   const maxPrefixLength = MAX_TOOL_NAME_LENGTH - suffix.length;
   return `${base.slice(0, maxPrefixLength)}${suffix}`;
-}
-
-export function isMcpHubProxyToolName(name: string | null | undefined): boolean {
-  return typeof name === "string" && name.startsWith(MCP_HUB_TOOL_PREFIX);
 }
 
 const T3_MCP_SERVER_ALIASES = new Set([

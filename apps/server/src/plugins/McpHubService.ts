@@ -176,6 +176,7 @@ export interface McpHubToolCallOutcome {
 }
 
 export interface McpHubProxyToolRegistration {
+  readonly connectorId: McpConnectorId;
   readonly proxyToolName: string;
   readonly title: string;
   readonly description: string;
@@ -353,7 +354,7 @@ export interface McpHubOptions {
   readonly localDiscoveryOptions?: Omit<DiscoverLocalMcpOptions, "spaceRoots">;
 }
 
-export const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions = {}) {
+const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions = {}) {
   const serverConfig = yield* ServerConfig.ServerConfig;
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -603,6 +604,7 @@ export const make = Effect.fn("McpHubService.make")(function* (options: McpHubOp
     const uiResourceUri = mcpAppToolResourceUri(upstreamTool._meta);
     const rawAnnotations = upstreamTool.annotations ?? {};
     return {
+      connectorId,
       proxyToolName,
       title:
         typeof upstreamTool.title === "string"

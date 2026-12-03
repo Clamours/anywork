@@ -6,7 +6,7 @@ export function materializeReplayTranscriptRuntimeInstructions(
   transcript: ProviderReplayTranscript,
   runtime: { readonly driver: ProviderDriverKind; readonly model: string },
 ): ProviderReplayTranscript {
-  const harness =
+  const initialHarness =
     runtime.driver === "cursor"
       ? "Cursor"
       : runtime.driver === "grok"
@@ -18,13 +18,13 @@ export function materializeReplayTranscriptRuntimeInstructions(
             : runtime.driver === "fx"
               ? "fx"
               : undefined;
-  if (harness === undefined) return transcript;
-  const instructions = buildRuntimeInstructions({ harness, model: runtime.model });
+  if (initialHarness === undefined) return transcript;
+  let harness: string = initialHarness;
   // The notes name the model, so each prompt expects the ones for its session's current model.
   const sessionModels = new Map<unknown, string>();
   const notesFor = (sessionId: unknown) => {
     const model = sessionModels.get(sessionId) ?? runtime.model;
-    return model === runtime.model ? instructions : buildRuntimeInstructions({ harness, model });
+    return buildRuntimeInstructions({ harness, model });
   };
   // Grok's flavor sets `supportsCompaction`; Kiro compacts through its own request instead.
   const compactsThroughPrompt = runtime.driver === "grok";
@@ -121,6 +121,24 @@ export function materializeReplayTranscriptRuntimeInstructions(
           }
           return entry;
         }
+        if (
+          runtime.driver === "acpRegistry" &&
+          frame?.kind === "response" &&
+          frame.method === "initialize" &&
+          isRecord(frame.result) &&
+          isRecord(frame.result.agentInfo)
+        ) {
+          const title =
+            typeof frame.result.agentInfo.title === "string"
+              ? frame.result.agentInfo.title.trim()
+              : "";
+          const name =
+            typeof frame.result.agentInfo.name === "string"
+              ? frame.result.agentInfo.name.trim()
+              : "";
+          if (title.length > 0) harness = title;
+          else if (name.length > 0) harness = name;
+        }
         if (frame?.kind === "response" && frame.method === "session/prompt" && pendingPrompt) {
           const stopReason = isRecord(frame.result) ? frame.result.stopReason : undefined;
           const delivered =
@@ -216,8 +234,7 @@ export function materializeReplayTranscriptRuntimeInstructions(
               isRecord(options?.model) && typeof options.model.id === "string"
                 ? options.model.id
                 : runtime.model;
-            const expected =
-              model === runtime.model ? instructions : buildRuntimeInstructions({ harness, model });
+            const expected = buildRuntimeInstructions({ harness, model });
             const recorded = frame.message.endsWith(expected);
             const resend = !recorded && deliveredNotes.get(cursorSessionKey) !== expected;
             interruptedCursorNotes = undefined;

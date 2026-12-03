@@ -1602,6 +1602,54 @@ describe("extractMcpToolCallIdentity", () => {
     expect(extractMcpToolCallIdentity(docRead), "doc read").toBeUndefined();
   });
 
+  it("unwraps T3 tool_call proxy calls from Devin and Antigravity wrappers", () => {
+    const htmlArgs = { path: "/tmp/chart.html", title: "Cache Rate", height: 360 };
+    const devinProxy = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "devin-proxy-1",
+      title: "Called tool_call from t3-code",
+      kind: "other",
+      status: "completed",
+      rawInput: { name: "html_render", arguments: htmlArgs },
+    });
+    expect(extractMcpToolCallIdentity(devinProxy)).toEqual({
+      server: "t3-code",
+      tool: "html_render",
+      input: htmlArgs,
+    });
+
+    const devinDirect = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "devin-direct-1",
+      title: "Called present_files from t3-code",
+      kind: "other",
+      status: "completed",
+      rawInput: { files: [{ path: "/tmp/report.csv" }] },
+    });
+    expect(extractMcpToolCallIdentity(devinDirect)).toEqual({
+      server: "t3-code",
+      tool: "present_files",
+    });
+
+    const agyProxy = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "agy-proxy-1",
+      title: "MCP Tool tool_call",
+      kind: "execute",
+      status: "completed",
+      rawInput: {
+        ServerName: "t3-code",
+        ToolName: "tool_call",
+        Arguments: { name: "office_document_preview", arguments: { path: "/tmp/deck.pptx" } },
+      },
+    });
+    expect(extractMcpToolCallIdentity(agyProxy)).toEqual({
+      server: "t3-code",
+      tool: "office_document_preview",
+      input: { path: "/tmp/deck.pptx" },
+    });
+  });
+
   it("does not claim an agent's own tool that shares a T3 tool name", () => {
     const toolCall = toolCallFromUpdate({
       sessionUpdate: "tool_call",

@@ -113,10 +113,13 @@ import {
 } from "./sessionConfig.ts";
 import * as AcpSessionRuntime from "./AcpSessionRuntime.ts";
 import {
-  t3AcpPromptWithInstructions,
+  t3AcpInstructionsBlock,
   type T3AcpInstructionState,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
-import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
+import {
+  buildRuntimeInstructions,
+  workspaceRuntimeEnvironment,
+} from "@t3tools/provider-core/server/runtimeInstructions";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import {
@@ -408,8 +411,12 @@ export interface AcpAdapterV2Flavor {
     EffectAcpSchema.InitializeRequest["clientCapabilities"]
   >["_meta"];
   readonly mcpOverHttp?: boolean;
-  /** The agent has no tool search of its own, so T3 lists optional tools on demand. */
-  readonly deferMcpTools?: boolean;
+  /**
+   * The agent has no tool search of its own, so T3 lists optional tools on demand.
+   * `"proxy"` keeps a fixed core set plus `tool_search` and `tool_call` for agents that
+   * freeze tools per turn or truncate large `tools/list` responses.
+   */
+  readonly deferMcpTools?: boolean | "proxy";
   readonly normalizeSessionUpdate?: (
     notification: EffectAcpSchema.SessionNotification,
   ) => EffectAcpSchema.SessionNotification;
@@ -591,7 +598,11 @@ export interface AcpAdapterV2Flavor {
       sessionId: string,
     ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
   };
-  readonly runtimeHarness?: string;
+  readonly runtimeHarness?:
+    | string
+    | ((
+        initializeResult: AcpSessionRuntime.AcpSessionRuntimeStartResult["initializeResult"] | null,
+      ) => string);
   readonly registerExtensions?: (
     context: AcpAdapterV2ExtensionContext,
   ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
@@ -991,17 +1002,28 @@ interface AcpMcpContext {
   readonly processEnvironment?: NodeJS.ProcessEnv;
   readonly endpoint?: string;
   readonly authorization?: string;
+  /** Only proxy mode reaches the MCP-over-ACP bridge, which does not relay `list_changed`. */
+  readonly acpBridgeToolExposure?: McpProviderSession.McpToolExposureMode;
+}
+
+function mcpToolExposureMode(
+  deferMcpTools: boolean | "proxy" | undefined,
+): McpProviderSession.McpToolExposureMode | undefined {
+  if (deferMcpTools === "proxy") return "deferred-proxy";
+  return deferMcpTools === true ? "deferred" : undefined;
 }
 
 function acpMcpContext(
   session: McpProviderSession.McpProviderSessionConfig | undefined,
   self: SelfInvocation,
   mcpOverHttp: boolean | undefined,
-  deferMcpTools: boolean | undefined,
+  deferMcpTools: boolean | "proxy" | undefined,
 ): AcpMcpContext {
   if (session === undefined) {
     return { servers: [], acpServers: [], httpServers: [] };
   }
+  const exposure = mcpToolExposureMode(deferMcpTools);
+  const acpBridgeToolExposure = exposure === "deferred-proxy" ? exposure : undefined;
   // codex-acp 1.2.0 and pi-acp drop injected HTTP servers, so HTTP is opt-in per flavor.
   return {
     servers: [
@@ -1013,6 +1035,9 @@ function acpMcpContext(
           { name: "ELECTRON_RUN_AS_NODE", value: "1" },
           { name: "T3_ACP_MCP_ENDPOINT", value: session.endpoint },
           { name: "T3_ACP_MCP_AUTHORIZATION", value: session.authorizationHeader },
+          ...(exposure === undefined
+            ? []
+            : [{ name: McpProviderSession.ACP_MCP_TOOL_EXPOSURE_ENV, value: exposure }]),
         ],
       },
     ],
@@ -1026,15 +1051,16 @@ function acpMcpContext(
               url: session.endpoint,
               headers: [
                 { name: "Authorization", value: session.authorizationHeader },
-                ...(deferMcpTools === true
-                  ? [{ name: McpProviderSession.MCP_TOOL_EXPOSURE_HEADER, value: "deferred" }]
-                  : []),
+                ...(exposure === undefined
+                  ? []
+                  : [{ name: McpProviderSession.MCP_TOOL_EXPOSURE_HEADER, value: exposure }]),
               ],
             },
           ]
         : [],
     endpoint: session.endpoint,
     authorization: session.authorizationHeader,
+    ...(acpBridgeToolExposure === undefined ? {} : { acpBridgeToolExposure }),
     ...(session.isolateNativeMcp === undefined
       ? {}
       : { isolateNativeMcp: session.isolateNativeMcp }),
@@ -2054,8 +2080,17 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           readonly claimUnknownSession: boolean;
           readonly sessionId: string | null;
         }
+        const runtimeEnvironment = workspaceRuntimeEnvironment(input.runtimePolicy);
+        const withScratchTmpEnvironment = (
+          environment: NodeJS.ProcessEnv | undefined,
+        ): NodeJS.ProcessEnv | undefined =>
+          Object.keys(runtimeEnvironment).length === 0
+            ? environment
+            : { ...environment, ...runtimeEnvironment };
         let pendingTerminalEnvironment: PendingTerminalEnvironment | null = {
-          environment: (yield* readMcpContext(input.threadId)).processEnvironment,
+          environment: withScratchTmpEnvironment(
+            (yield* readMcpContext(input.threadId)).processEnvironment,
+          ),
           claimUnknownSession: input.initialNativeThreadId === undefined,
           sessionId: input.initialNativeThreadId ?? null,
         };
@@ -2064,14 +2099,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           sessionId?: string,
         ): void => {
           pendingTerminalEnvironment = {
-            environment: mcpContext.processEnvironment,
+            environment: withScratchTmpEnvironment(mcpContext.processEnvironment),
             claimUnknownSession: false,
             sessionId: sessionId ?? null,
           };
         };
         const prepareClaimableTerminalEnvironment = (mcpContext: AcpMcpContext): void => {
           pendingTerminalEnvironment = {
-            environment: mcpContext.processEnvironment,
+            environment: withScratchTmpEnvironment(mcpContext.processEnvironment),
             claimUnknownSession: true,
             sessionId: null,
           };
@@ -2080,7 +2115,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           sessionId: string,
           mcpContext: AcpMcpContext,
         ): void => {
-          const environment = mcpContext.processEnvironment;
+          const environment = withScratchTmpEnvironment(mcpContext.processEnvironment);
           pendingTerminalEnvironment = null;
           if (environment === undefined) {
             terminalEnvironmentBySessionId.delete(sessionId);
@@ -2766,6 +2801,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           onTermination: AcpAdapterV2RuntimeInput["onTermination"] = () =>
             handleRuntimeTerminationAtGeneration(runtimeGeneration),
         ): AcpAdapterV2RuntimeInput => {
+          const processEnvironment = withScratchTmpEnvironment(mcpContext.processEnvironment);
           return {
             cwd: input.runtimePolicy.cwd ?? process.cwd(),
             runtimePolicy: input.runtimePolicy,
@@ -2775,9 +2811,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             ...(mcpContext.isolateNativeMcp === undefined
               ? {}
               : { isolateNativeMcp: mcpContext.isolateNativeMcp }),
-            ...(mcpContext.processEnvironment === undefined
-              ? {}
-              : { processEnvironment: mcpContext.processEnvironment }),
+            ...(processEnvironment === undefined ? {} : { processEnvironment }),
             ...(resumeSessionId === undefined ? {} : { resumeSessionId }),
             interruptPromptOnCancel: flavor.interruptPromptOnCancel ?? false,
             clientCapabilities: {
@@ -7654,6 +7688,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const mcpBridge = yield* makeAcpMcpOverAcpBridge({
             endpoint: mcpContext.endpoint,
             authorization: mcpContext.authorization,
+            ...(mcpContext.acpBridgeToolExposure === undefined
+              ? {}
+              : { toolExposure: mcpContext.acpBridgeToolExposure }),
             allocateConnectionId: random.uuidV4(),
           });
           yield* Scope.addFinalizer(scope, mcpBridge.dispose);
@@ -8747,12 +8784,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               yield* cancelPendingRuntimeRequests();
               yield* terminalizeOpenForegroundTools(context, "failed");
               const minutes = Math.max(1, Math.round(timeoutMillis / 60_000));
+              const harnessName = resolveRuntimeHarness(
+                (yield* Ref.get(activeSessionSetup))?.initializeResult ?? null,
+              );
               yield* finalizeTurn(
                 context,
                 "failed",
                 makeProviderFailure({
                   class: "provider_error",
-                  message: `${flavor.runtimeHarness ?? driver} sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}, so AnyWork stopped the turn and restarted the agent. Send a message to continue.`,
+                  message: `${harnessName} sent nothing for ${minutes} ${minutes === 1 ? "minute" : "minutes"}, so AnyWork stopped the turn and restarted the agent. Send a message to continue.`,
                 }),
               );
               return "retired" as const;
@@ -8836,6 +8876,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const promptAttachmentBlocks = Effect.fnUntraced(function* (
           messageText: string,
           attachments: ReadonlyArray<ChatAttachment>,
+          stagedAttachmentPaths?: Readonly<Record<string, string>> | undefined,
         ) {
           if (!supportsImagePrompts && attachments.some(isProviderNativeImageAttachment)) {
             return yield* new ProviderAdapter.ProviderAdapterProtocolError({
@@ -8849,7 +8890,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             .buildAttachmentPrompt({
               text: messageText,
               attachments,
-              resolveAttachmentPath: host.resolveAttachmentPath,
+              resolveAttachmentPath: (attachment) =>
+                stagedAttachmentPaths?.[attachment.id] ?? host.resolveAttachmentPath(attachment),
               promptCapabilities: setup?.initializeResult.agentCapabilities?.promptCapabilities,
             })
             .pipe(
@@ -8864,16 +8906,37 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             );
         });
 
+        const resolveRuntimeHarness = (
+          initializeResult:
+            | AcpSessionRuntime.AcpSessionRuntimeStartResult["initializeResult"]
+            | null,
+        ): string => {
+          if (typeof flavor.runtimeHarness === "function") {
+            const resolved = flavor.runtimeHarness(initializeResult).trim();
+            if (resolved.length > 0) return resolved;
+          } else if (
+            typeof flavor.runtimeHarness === "string" &&
+            flavor.runtimeHarness.trim().length > 0
+          ) {
+            return flavor.runtimeHarness.trim();
+          }
+          return driver;
+        };
+
         const resolvePromptParts = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           sessionId: string,
         ) {
           const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+          const toolExposure =
+            mcpSession === undefined ? undefined : mcpToolExposureMode(flavor.deferMcpTools);
           const instructionState = {
             interactionMode: turnInput.runtimePolicy.interactionMode,
             hasT3Mcp: mcpSession !== undefined,
+            hasBrowserTools: mcpSession?.browserToolsAvailable === true,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
-            hasOfficeTools: mcpSession?.capabilities?.has("office") === true,
+            hasOfficeTools: yield* McpProviderSession.hasActiveOfficeTools(mcpSession),
+            ...(toolExposure === undefined ? {} : { toolExposure }),
           } satisfies T3AcpInstructionState;
           const userText =
             flavor.rewriteUserText === undefined
@@ -8889,6 +8952,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const messageText = yield* providerMessageTextWithAttachmentPaths({
             text: userText,
             attachments: turnInput.message.attachments,
+            ...(turnInput.message.stagedAttachmentPaths === undefined
+              ? {}
+              : { stagedAttachmentPaths: turnInput.message.stagedAttachmentPaths }),
             resolveAttachmentPath: host.resolveAttachmentPath,
             resolveExtractedTextPath: host.resolveExtractedTextPath,
           });
@@ -8896,12 +8962,13 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const attachmentBlocks = yield* promptAttachmentBlocks(
             messageText,
             turnInput.message.attachments,
+            turnInput.message.stagedAttachmentPaths,
           );
           // Read delivery state after the awaits above, so a compaction that lands
           // while the prompt is prepared still resends the notes in this prompt.
           const previousInstructionState = (yield* Ref.get(promptInstructionStates)).get(sessionId);
           const compactionMarker = (yield* Ref.get(compactionMarkers)).get(sessionId);
-          const text = t3AcpPromptWithInstructions({
+          const instructionsBlock = t3AcpInstructionsBlock({
             prompt: messageText,
             state: instructionState,
             ...(previousInstructionState === undefined || compactionMarker !== undefined
@@ -8910,18 +8977,20 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           });
           const sessionSetup = yield* Ref.get(activeSessionSetup);
           const runtimeInstructions = buildRuntimeInstructions({
-            harness: flavor.runtimeHarness ?? driver,
+            harness: resolveRuntimeHarness(sessionSetup?.initializeResult ?? null),
             model: turnInput.modelSelection.model,
             pullRequestLinking:
-              sessionSetup === null ||
-              flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
+              turnInput.runtimePolicy.isGitRepository !== false &&
+              (sessionSetup === null ||
+                flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true),
+            nonGitWorkspace: turnInput.runtimePolicy.isGitRepository === false,
           });
           // The agent keeps its own history, so resend only after compaction or when the text changes.
           const sendRuntimeInstructions =
             !isNativeSlashCommand &&
             (compactionMarker !== undefined ||
               (yield* Ref.get(promptRuntimeInstructions)).get(sessionId) !== runtimeInstructions);
-          const promptText = flavor.buildAttachmentPrompt ? text.trim() : text;
+          const promptText = flavor.buildAttachmentPrompt ? messageText.trim() : messageText;
           const prompt: Array<EffectAcpSchema.ContentBlock> =
             promptText.length > 0 ? [{ type: "text", text: promptText }] : [];
           prompt.push(...attachmentBlocks);
@@ -8931,12 +9000,15 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               detail: "ACP turn requires non-empty text or attachments",
             });
           }
+          if (instructionsBlock !== undefined) {
+            prompt.push({ type: "text", text: instructionsBlock });
+          }
           if (sendRuntimeInstructions) {
             prompt.push({ type: "text", text: runtimeInstructions });
           }
           return {
             prompt,
-            instructionState: text === messageText ? undefined : instructionState,
+            instructionState: instructionsBlock === undefined ? undefined : instructionState,
             runtimeInstructions: sendRuntimeInstructions ? runtimeInstructions : undefined,
             compactionMarker,
           };
@@ -9541,12 +9613,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const text = yield* providerMessageTextWithAttachmentPaths({
             text: turnInput.message.text,
             attachments: turnInput.message.attachments,
+            ...(turnInput.message.stagedAttachmentPaths === undefined
+              ? {}
+              : { stagedAttachmentPaths: turnInput.message.stagedAttachmentPaths }),
             resolveAttachmentPath: host.resolveAttachmentPath,
             resolveExtractedTextPath: host.resolveExtractedTextPath,
           });
           const attachmentBlocks = yield* promptAttachmentBlocks(
             text,
             turnInput.message.attachments,
+            turnInput.message.stagedAttachmentPaths,
           );
           const dispatched = yield* runtimeTransitionPermit.withPermit(
             Effect.gen(function* () {
@@ -9947,6 +10023,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const text = yield* providerMessageTextWithAttachmentPaths({
                 text: turnInput.message.text,
                 attachments: turnInput.message.attachments,
+                ...(turnInput.message.stagedAttachmentPaths === undefined
+                  ? {}
+                  : { stagedAttachmentPaths: turnInput.message.stagedAttachmentPaths }),
                 resolveAttachmentPath: host.resolveAttachmentPath,
                 resolveExtractedTextPath: host.resolveExtractedTextPath,
               });

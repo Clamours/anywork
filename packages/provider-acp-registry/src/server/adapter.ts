@@ -186,6 +186,29 @@ const isHermes = (
   initializeResult: AcpSessionRuntime.AcpSessionRuntimeStartResult["initializeResult"],
 ) => initializeResult.agentInfo?.name === "hermes-agent";
 
+function resolveAcpRegistryRuntimeHarness(input: {
+  readonly settings: AcpRegistrySettings;
+  readonly initializeResult:
+    | AcpSessionRuntime.AcpSessionRuntimeStartResult["initializeResult"]
+    | null;
+  readonly knownName?: string;
+}): string {
+  if (input.knownName !== undefined) return input.knownName;
+  const agentTitle = input.initializeResult?.agentInfo?.title?.trim();
+  if (agentTitle) return agentTitle;
+  const agentName = input.initializeResult?.agentInfo?.name?.trim();
+  if (agentName) return agentName;
+  if (input.settings.source === "local") {
+    const binary = (input.settings.commandPath.split(/[\\/]/).pop() ?? "")
+      .replace(/\.(?:exe|cmd|bat)$/iu, "")
+      .trim();
+    if (binary.length > 0) return binary;
+  } else if (input.settings.agentId.trim().length > 0) {
+    return input.settings.agentId.trim();
+  }
+  return ACP_REGISTRY_PROVIDER;
+}
+
 export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(function* (
   options: AcpRegistryAdapterV2Options,
 ) {
@@ -262,8 +285,35 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
   // the unquoted "AnyWork (Beta).exe" path). Both take T3's MCP endpoint over ACP HTTP.
   const useHttpMcpServers =
     copilotRouting !== undefined || prefersHttpMcpTransport(options.settings);
+  const knownHarnessName = isDevin
+    ? "Devin"
+    : isClaude
+      ? "Claude Code"
+      : isCopilot
+        ? "GitHub Copilot"
+        : isKimi
+          ? "Kimi Code"
+          : isDroid
+            ? "Factory Droid"
+            : isGlm
+              ? "GLM"
+              : isVibe
+                ? "Mistral Vibe"
+                : isOpenCode
+                  ? "OpenCode"
+                  : isAntigravityCli
+                    ? "Antigravity"
+                    : isOmp
+                      ? "omp"
+                      : undefined;
   const flavor: AcpAdapterV2Flavor = {
     driver: ACP_REGISTRY_PROVIDER,
+    runtimeHarness: (initializeResult) =>
+      resolveAcpRegistryRuntimeHarness({
+        settings: options.settings,
+        initializeResult,
+        ...(knownHarnessName === undefined ? {} : { knownName: knownHarnessName }),
+      }),
     // Cancelling a Copilot prompt also kills the background agents it started.
     capabilities: isCopilot
       ? {
@@ -322,6 +372,8 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
             "cognition.ai/subagentSupport": true,
             "cognition.ai/messageGrouping": true,
           },
+          // Devin CLI has no native ToolSearch and truncates large tool lists; expose tool_search + tool_call over the stdio bridge.
+          deferMcpTools: "proxy",
           normalizeSessionUpdate: normalizeDevinSessionUpdate,
           normalizeToolCall: normalizeDevinToolCall,
           extractSubagentUpdate: extractDevinSubagentUpdate,
