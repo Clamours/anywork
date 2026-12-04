@@ -148,9 +148,9 @@ jobs:
     name: Build ${{ inputs.label }}
     runs-on: ${{ inputs.runner }}
     # Windows waits for the Linux CLI archive inside its own budget (see
-    # "Wait for Linux CLI archive"), and standard GitHub-hosted runners need
-    # extra headroom on cold Rust/Electron caches.
-    timeout-minutes: ${{ inputs.platform == 'win' && 90 || 60 }}
+    # "Wait for Linux CLI archive"), and macOS notarization queues can exceed
+    # 60 minutes on first-time or busy Apple Notary Service submissions.
+    timeout-minutes: ${{ inputs.platform == 'mac' && 120 || (inputs.platform == 'win' && 90 || 60) }}
     env:
       ANYWORK_CLERK_PUBLISHABLE_KEY: ${{ inputs.clerk_publishable_key }}
       ANYWORK_CLERK_JWT_TEMPLATE: ${{ inputs.clerk_jwt_template }}
@@ -254,14 +254,6 @@ jobs:
             ~/.cache/electron-builder/fpm@*/fpm-*.7z
             ~/.cache/electron-builder/7zip@*/7zip-linux-*.tar.gz
           key: electron-builder-linux-tools-${{ inputs.arch }}-${{ hashFiles('node_modules/.pnpm/app-builder-lib@*/node_modules/app-builder-lib/out/toolsets/linux.js', 'node_modules/.pnpm/app-builder-lib@*/node_modules/app-builder-lib/out/toolsets/7zip.js') }}
-
-      - name: Ensure Rosetta for macOS x64 bytecode generation
-        if: inputs.platform == 'mac' && inputs.arch == 'x64'
-        shell: bash
-        run: |
-          if [[ "$(uname -m)" == "arm64" ]] && ! /usr/bin/arch -x86_64 /usr/bin/true; then
-            sudo /usr/sbin/softwareupdate --install-rosetta --agree-to-license
-          fi
 
       - name: Setup Rust
         if: steps.resource_monitor_cache.outputs.cache-hit != 'true' || (inputs.platform == 'linux' && steps.capture_helper_cache.outputs.cache-hit != 'true')
