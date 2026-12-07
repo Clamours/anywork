@@ -159,7 +159,9 @@ function writeHtml(
     "content-type": "text/html; charset=utf-8",
     "content-length": String(Buffer.byteLength(html)),
     "cache-control": "no-store",
-    "referrer-policy": "no-referrer",
+    // Keep same-origin so browsers send a real `Origin` header (not `Origin: null`) on form POSTs
+    // while still stripping `Referer` on all cross-origin navigations such as Google OAuth.
+    "referrer-policy": "same-origin",
     "x-content-type-options": "nosniff",
     "content-security-policy": options?.csp ?? "default-src 'none'; style-src 'unsafe-inline'",
   });
@@ -178,7 +180,7 @@ function writeRedirect(
   res.writeHead(status, {
     location,
     "cache-control": "no-store",
-    "referrer-policy": "no-referrer",
+    "referrer-policy": "same-origin",
   });
   res.end();
 }
@@ -705,22 +707,39 @@ async function main() {
               : undefined,
           expectedOrigin: betterAuthUrl,
         });
-        if (!sameOrigin || !verifyDeviceCsrfToken(req.headers.cookie, csrf, betterAuthUrl)) {
-          const freshCsrf = NodeCrypto.randomBytes(24).toString("base64url");
-          writeHtml(
+        const csrfOk = verifyDeviceCsrfToken(req.headers.cookie, csrf, betterAuthUrl);
+        if (!sameOrigin || !csrfOk) {
+          console.warn("[device] rejected POST", {
+            pathname,
+            sameOrigin,
+            csrfOk,
+            hasCookie: Boolean(req.headers.cookie),
+            origin: typeof req.headers.origin === "string" ? req.headers.origin : null,
+            secFetchSite:
+              typeof req.headers["sec-fetch-site"] === "string"
+                ? req.headers["sec-fetch-site"]
+                : null,
+          });
+          // Preserve an existing CSRF cookie so cross-site POSTs cannot invalidate another tab;
+          // redirect 303 (PRG) so signed-in users stay in review mode and can retry cleanly.
+          const existingCsrf = readCookieValue(
+            req.headers.cookie,
+            deviceCsrfCookieName(betterAuthUrl),
+          );
+          const setCookies =
+            existingCsrf && existingCsrf.length >= 16
+              ? undefined
+              : [
+                  formatDeviceCsrfSetCookie(
+                    betterAuthUrl,
+                    NodeCrypto.randomBytes(24).toString("base64url"),
+                  ),
+                ];
+          writeRedirect(
             res,
-            403,
-            renderDevicePage({
-              mode: "sign_in",
-              userCode,
-              csrfToken: freshCsrf,
-              googleEnabled,
-              error: "invalid_request",
-            }),
-            {
-              csp: DEVICE_PAGE_CSP,
-              setCookies: [formatDeviceCsrfSetCookie(betterAuthUrl, freshCsrf)],
-            },
+            303,
+            buildDevicePagePath({ userCode, error: "invalid_request" }),
+            setCookies,
           );
           return;
         }

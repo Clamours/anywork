@@ -68,7 +68,11 @@ export function isSameOriginDevicePost(input: {
 }): boolean {
   const normalizedExpected = input.expectedOrigin.trim().replace(/\/+$/u, "");
   const origin = input.origin?.trim().replace(/\/+$/u, "");
-  if (origin) {
+  // Browsers send `Origin: null` on form POSTs under `Referrer-Policy: no-referrer`
+  // (including already-open tabs after switching to `same-origin`). Treat `"null"`
+  // like an absent Origin and require `Sec-Fetch-Site: same-origin` alongside the
+  // double-submit `__Host-` CSRF cookie.
+  if (origin && origin.toLowerCase() !== "null") {
     return origin === normalizedExpected;
   }
   return input.secFetchSite?.trim().toLowerCase() === "same-origin";

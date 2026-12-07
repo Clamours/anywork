@@ -55,6 +55,27 @@ describe("deviceAuthPage", () => {
         expectedOrigin: httpsBase,
       }),
     );
+    assert.isTrue(
+      isSameOriginDevicePost({
+        origin: "null",
+        secFetchSite: "same-origin",
+        expectedOrigin: httpsBase,
+      }),
+    );
+    assert.isFalse(
+      isSameOriginDevicePost({
+        origin: "null",
+        secFetchSite: "cross-site",
+        expectedOrigin: httpsBase,
+      }),
+    );
+    assert.isFalse(
+      isSameOriginDevicePost({
+        origin: "null",
+        secFetchSite: undefined,
+        expectedOrigin: httpsBase,
+      }),
+    );
 
     const token = "abcdefghijklmnop1234567890";
     const setCookie = formatDeviceCsrfSetCookie(httpsBase, token);
