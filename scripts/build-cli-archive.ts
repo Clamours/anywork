@@ -432,7 +432,8 @@ export const signMacArchiveContents = Effect.fn("signMacArchiveContents")(functi
         entry.endsWith(".node") ||
         entry.endsWith(".dylib") ||
         entry.endsWith("spawn-helper") ||
-        entry.endsWith("t3-resource-monitor"),
+        entry.endsWith("t3-resource-monitor") ||
+        entry.endsWith("anywork-tunnel"),
     )
     .map((entry) => path.join(input.contentDir, entry));
 
@@ -590,6 +591,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   readonly version: string;
   readonly outputDir: string;
   readonly resourceMonitorDir: Option.Option<string>;
+  readonly tunnelBinary: Option.Option<string>;
   readonly notarySubmissionFile: Option.Option<string>;
 }) {
   const fs = yield* FileSystem.FileSystem;
@@ -597,6 +599,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   const repoRoot = yield* RepoRoot;
   const serverDir = path.join(repoRoot, "apps/server");
   const executableName = input.platform === "win" ? "t3.exe" : "t3";
+  const tunnelExecutableName = input.platform === "win" ? "anywork-tunnel.exe" : "anywork-tunnel";
   // tsdown suffixes cross-built executables; prefer the exact target over the plain host build.
   const targetKey = `${input.platform === "mac" ? "darwin" : input.platform}-${input.arch}`;
   const targetExecutable = path.join(
@@ -616,6 +619,9 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   const resourceMonitorDir = Option.getOrElse(input.resourceMonitorDir, () =>
     path.join(serverDir, "dist/resource-monitor"),
   );
+  const tunnelBinary = Option.getOrElse(input.tunnelBinary, () =>
+    path.join(repoRoot, "infra/iroh-tunnel/target/release", tunnelExecutableName),
+  );
 
   yield* requireInput(
     builtExecutable,
@@ -625,6 +631,10 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   yield* requireInput(
     resourceMonitorDir,
     "Build the resource monitor or pass --resource-monitor-dir.",
+  );
+  yield* requireInput(
+    tunnelBinary,
+    "Build `infra/iroh-tunnel` (`cargo build --release --locked --package anywork-tunnel`) or pass --tunnel-binary.",
   );
 
   const stem = cliArchiveStem(input.version, input.platform, input.arch);
@@ -636,6 +646,13 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   yield* fs.copyFile(builtExecutable, path.join(contentDir, executableName));
   yield* stageWebClient(webClient, path.join(contentDir, "client"));
   yield* fs.copy(resourceMonitorDir, path.join(contentDir, "resource-monitor"));
+  const bundledTunnelDir = path.join(contentDir, "bin");
+  const bundledTunnelPath = path.join(bundledTunnelDir, tunnelExecutableName);
+  yield* fs.makeDirectory(bundledTunnelDir, { recursive: true });
+  yield* fs.copyFile(tunnelBinary, bundledTunnelPath);
+  if (input.platform !== "win") {
+    yield* fs.chmod(bundledTunnelPath, 0o755);
+  }
   yield* stageRuntimeExternals({
     repoRoot,
     stageDir: contentDir,
@@ -665,6 +682,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     });
   } else if (input.platform === "win") {
     yield* signWindowsExecutable(executablePath);
+    yield* signWindowsExecutable(bundledTunnelPath);
   }
   if (input.platform !== "win") {
     yield* fs.chmod(executablePath, 0o755);
@@ -722,6 +740,12 @@ const command = Command.make(
     resourceMonitorDir: Flag.String("resource-monitor-dir").pipe(
       Flag.withDescription(
         "Directory laid out like dist/resource-monitor (defaults to apps/server/dist/resource-monitor).",
+      ),
+      Flag.optional,
+    ),
+    tunnelBinary: Flag.String("tunnel-binary").pipe(
+      Flag.withDescription(
+        "Path to the target platform anywork-tunnel executable (defaults to infra/iroh-tunnel/target/release/anywork-tunnel).",
       ),
       Flag.optional,
     ),

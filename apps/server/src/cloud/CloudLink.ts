@@ -238,9 +238,22 @@ export class CloudLinkEndpointUnavailableError extends Schema.TaggedError<CloudL
   },
 ) {
   override get message(): string {
-    return this.reason === "runtime-not-started"
-      ? "Managed endpoint runtime could not be started."
-      : "Managed endpoint origin could not be confirmed.";
+    if (this.reason === "runtime-not-started") {
+      const detail =
+        typeof this.endpointRuntimeStatus === "object" &&
+        this.endpointRuntimeStatus !== null &&
+        "status" in this.endpointRuntimeStatus &&
+        this.endpointRuntimeStatus.status === "failed" &&
+        "reason" in this.endpointRuntimeStatus &&
+        typeof this.endpointRuntimeStatus.reason === "string" &&
+        this.endpointRuntimeStatus.reason.trim().length > 0
+          ? this.endpointRuntimeStatus.reason.trim()
+          : null;
+      return detail
+        ? `Managed endpoint runtime could not be started: ${detail}`
+        : "Managed endpoint runtime could not be started.";
+    }
+    return "Managed endpoint origin could not be confirmed.";
   }
 }
 

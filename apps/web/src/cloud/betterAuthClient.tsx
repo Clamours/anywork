@@ -512,13 +512,16 @@ export function CloudAuthProvider({ children }: { readonly children: ReactNode }
       return { ok: false, error: m(msg("AnyWork Connect is not configured.")) };
     }
     try {
-      let callbackURL = returnUrl ?? signInReturnUrl ?? window.location.href;
       if (isElectron && window.desktopBridge?.cloudAuth) {
         const scheme = window.desktopBridge.cloudAuth.getScheme();
         const state = randomOAuthState();
         window.sessionStorage.setItem(DESKTOP_OAUTH_STATE_STORAGE_KEY, state);
-        callbackURL = `${authBaseUrl}/desktop-complete?scheme=${encodeURIComponent(scheme)}&state=${encodeURIComponent(state)}`;
+        // Open directly in the system browser so Better Auth sets and checks its HttpOnly OAuth state cookie in the same cookie jar.
+        const startUrl = `${authBaseUrl}/desktop-start?provider=google&scheme=${encodeURIComponent(scheme)}&state=${encodeURIComponent(state)}`;
+        await window.desktopBridge.openExternal(startUrl);
+        return { ok: true };
       }
+      const callbackURL = returnUrl ?? signInReturnUrl ?? window.location.href;
       const response = await authFetch("/sign-in/social", {
         method: "POST",
         body: JSON.stringify({
@@ -535,10 +538,6 @@ export function CloudAuthProvider({ children }: { readonly children: ReactNode }
           ok: false,
           error: extractErrorMessage(payload, m(msg("Google sign-in is unavailable."))),
         };
-      }
-      if (isElectron && window.desktopBridge) {
-        await window.desktopBridge.openExternal(payload.url);
-        return { ok: true };
       }
       window.location.assign(payload.url);
       return { ok: true };
@@ -590,17 +589,33 @@ export function CloudAuthProvider({ children }: { readonly children: ReactNode }
     }
   };
 
-  const approveDeviceCode: CloudAuthContextValue["approveDeviceCode"] = async (userCode) => {
+  const submitDeviceDecision = async (
+    action: "approve" | "deny",
+    userCode: string,
+    fallbackMessage: string,
+  ): Promise<{ readonly ok: boolean; readonly error?: string }> => {
+    const normalized = userCode.trim().toUpperCase();
     try {
-      const response = await authFetch("/device/approve", {
+      // Better Auth 1.7 requires claiming the pending device code via GET /device before approve/deny.
+      const claim = await authFetch(`/device?user_code=${encodeURIComponent(normalized)}`, {
+        method: "GET",
+      });
+      if (!claim.ok) {
+        const claimPayload: unknown = await claim.json().catch(() => null);
+        return {
+          ok: false,
+          error: extractErrorMessage(claimPayload, fallbackMessage),
+        };
+      }
+      const response = await authFetch(`/device/${action}`, {
         method: "POST",
-        body: JSON.stringify({ userCode: userCode.trim().toUpperCase() }),
+        body: JSON.stringify({ userCode: normalized }),
       });
       const payload: unknown = await response.json().catch(() => null);
       if (!response.ok) {
         return {
           ok: false,
-          error: extractErrorMessage(payload, m(msg("Could not approve this device."))),
+          error: extractErrorMessage(payload, fallbackMessage),
         };
       }
       return { ok: true };
@@ -609,24 +624,11 @@ export function CloudAuthProvider({ children }: { readonly children: ReactNode }
     }
   };
 
-  const denyDeviceCode: CloudAuthContextValue["denyDeviceCode"] = async (userCode) => {
-    try {
-      const response = await authFetch("/device/deny", {
-        method: "POST",
-        body: JSON.stringify({ userCode: userCode.trim().toUpperCase() }),
-      });
-      const payload: unknown = await response.json().catch(() => null);
-      if (!response.ok) {
-        return {
-          ok: false,
-          error: extractErrorMessage(payload, m(msg("Could not deny this device."))),
-        };
-      }
-      return { ok: true };
-    } catch {
-      return { ok: false, error: m(msg("Could not reach AnyWork Connect.")) };
-    }
-  };
+  const approveDeviceCode: CloudAuthContextValue["approveDeviceCode"] = (userCode) =>
+    submitDeviceDecision("approve", userCode, m(msg("Could not approve this device.")));
+
+  const denyDeviceCode: CloudAuthContextValue["denyDeviceCode"] = (userCode) =>
+    submitDeviceDecision("deny", userCode, m(msg("Could not deny this device.")));
 
   const value: CloudAuthContextValue = {
     status,

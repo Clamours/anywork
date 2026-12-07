@@ -97,9 +97,15 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
   }
   const contentDir = path.join(scratch, root);
   const executable = path.join(contentDir, platform === "win32" ? "t3.exe" : "t3");
+  const bundledTunnel = path.join(
+    contentDir,
+    "bin",
+    platform === "win32" ? "anywork-tunnel.exe" : "anywork-tunnel",
+  );
   const bundledLibatomic = path.join(contentDir, "lib/libatomic.so.1");
   for (const required of [
     executable,
+    bundledTunnel,
     path.join(contentDir, "client/index.html"),
     ...(platform === "linux" ? [bundledLibatomic, `${bundledLibatomic}.LICENSE`] : []),
   ]) {
@@ -132,6 +138,14 @@ const smokeCliArchive = Effect.fn("smokeCliArchive")(function* (input: {
     return yield* new CliArchiveSmokeError({
       step: "running --version",
       detail: `exit ${String(version.exitCode)}\n${version.stdout}${version.stderr}`,
+    });
+  }
+
+  const tunnelHelp = yield* runExecutable(bundledTunnel, ["--help"], contentDir);
+  if (tunnelHelp.exitCode !== 0) {
+    return yield* new CliArchiveSmokeError({
+      step: "running bin/anywork-tunnel --help",
+      detail: `exit ${String(tunnelHelp.exitCode)}\n${tunnelHelp.stdout}${tunnelHelp.stderr}`,
     });
   }
 

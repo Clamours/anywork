@@ -43,6 +43,20 @@ import * as LiveActivities from "./agentActivity/LiveActivities.ts";
 import * as MobileRegistrations from "./agentActivity/MobileRegistrations.ts";
 import * as BetterAuth from "./auth/BetterAuth.ts";
 import * as CloudMintSigner from "./auth/CloudMintSigner.ts";
+import {
+  DEVICE_PAGE_CSP,
+  type DevicePageErrorCode,
+  buildDevicePagePath,
+  deviceCsrfCookieName,
+  escapeHtml,
+  formatDeviceCsrfSetCookie,
+  isDevicePageErrorCode,
+  isSameOriginDevicePost,
+  readCookieValue,
+  renderDevicePage,
+  sanitizeDeviceUserCode,
+  verifyDeviceCsrfToken,
+} from "./auth/deviceAuthPage.ts";
 import * as DpopProofs from "./auth/DpopProofs.ts";
 import * as RelayTokens from "./auth/RelayTokens.ts";
 import * as EnvironmentConnector from "./environments/EnvironmentConnector.ts";
@@ -87,7 +101,7 @@ function constantTimeBearerEquals(header: string | undefined, expected: string):
   return a.length === b.length && NodeCrypto.timingSafeEqual(a, b);
 }
 
-async function readJsonBody(req: NodeHttp.IncomingMessage, maxBytes: number): Promise<unknown> {
+async function readBodyText(req: NodeHttp.IncomingMessage, maxBytes: number): Promise<string> {
   const chunks: Array<Buffer> = [];
   let total = 0;
   for await (const chunk of req) {
@@ -98,8 +112,19 @@ async function readJsonBody(req: NodeHttp.IncomingMessage, maxBytes: number): Pr
     }
     chunks.push(buf);
   }
-  const text = Buffer.concat(chunks).toString("utf8").trim();
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function readJsonBody(req: NodeHttp.IncomingMessage, maxBytes: number): Promise<unknown> {
+  const text = (await readBodyText(req, maxBytes)).trim();
   return text.length === 0 ? {} : JSON.parse(text);
+}
+
+async function readFormBody(
+  req: NodeHttp.IncomingMessage,
+  maxBytes: number,
+): Promise<URLSearchParams> {
+  return new URLSearchParams(await readBodyText(req, maxBytes));
 }
 
 function writeJson(
@@ -116,6 +141,81 @@ function writeJson(
     ...headers,
   });
   res.end(raw);
+}
+
+function writeHtml(
+  res: NodeHttp.ServerResponse,
+  status: number,
+  html: string,
+  options?: {
+    readonly csp?: string;
+    readonly setCookies?: ReadonlyArray<string>;
+  },
+): void {
+  if (options?.setCookies && options.setCookies.length > 0) {
+    res.setHeader("set-cookie", [...options.setCookies]);
+  }
+  res.writeHead(status, {
+    "content-type": "text/html; charset=utf-8",
+    "content-length": String(Buffer.byteLength(html)),
+    "cache-control": "no-store",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    "content-security-policy": options?.csp ?? "default-src 'none'; style-src 'unsafe-inline'",
+  });
+  res.end(html);
+}
+
+function writeRedirect(
+  res: NodeHttp.ServerResponse,
+  status: 302 | 303,
+  location: string,
+  setCookies?: ReadonlyArray<string>,
+): void {
+  if (setCookies && setCookies.length > 0) {
+    res.setHeader("set-cookie", [...setCookies]);
+  }
+  res.writeHead(status, {
+    location,
+    "cache-control": "no-store",
+    "referrer-policy": "no-referrer",
+  });
+  res.end();
+}
+
+function renderDesktopAuthPage(input: {
+  readonly title: string;
+  readonly body: string;
+  readonly actionHref?: string;
+  readonly actionLabel?: string;
+  readonly autoRedirectHref?: string;
+}): string {
+  const title = escapeHtml(input.title);
+  const body = escapeHtml(input.body);
+  const refreshTag = input.autoRedirectHref
+    ? `<meta http-equiv="refresh" content="0;url=${escapeHtml(input.autoRedirectHref)}" />`
+    : "";
+  const actionTag =
+    input.actionHref && input.actionLabel
+      ? `<p style="margin-top:20px"><a href="${escapeHtml(input.actionHref)}" style="display:inline-block;padding:10px 18px;border-radius:8px;background:#111;color:#fff;text-decoration:none;font-weight:500;font-size:14px">${escapeHtml(input.actionLabel)}</a></p>`
+      : "";
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+${refreshTag}
+<title>${title}</title>
+<style>
+  body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#fafafa;color:#111}
+  main{max-width:420px;padding:32px;border:1px solid #e5e5e5;border-radius:12px;background:#fff;text-align:center}
+  h1{margin:0 0 8px;font-size:18px;font-weight:600}
+  p{margin:0;font-size:14px;line-height:1.5;color:#555}
+  @media (prefers-color-scheme:dark){body{background:#0b0b0c;color:#f4f4f5}main{background:#141416;border-color:#27272a}p{color:#a1a1aa}a{background:#f4f4f5!important;color:#111!important}}
+</style>
+</head>
+<body><main><h1>${title}</h1><p>${body}</p>${actionTag}</main></body>
+</html>`;
 }
 
 function isTrustedOrigin(origin: string, trustedOrigins: ReadonlyArray<string>): boolean {
@@ -155,6 +255,7 @@ const ALLOWED_DESKTOP_AUTH_SCHEMES = new Set([
   "anywork-preview",
   "t3code",
 ]);
+const DESKTOP_AUTH_STATE_PATTERN = /^[A-Za-z0-9._~-]{16,256}$/u;
 const DESKTOP_AUTH_CODE_TTL_MS = 60_000;
 const DESKTOP_AUTH_CODE_MAX_PENDING = 1024;
 
@@ -232,8 +333,7 @@ async function main() {
     ...(googleClientId && googleClientSecret
       ? { google: { clientId: googleClientId, clientSecret: googleClientSecret } }
       : {}),
-    deviceVerificationUri:
-      process.env.DEVICE_VERIFICATION_URI?.trim() || "https://app.anywork.im/connect",
+    deviceVerificationUri: process.env.DEVICE_VERIFICATION_URI?.trim() || `${betterAuthUrl}/device`,
   });
   const betterAuthHandler = BetterAuth.createBetterAuthNodeHandler(betterAuth);
 
@@ -491,12 +591,391 @@ async function main() {
     try {
       const reqUrl = new URL(req.url ?? "/", relayPublicOrigin);
       const pathname = reqUrl.pathname;
+      const googleEnabled = Boolean(googleClientId && googleClientSecret);
 
-      // 1a. Desktop external-browser OAuth completion -> mint one-time code & redirect to custom scheme.
+      // 0. Built-in RFC 8628 headless CLI device authorization pages (/device*).
+      // Zero inline JavaScript: pure server-rendered HTML forms guarded by same-origin + double-submit CSRF cookie.
+      if (req.method === "GET" && pathname === "/device") {
+        const statusParam = reqUrl.searchParams.get("status");
+        if (statusParam === "approved" || statusParam === "denied") {
+          writeHtml(res, 200, renderDevicePage({ mode: "completed", status: statusParam }), {
+            csp: DEVICE_PAGE_CSP,
+          });
+          return;
+        }
+        const userCode = sanitizeDeviceUserCode(
+          reqUrl.searchParams.get("user_code") ?? reqUrl.searchParams.get("code"),
+        );
+        const rawError = (reqUrl.searchParams.get("error") ?? "").trim();
+        const error = isDevicePageErrorCode(rawError) ? rawError : undefined;
+        const existingCsrf = readCookieValue(
+          req.headers.cookie,
+          deviceCsrfCookieName(betterAuthUrl),
+        );
+        const csrfToken =
+          existingCsrf && existingCsrf.length >= 16
+            ? existingCsrf
+            : NodeCrypto.randomBytes(24).toString("base64url");
+        const setCookies =
+          existingCsrf === csrfToken ? [] : [formatDeviceCsrfSetCookie(betterAuthUrl, csrfToken)];
+        const sessionHeaders = new Headers();
+        if (typeof req.headers.cookie === "string") {
+          sessionHeaders.set("cookie", req.headers.cookie);
+        }
+        const session = await betterAuth.api.getSession({ headers: sessionHeaders });
+        if (session?.user?.id) {
+          const accountLabel =
+            session.user.email?.trim() || session.user.name?.trim() || session.user.id;
+          writeHtml(
+            res,
+            200,
+            renderDevicePage({
+              mode: "review",
+              userCode,
+              csrfToken,
+              accountLabel,
+              ...(error ? { error } : {}),
+            }),
+            { csp: DEVICE_PAGE_CSP, setCookies },
+          );
+          return;
+        }
+        writeHtml(
+          res,
+          200,
+          renderDevicePage({
+            mode: "sign_in",
+            userCode,
+            csrfToken,
+            googleEnabled,
+            ...(error ? { error } : {}),
+          }),
+          { csp: DEVICE_PAGE_CSP, setCookies },
+        );
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/device/oauth-start") {
+        const userCode = sanitizeDeviceUserCode(
+          reqUrl.searchParams.get("user_code") ?? reqUrl.searchParams.get("code"),
+        );
+        if (!googleEnabled) {
+          writeRedirect(res, 303, buildDevicePagePath({ userCode, error: "oauth_unavailable" }));
+          return;
+        }
+        const startReq = new Request(`${betterAuthUrl}/api/auth/sign-in/social`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: betterAuthUrl,
+          },
+          body: JSON.stringify({
+            provider: "google",
+            callbackURL: `${betterAuthUrl}${buildDevicePagePath({ userCode })}`,
+            errorCallbackURL: `${betterAuthUrl}${buildDevicePagePath({ userCode, error: "oauth_failed" })}`,
+            disableRedirect: true,
+          }),
+        });
+        const startRes = await betterAuth.handler(startReq);
+        const startPayload = (await startRes.json().catch(() => null)) as {
+          readonly url?: unknown;
+        } | null;
+        if (!startRes.ok || typeof startPayload?.url !== "string" || !startPayload.url) {
+          writeRedirect(res, 303, buildDevicePagePath({ userCode, error: "oauth_failed" }));
+          return;
+        }
+        writeRedirect(res, 302, startPayload.url, startRes.headers.getSetCookie());
+        return;
+      }
+
+      if (
+        req.method === "POST" &&
+        (pathname === "/device/sign-in" ||
+          pathname === "/device/sign-out" ||
+          pathname === "/device/decision")
+      ) {
+        const form = await readFormBody(req, 8_192);
+        const userCode = sanitizeDeviceUserCode(form.get("user_code"));
+        const csrf = form.get("csrf") ?? "";
+        const sameOrigin = isSameOriginDevicePost({
+          origin: typeof req.headers.origin === "string" ? req.headers.origin : undefined,
+          secFetchSite:
+            typeof req.headers["sec-fetch-site"] === "string"
+              ? req.headers["sec-fetch-site"]
+              : undefined,
+          expectedOrigin: betterAuthUrl,
+        });
+        if (!sameOrigin || !verifyDeviceCsrfToken(req.headers.cookie, csrf, betterAuthUrl)) {
+          const freshCsrf = NodeCrypto.randomBytes(24).toString("base64url");
+          writeHtml(
+            res,
+            403,
+            renderDevicePage({
+              mode: "sign_in",
+              userCode,
+              csrfToken: freshCsrf,
+              googleEnabled,
+              error: "invalid_request",
+            }),
+            {
+              csp: DEVICE_PAGE_CSP,
+              setCookies: [formatDeviceCsrfSetCookie(betterAuthUrl, freshCsrf)],
+            },
+          );
+          return;
+        }
+
+        if (pathname === "/device/sign-in") {
+          const email = (form.get("email") ?? "").trim();
+          const password = form.get("password") ?? "";
+          if (!email || !password) {
+            writeRedirect(
+              res,
+              303,
+              buildDevicePagePath({ userCode, error: "missing_credentials" }),
+            );
+            return;
+          }
+          const signInRes = await betterAuth.handler(
+            new Request(`${betterAuthUrl}/api/auth/sign-in/email`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                origin: betterAuthUrl,
+              },
+              body: JSON.stringify({ email, password }),
+            }),
+          );
+          if (!signInRes.ok) {
+            writeRedirect(
+              res,
+              303,
+              buildDevicePagePath({ userCode, error: "invalid_credentials" }),
+            );
+            return;
+          }
+          writeRedirect(
+            res,
+            303,
+            buildDevicePagePath({ userCode }),
+            signInRes.headers.getSetCookie(),
+          );
+          return;
+        }
+
+        if (pathname === "/device/sign-out") {
+          const signOutHeaders: Record<string, string> = {
+            "content-type": "application/json",
+            origin: betterAuthUrl,
+          };
+          if (typeof req.headers.cookie === "string") {
+            signOutHeaders.cookie = req.headers.cookie;
+          }
+          const signOutRes = await betterAuth.handler(
+            new Request(`${betterAuthUrl}/api/auth/sign-out`, {
+              method: "POST",
+              headers: signOutHeaders,
+              body: "{}",
+            }),
+          );
+          writeRedirect(
+            res,
+            303,
+            buildDevicePagePath({ userCode }),
+            signOutRes.headers.getSetCookie(),
+          );
+          return;
+        }
+
+        // POST /device/decision
+        const action = form.get("action");
+        if (action !== "approve" && action !== "deny") {
+          writeRedirect(res, 303, buildDevicePagePath({ userCode, error: "invalid_request" }));
+          return;
+        }
+        if (!userCode) {
+          writeRedirect(res, 303, buildDevicePagePath({ error: "missing_code" }));
+          return;
+        }
+        const authCookie = typeof req.headers.cookie === "string" ? req.headers.cookie : "";
+        const session = await betterAuth.api.getSession({
+          headers: authCookie ? new Headers({ cookie: authCookie }) : new Headers(),
+        });
+        if (!session?.user?.id) {
+          writeRedirect(res, 303, buildDevicePagePath({ userCode, error: "session_expired" }));
+          return;
+        }
+        // Better Auth 1.7 requires claiming the pending deviceCode record via GET /api/auth/device before approve/deny.
+        const verifyRes = await betterAuth.handler(
+          new Request(
+            `${betterAuthUrl}/api/auth/device?user_code=${encodeURIComponent(userCode)}`,
+            {
+              method: "GET",
+              headers: {
+                cookie: authCookie,
+                origin: betterAuthUrl,
+              },
+            },
+          ),
+        );
+        if (!verifyRes.ok) {
+          const verifyErr = (await verifyRes.json().catch(() => null)) as {
+            readonly error?: unknown;
+          } | null;
+          const mapped: DevicePageErrorCode =
+            verifyErr?.error === "expired_token" ? "expired_code" : "invalid_code";
+          writeRedirect(res, 303, buildDevicePagePath({ userCode, error: mapped }));
+          return;
+        }
+        const decisionRes = await betterAuth.handler(
+          new Request(`${betterAuthUrl}/api/auth/device/${action}`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              cookie: authCookie,
+              origin: betterAuthUrl,
+            },
+            body: JSON.stringify({ userCode }),
+          }),
+        );
+        if (!decisionRes.ok) {
+          const errPayload = (await decisionRes.json().catch(() => null)) as {
+            readonly error?: unknown;
+            readonly error_description?: unknown;
+          } | null;
+          const desc =
+            typeof errPayload?.error_description === "string"
+              ? errPayload.error_description.toLowerCase()
+              : "";
+          let mapped: DevicePageErrorCode = "decision_failed";
+          if (decisionRes.status === 401) {
+            mapped = "session_expired";
+          } else if (decisionRes.status === 403 || errPayload?.error === "access_denied") {
+            mapped = "not_authorized";
+          } else if (errPayload?.error === "expired_token") {
+            mapped = "expired_code";
+          } else if (
+            errPayload?.error === "device_code_already_processed" ||
+            desc.includes("already")
+          ) {
+            mapped = "already_processed";
+          }
+          writeRedirect(res, 303, buildDevicePagePath({ userCode, error: mapped }));
+          return;
+        }
+        writeRedirect(
+          res,
+          303,
+          buildDevicePagePath({ status: action === "approve" ? "approved" : "denied" }),
+        );
+        return;
+      }
+
+      // 1a. External-browser OAuth entrypoint for Desktop & Mobile: runs in the browser's own
+      // cookie jar so Better Auth's signed HttpOnly `state` cookie matches on OAuth callback.
+      if (req.method === "GET" && pathname === "/api/auth/desktop-start") {
+        const provider = (reqUrl.searchParams.get("provider") ?? "google").trim().toLowerCase();
+        const scheme = (reqUrl.searchParams.get("scheme") ?? "").trim().toLowerCase();
+        const state = (reqUrl.searchParams.get("state") ?? "").trim();
+        const mode = reqUrl.searchParams.get("mode") === "redirect" ? "redirect" : "page";
+        if (
+          provider !== "google" ||
+          !ALLOWED_DESKTOP_AUTH_SCHEMES.has(scheme) ||
+          !DESKTOP_AUTH_STATE_PATTERN.test(state)
+        ) {
+          writeHtml(
+            res,
+            400,
+            renderDesktopAuthPage({
+              title: "Invalid sign-in request",
+              body: "Please return to AnyWork and start signing in again.",
+            }),
+          );
+          return;
+        }
+        if (!googleClientId || !googleClientSecret) {
+          writeHtml(
+            res,
+            400,
+            renderDesktopAuthPage({
+              title: "Google sign-in unavailable",
+              body: "Google OAuth is not configured on this AnyWork Connect server.",
+            }),
+          );
+          return;
+        }
+        const callbackParams = new URLSearchParams({ scheme, state });
+        if (mode === "redirect") callbackParams.set("mode", "redirect");
+        const startReq = new Request(`${betterAuthUrl}/api/auth/sign-in/social`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: betterAuthUrl,
+          },
+          body: JSON.stringify({
+            provider,
+            callbackURL: `${betterAuthUrl}/api/auth/desktop-complete?${callbackParams.toString()}`,
+            errorCallbackURL: `${betterAuthUrl}/api/auth/desktop-error`,
+            disableRedirect: true,
+          }),
+        });
+        const startRes = await betterAuth.handler(startReq);
+        const startPayload = (await startRes.json().catch(() => null)) as {
+          readonly url?: unknown;
+          readonly message?: unknown;
+        } | null;
+        if (!startRes.ok || typeof startPayload?.url !== "string" || !startPayload.url) {
+          writeHtml(
+            res,
+            502,
+            renderDesktopAuthPage({
+              title: "Could not start Google sign-in",
+              body:
+                typeof startPayload?.message === "string" && startPayload.message.trim()
+                  ? startPayload.message.trim()
+                  : "Please return to AnyWork and try again.",
+            }),
+          );
+          return;
+        }
+        const cookies = startRes.headers.getSetCookie();
+        if (cookies.length > 0) {
+          res.setHeader("set-cookie", cookies);
+        }
+        res.writeHead(302, {
+          location: startPayload.url,
+          "cache-control": "no-store",
+        });
+        res.end();
+        return;
+      }
+
+      // 1b. External-browser OAuth error landing page (avoids raw 404 when cancelled or expired).
+      if (req.method === "GET" && pathname === "/api/auth/desktop-error") {
+        const errorCode = (reqUrl.searchParams.get("error") ?? "").trim().slice(0, 128);
+        const message =
+          errorCode === "access_denied"
+            ? "Sign-in was cancelled. You can close this tab and return to AnyWork."
+            : errorCode
+              ? `Sign-in failed (${errorCode}). Please close this tab and try again from AnyWork.`
+              : "Sign-in could not be completed. Please close this tab and try again from AnyWork.";
+        writeHtml(
+          res,
+          400,
+          renderDesktopAuthPage({
+            title: "Sign-in not completed",
+            body: message,
+          }),
+        );
+        return;
+      }
+
+      // 1c. Desktop/Mobile external-browser OAuth completion -> mint one-time code & return to custom scheme.
       if (req.method === "GET" && pathname === "/api/auth/desktop-complete") {
         const scheme = (reqUrl.searchParams.get("scheme") ?? "").trim().toLowerCase();
         const state = (reqUrl.searchParams.get("state") ?? "").trim();
-        if (!ALLOWED_DESKTOP_AUTH_SCHEMES.has(scheme) || state.length < 16 || state.length > 256) {
+        const mode = reqUrl.searchParams.get("mode") === "redirect" ? "redirect" : "page";
+        if (!ALLOWED_DESKTOP_AUTH_SCHEMES.has(scheme) || !DESKTOP_AUTH_STATE_PATTERN.test(state)) {
           writeJson(res, 400, { error: "invalid_desktop_callback_request" });
           return;
         }
@@ -509,7 +988,18 @@ async function main() {
         const session = await betterAuth.api.getSession({ headers: sessionHeaders });
         const token = session?.session?.token;
         if (!token) {
-          writeJson(res, 401, { error: "not_signed_in" });
+          if (mode === "redirect") {
+            writeJson(res, 401, { error: "not_signed_in" });
+          } else {
+            writeHtml(
+              res,
+              401,
+              renderDesktopAuthPage({
+                title: "Session not found",
+                body: "Your sign-in session was not found. Please return to AnyWork and try again.",
+              }),
+            );
+          }
           return;
         }
         pruneExpiredDesktopCodes();
@@ -524,12 +1014,26 @@ async function main() {
           expiresAt: Date.now() + DESKTOP_AUTH_CODE_TTL_MS,
         });
         const redirectTarget = `${scheme}://app/auth/callback?code=${encodeURIComponent(code)}&state=${encodeURIComponent(state)}`;
-        res.writeHead(302, { location: redirectTarget, "cache-control": "no-store" });
-        res.end();
+        if (mode === "redirect") {
+          res.writeHead(302, { location: redirectTarget, "cache-control": "no-store" });
+          res.end();
+          return;
+        }
+        writeHtml(
+          res,
+          200,
+          renderDesktopAuthPage({
+            title: "Signed in to AnyWork",
+            body: "Returning you to AnyWork. You can close this tab once the app opens.",
+            actionHref: redirectTarget,
+            actionLabel: "Open AnyWork",
+            autoRedirectHref: redirectTarget,
+          }),
+        );
         return;
       }
 
-      // 1b. Desktop one-time code exchange -> returns opaque Better Auth session bearer token.
+      // 1d. Desktop/Mobile one-time code exchange -> returns opaque Better Auth session bearer token.
       if (pathname === "/api/auth/desktop-exchange") {
         if (applyAuthCorsHeaders(req, res, trustedOrigins)) return;
         if (req.method !== "POST") {

@@ -11,6 +11,7 @@ import type {
   DesktopIrohDialForwardResult,
   DesktopIrohDialStatus,
 } from "@t3tools/contracts";
+import { resolveAnyworkTunnelCandidate } from "@t3tools/shared/relayClient";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -52,22 +53,9 @@ export function filterValidSocketAddrs(
   return valid;
 }
 
-function isExecutableFile(candidate: string, isWindows: boolean): boolean {
-  try {
-    const stat = NodeFS.statSync(candidate);
-    if (!stat.isFile()) return false;
-    if (!isWindows) {
-      NodeFS.accessSync(candidate, NodeFS.constants.X_OK);
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Resolves the `anywork-tunnel` binary via env override, Electron bundled resources,
- * dev Cargo build artifacts, or `PATH`.
+ * workspace Cargo build artifacts, or `PATH`.
  */
 function resolveDesktopIrohTunnelBinary(
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -78,42 +66,18 @@ function resolveDesktopIrohTunnelBinary(
     readonly moduleDir?: string;
   },
 ): string | null {
-  const isWindows = options?.isWindows ?? NodePath.sep === "\\";
-  const binaryName = isWindows ? "anywork-tunnel.exe" : "anywork-tunnel";
-  const explicit = env.ANYWORK_IROH_TUNNEL_PATH?.trim();
-  if (explicit) {
-    return isExecutableFile(explicit, isWindows) ? explicit : null;
-  }
-
-  const execDir = NodePath.dirname(options?.execPath ?? process.execPath);
-  const resourcesPath =
-    options?.resourcesPath ??
-    (process as NodeJS.Process & { readonly resourcesPath?: string }).resourcesPath;
-  const moduleDir = options?.moduleDir ?? import.meta.dirname;
-
-  const candidates = [
-    ...(resourcesPath ? [NodePath.join(resourcesPath, "bin", binaryName)] : []),
-    NodePath.join(execDir, "bin", binaryName),
-    NodePath.join(execDir, "..", "Resources", "bin", binaryName),
-    NodePath.resolve(moduleDir, "../../../../infra/iroh-tunnel/target/release", binaryName),
-    NodePath.resolve(moduleDir, "../../../../infra/iroh-tunnel/target/debug", binaryName),
-  ];
-
-  for (const candidate of candidates) {
-    if (isExecutableFile(candidate, isWindows)) {
-      return candidate;
-    }
-  }
-
-  const pathEnv = env.PATH ?? "";
-  for (const dir of pathEnv.split(NodePath.delimiter)) {
-    if (!dir) continue;
-    const candidate = NodePath.join(dir, binaryName);
-    if (isExecutableFile(candidate, isWindows)) {
-      return candidate;
-    }
-  }
-  return null;
+  const defaultModuleDir =
+    typeof __dirname === "string" && __dirname.length > 0
+      ? __dirname
+      : typeof import.meta.dirname === "string" && import.meta.dirname.length > 0
+        ? import.meta.dirname
+        : undefined;
+  return (
+    resolveAnyworkTunnelCandidate(env, {
+      ...options,
+      ...(options?.moduleDir ? {} : defaultModuleDir ? { moduleDir: defaultModuleDir } : {}),
+    })?.executablePath ?? null
+  );
 }
 
 type DialerChildProcess = NodeChildProcess.ChildProcessByStdio<

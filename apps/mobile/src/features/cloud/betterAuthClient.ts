@@ -353,23 +353,9 @@ export async function signInWithGoogle(): Promise<MobileCloudAuthActionResult> {
     const scheme = resolveAppScheme();
     const state = bytesToBase64Url(Crypto.getRandomBytes(24));
     const returnRedirect = `${scheme}://app/auth/callback`;
-    const callbackURL = `${relayBase}/api/auth/desktop-complete?scheme=${encodeURIComponent(scheme)}&state=${encodeURIComponent(state)}`;
-    const response = await authFetch("/sign-in/social", {
-      method: "POST",
-      body: JSON.stringify({
-        provider: "google",
-        callbackURL,
-        disableRedirect: true,
-      }),
-    });
-    const payload = (await response.json().catch(() => null)) as { readonly url?: unknown } | null;
-    if (!response.ok || typeof payload?.url !== "string" || payload.url.length === 0) {
-      return {
-        ok: false,
-        error: extractErrorMessage(payload, m(msg("Google sign-in is unavailable."))),
-      };
-    }
-    const result = await WebBrowser.openAuthSessionAsync(payload.url, returnRedirect);
+    // Start inside the auth browser session so Better Auth's signed HttpOnly OAuth state cookie stays in the same jar.
+    const startUrl = `${relayBase}/api/auth/desktop-start?provider=google&scheme=${encodeURIComponent(scheme)}&state=${encodeURIComponent(state)}&mode=redirect`;
+    const result = await WebBrowser.openAuthSessionAsync(startUrl, returnRedirect);
     if (result.type !== "success" || !result.url) {
       return { ok: false, error: m(msg("Google sign-in was cancelled.")) };
     }

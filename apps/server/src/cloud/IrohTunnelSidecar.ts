@@ -1,10 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off - resolves and supervises the native `anywork-tunnel` Rust sidecar binary.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeCrypto from "node:crypto";
-import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeReadline from "node:readline";
 import type { RelayGatewayCapabilities } from "@t3tools/contracts/relay";
+import { resolveAnyworkTunnelCandidate } from "@t3tools/shared/relayClient";
 import * as Schema from "effect/Schema";
 
 import { startIrohLoopbackProxies, type IrohLoopbackProxies } from "./IrohLoopbackGuards.ts";
@@ -49,54 +49,19 @@ export interface ActiveIrohTunnelSidecar {
   }>;
 }
 
-function isExecutableFile(candidate: string, platform: NodeJS.Platform): boolean {
-  try {
-    const stat = NodeFS.statSync(candidate);
-    if (!stat.isFile()) return false;
-    if (platform !== "win32") {
-      NodeFS.accessSync(candidate, NodeFS.constants.X_OK);
-    }
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** Resolves `anywork-tunnel` via env override, bundled sidecar dirs, dev Cargo target, or `PATH`. */
+/** Resolves `anywork-tunnel` via env override, bundled sidecar dirs, workspace Cargo target, or `PATH`. */
 export function resolveIrohTunnelBinary(
   env: Readonly<Record<string, string | undefined>> = process.env,
   platform: NodeJS.Platform = NodePath.sep === "\\" ? "win32" : "linux",
 ): string | null {
-  const binaryName = platform === "win32" ? "anywork-tunnel.exe" : "anywork-tunnel";
-  const explicit = env.ANYWORK_IROH_TUNNEL_PATH?.trim();
-  if (explicit) {
-    return isExecutableFile(explicit, platform) ? explicit : null;
-  }
-
-  const execDir = NodePath.dirname(process.execPath);
-  const moduleDir = import.meta.dirname;
-  const candidates = [
-    NodePath.join(execDir, "bin", binaryName),
-    NodePath.join(execDir, "..", "Resources", "bin", binaryName),
-    NodePath.resolve(moduleDir, "../../../../infra/iroh-tunnel/target/release", binaryName),
-    NodePath.resolve(moduleDir, "../../../../infra/iroh-tunnel/target/debug", binaryName),
-  ];
-
-  for (const candidate of candidates) {
-    if (isExecutableFile(candidate, platform)) {
-      return candidate;
-    }
-  }
-
-  const pathEnv = env.PATH ?? "";
-  for (const dir of pathEnv.split(NodePath.delimiter)) {
-    if (!dir) continue;
-    const candidate = NodePath.join(dir, binaryName);
-    if (isExecutableFile(candidate, platform)) {
-      return candidate;
-    }
-  }
-  return null;
+  return (
+    resolveAnyworkTunnelCandidate(env, {
+      isWindows: platform === "win32",
+      ...(typeof import.meta.dirname === "string" && import.meta.dirname.length > 0
+        ? { moduleDir: import.meta.dirname }
+        : {}),
+    })?.executablePath ?? null
+  );
 }
 
 export async function spawnIrohTunnelSidecar(input: {

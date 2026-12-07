@@ -164,6 +164,10 @@ export function resourceMonitorExecutableName(platform: typeof BuildPlatform.Typ
   return platform === "win" ? "t3-resource-monitor.exe" : "t3-resource-monitor";
 }
 
+function irohTunnelExecutableName(platform: typeof BuildPlatform.Type): string {
+  return platform === "win" ? "anywork-tunnel.exe" : "anywork-tunnel";
+}
+
 const PLATFORM_CONFIG: Record<typeof BuildPlatform.Type, PlatformConfig> = {
   mac: {
     cliFlag: "--mac",
@@ -480,6 +484,20 @@ export class ResourceMonitorBuildOutputMissingError extends Schema.TaggedError<R
 ) {
   override get message(): string {
     return `Resource monitor build for ${this.rustTarget} did not produce ${this.binaryPath}.`;
+  }
+}
+
+class IrohTunnelBuildOutputMissingError extends Schema.TaggedError<IrohTunnelBuildOutputMissingError>()(
+  "IrohTunnelBuildOutputMissingError",
+  {
+    binaryPath: Schema.String,
+    rustTarget: Schema.String,
+    platform: BuildPlatform,
+    arch: BuildArch,
+  },
+) {
+  override get message(): string {
+    return `Iroh tunnel build for ${this.rustTarget} did not produce ${this.binaryPath}.`;
   }
 }
 
@@ -1027,6 +1045,10 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!**/node_modules/@anthropic-ai/claude-agent-sdk-*/**/*",
   "!**/*.map",
   "!**/*.d.cts",
+  "!apps/desktop/resources/bin",
+  "!apps/desktop/resources/bin/**/*",
+  "!apps/desktop/prod-resources/bin",
+  "!apps/desktop/prod-resources/bin/**/*",
   "!apps/desktop/resources/browser-secret",
   "!apps/desktop/resources/browser-secret/**/*",
   "!apps/desktop/prod-resources/browser-secret",
@@ -1147,6 +1169,10 @@ export const DESKTOP_EXTRA_RESOURCES = [
   {
     from: "apps/desktop/prod-resources/cursor-sdk",
     to: "node_modules/@cursor",
+  },
+  {
+    from: "apps/desktop/prod-resources/bin",
+    to: "bin",
   },
   {
     from: "apps/desktop/prod-resources/resource-monitor",
@@ -2513,6 +2539,90 @@ export const stageResourceMonitor = Effect.fn("stageResourceMonitor")(function* 
       ChildProcess.make("lipo", ["-create", ...builtBinaries, "-output", destinationPath]),
       {
         label: "lipo resource monitor universal binary",
+        verbose: input.verbose,
+      },
+    );
+  }
+
+  if (input.platform !== "win") {
+    yield* fs.chmod(destinationPath, 0o755);
+  }
+});
+
+const stageIrohTunnel = Effect.fn("stageIrohTunnel")(function* (input: {
+  readonly repoRoot: string;
+  readonly stageResourcesDir: string;
+  readonly platform: typeof BuildPlatform.Type;
+  readonly arch: typeof BuildArch.Type;
+  readonly verbose: boolean;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const manifestPath = path.join(input.repoRoot, "infra/iroh-tunnel/Cargo.toml");
+  const executableName = irohTunnelExecutableName(input.platform);
+  const rustTargets = resolveResourceMonitorRustTargets(input.platform, input.arch);
+  const reuseIrohTunnel = yield* Config.Boolean("ANYWORK_DESKTOP_REUSE_IROH_TUNNEL").pipe(
+    Config.withDefault(false),
+  );
+  const builtBinaries: string[] = [];
+
+  for (const rustTarget of rustTargets) {
+    if (!reuseIrohTunnel) {
+      const spawnCommand = yield* resolveSpawnCommand("cargo", [
+        "build",
+        "--locked",
+        "--release",
+        "--manifest-path",
+        manifestPath,
+        "--package",
+        "anywork-tunnel",
+        "--target",
+        rustTarget,
+      ]);
+      yield* runCommand(
+        ChildProcess.make(spawnCommand.command, spawnCommand.args, {
+          cwd: input.repoRoot,
+          shell: spawnCommand.shell,
+        }),
+        {
+          label: `cargo build anywork-tunnel (${rustTarget})`,
+          verbose: input.verbose,
+        },
+      );
+    }
+
+    const binaryPath = path.join(
+      input.repoRoot,
+      "infra/iroh-tunnel/target",
+      rustTarget,
+      "release",
+      executableName,
+    );
+    if (!(yield* fs.exists(binaryPath))) {
+      return yield* new IrohTunnelBuildOutputMissingError({
+        binaryPath,
+        rustTarget,
+        platform: input.platform,
+        arch: input.arch,
+      });
+    }
+    if (reuseIrohTunnel) {
+      yield* Effect.log(`[desktop-artifact] Reusing cached anywork-tunnel (${rustTarget}).`);
+    }
+    builtBinaries.push(binaryPath);
+  }
+
+  const destinationDirectory = path.join(input.stageResourcesDir, "bin");
+  const destinationPath = path.join(destinationDirectory, executableName);
+  yield* fs.makeDirectory(destinationDirectory, { recursive: true });
+
+  if (builtBinaries.length === 1) {
+    yield* fs.copyFile(builtBinaries[0]!, destinationPath);
+  } else {
+    yield* runCommand(
+      ChildProcess.make("lipo", ["-create", ...builtBinaries, "-output", destinationPath]),
+      {
+        label: "lipo anywork-tunnel universal binary",
         verbose: input.verbose,
       },
     );
@@ -4134,6 +4244,13 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     yield* fs.copy(distDirs.serverDist, path.join(stageAppDir, "apps/server/dist"));
   }
   yield* stageResourceMonitor({
+    repoRoot,
+    stageResourcesDir,
+    platform: options.platform,
+    arch: options.arch,
+    verbose: options.verbose,
+  });
+  yield* stageIrohTunnel({
     repoRoot,
     stageResourcesDir,
     platform: options.platform,

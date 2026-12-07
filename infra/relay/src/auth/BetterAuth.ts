@@ -85,7 +85,7 @@ export function createAnyWorkBetterAuth(options: BetterAuthServerOptions) {
         },
       }),
       deviceAuthorization({
-        verificationUri: options.deviceVerificationUri ?? "https://app.anywork.im/connect",
+        verificationUri: options.deviceVerificationUri ?? `${normalizedBaseUrl}/device`,
         expiresIn: "15m",
         interval: "5s",
       }),

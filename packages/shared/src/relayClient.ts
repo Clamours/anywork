@@ -80,11 +80,32 @@ function isExecutableFile(candidate: string, isWindows: boolean): boolean {
   }
 }
 
+function collectWorkspaceBinaryCandidates(
+  startDir: string | undefined,
+  binaryName: string,
+  maxDepth = 6,
+): ReadonlyArray<string> {
+  if (!startDir) return [];
+  const candidates: Array<string> = [];
+  let cursor = NodePath.resolve(startDir);
+  for (let depth = 0; depth <= maxDepth; depth++) {
+    candidates.push(
+      NodePath.join(cursor, "infra", "iroh-tunnel", "target", "release", binaryName),
+      NodePath.join(cursor, "infra", "iroh-tunnel", "target", "debug", binaryName),
+    );
+    const parent = NodePath.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  return candidates;
+}
+
 export function resolveAnyworkTunnelCandidate(
   env: Readonly<Record<string, string | undefined>>,
   options?: {
     readonly isWindows?: boolean;
     readonly execPath?: string;
+    readonly resourcesPath?: string;
     readonly moduleDir?: string;
     readonly baseDir?: string;
   },
@@ -99,13 +120,24 @@ export function resolveAnyworkTunnelCandidate(
   }
 
   const execDir = NodePath.dirname(options?.execPath ?? process.execPath);
-  const moduleDir = options?.moduleDir ?? import.meta.dirname;
+  const resourcesPath =
+    options?.resourcesPath ??
+    (process as NodeJS.Process & { readonly resourcesPath?: string }).resourcesPath;
+  const fallbackEntryDir =
+    typeof process.argv[1] === "string" && process.argv[1].length > 0
+      ? NodePath.dirname(NodePath.resolve(process.argv[1]))
+      : undefined;
+  const moduleDir =
+    options?.moduleDir ??
+    (typeof import.meta.dirname === "string" && import.meta.dirname.length > 0
+      ? import.meta.dirname
+      : fallbackEntryDir);
   const managedCandidates = [
     ...(options?.baseDir ? [NodePath.join(options.baseDir, "bin", binaryName)] : []),
+    ...(resourcesPath ? [NodePath.join(resourcesPath, "bin", binaryName)] : []),
     NodePath.join(execDir, "bin", binaryName),
     NodePath.join(execDir, "..", "Resources", "bin", binaryName),
-    NodePath.resolve(moduleDir, "../../../infra/iroh-tunnel/target/release", binaryName),
-    NodePath.resolve(moduleDir, "../../../infra/iroh-tunnel/target/debug", binaryName),
+    ...collectWorkspaceBinaryCandidates(moduleDir, binaryName),
   ];
   for (const candidate of managedCandidates) {
     if (isExecutableFile(candidate, isWindows)) {

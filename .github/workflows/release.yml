@@ -2,8 +2,9 @@ name: Release
 
 # Builds AnyWork desktop installers (macOS, Windows, Linux) and CLI archives on
 # standard GitHub-hosted runners and publishes them to GitHub Releases.
-# Code signing and optional AnyWork Connect (Clerk/Relay) settings are picked up
-# automatically when their secrets/variables exist, and skipped cleanly when unset.
+# Code signing and optional AnyWork Connect relay settings are picked up
+# automatically when their secrets/variables exist, and default to
+# https://api.connect.anywork.im when unset.
 
 on:
   push:
@@ -61,9 +62,6 @@ jobs:
       is_prerelease: ${{ steps.release_meta.outputs.is_prerelease }}
       is_draft: ${{ steps.release_meta.outputs.is_draft }}
       make_latest: ${{ steps.release_meta.outputs.make_latest }}
-      clerk_publishable_key: ${{ steps.public_config.outputs.clerk_publishable_key }}
-      clerk_jwt_template: ${{ steps.public_config.outputs.clerk_jwt_template }}
-      clerk_cli_oauth_client_id: ${{ steps.public_config.outputs.clerk_cli_oauth_client_id }}
       relay_url: ${{ steps.public_config.outputs.relay_url }}
     steps:
       - name: Checkout
@@ -136,33 +134,29 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
       - id: public_config
-        name: Resolve optional AnyWork Connect public config
+        name: Resolve AnyWork Connect relay config
         shell: bash
         env:
+          RELAY_URL: ${{ vars.RELAY_URL }}
           RELAY_DOMAIN: ${{ vars.RELAY_DOMAIN }}
           RELAY_API_ZONE_NAME: ${{ vars.RELAY_API_ZONE_NAME }}
-          CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
-          CLERK_JWT_TEMPLATE: ${{ vars.CLERK_JWT_TEMPLATE }}
-          CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.CLERK_CLI_OAUTH_CLIENT_ID }}
         run: |
           set -euo pipefail
 
-          relay_domain="${RELAY_DOMAIN:-}"
-          if [[ -z "$relay_domain" && -n "${RELAY_API_ZONE_NAME:-}" ]]; then
-            relay_domain="relay.$RELAY_API_ZONE_NAME"
+          relay_url="${RELAY_URL:-}"
+          if [[ -z "$relay_url" ]]; then
+            relay_domain="${RELAY_DOMAIN:-}"
+            if [[ -z "$relay_domain" && -n "${RELAY_API_ZONE_NAME:-}" ]]; then
+              relay_domain="relay.$RELAY_API_ZONE_NAME"
+            fi
+            if [[ -n "$relay_domain" ]]; then
+              relay_url="https://$relay_domain"
+            else
+              relay_url="https://api.connect.anywork.im"
+            fi
           fi
 
-          relay_url=""
-          if [[ -n "$relay_domain" ]]; then
-            relay_url="https://$relay_domain"
-          fi
-
-          {
-            echo "clerk_publishable_key=${CLERK_PUBLISHABLE_KEY:-}"
-            echo "clerk_jwt_template=${CLERK_JWT_TEMPLATE:-}"
-            echo "clerk_cli_oauth_client_id=${CLERK_CLI_OAUTH_CLIENT_ID:-}"
-            echo "relay_url=$relay_url"
-          } >> "$GITHUB_OUTPUT"
+          echo "relay_url=$relay_url" >> "$GITHUB_OUTPUT"
 
       - id: previous_tag
         name: Resolve previous release tag
@@ -187,9 +181,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      ANYWORK_CLERK_PUBLISHABLE_KEY: ${{ needs.preflight.outputs.clerk_publishable_key }}
-      ANYWORK_CLERK_JWT_TEMPLATE: ${{ needs.preflight.outputs.clerk_jwt_template }}
-      ANYWORK_CLERK_CLI_OAUTH_CLIENT_ID: ${{ needs.preflight.outputs.clerk_cli_oauth_client_id }}
       ANYWORK_RELAY_URL: ${{ needs.preflight.outputs.relay_url }}
     steps:
       - name: Checkout
@@ -247,9 +238,6 @@ jobs:
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: ${{ needs.preflight.outputs.release_channel }}
       relay_client_tracing: false
-      clerk_publishable_key: ${{ needs.preflight.outputs.clerk_publishable_key }}
-      clerk_jwt_template: ${{ needs.preflight.outputs.clerk_jwt_template }}
-      clerk_cli_oauth_client_id: ${{ needs.preflight.outputs.clerk_cli_oauth_client_id }}
       relay_url: ${{ needs.preflight.outputs.relay_url }}
       label: macOS arm64
       runner: macos-15
@@ -272,9 +260,6 @@ jobs:
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: ${{ needs.preflight.outputs.release_channel }}
       relay_client_tracing: false
-      clerk_publishable_key: ${{ needs.preflight.outputs.clerk_publishable_key }}
-      clerk_jwt_template: ${{ needs.preflight.outputs.clerk_jwt_template }}
-      clerk_cli_oauth_client_id: ${{ needs.preflight.outputs.clerk_cli_oauth_client_id }}
       relay_url: ${{ needs.preflight.outputs.relay_url }}
       label: macOS x64
       runner: macos-15
@@ -296,9 +281,6 @@ jobs:
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: ${{ needs.preflight.outputs.release_channel }}
       relay_client_tracing: false
-      clerk_publishable_key: ${{ needs.preflight.outputs.clerk_publishable_key }}
-      clerk_jwt_template: ${{ needs.preflight.outputs.clerk_jwt_template }}
-      clerk_cli_oauth_client_id: ${{ needs.preflight.outputs.clerk_cli_oauth_client_id }}
       relay_url: ${{ needs.preflight.outputs.relay_url }}
       label: Linux x64
       runner: ubuntu-24.04
@@ -321,9 +303,6 @@ jobs:
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: ${{ needs.preflight.outputs.release_channel }}
       relay_client_tracing: false
-      clerk_publishable_key: ${{ needs.preflight.outputs.clerk_publishable_key }}
-      clerk_jwt_template: ${{ needs.preflight.outputs.clerk_jwt_template }}
-      clerk_cli_oauth_client_id: ${{ needs.preflight.outputs.clerk_cli_oauth_client_id }}
       relay_url: ${{ needs.preflight.outputs.relay_url }}
       label: Linux arm64
       runner: ubuntu-24.04-arm
@@ -344,9 +323,6 @@ jobs:
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: ${{ needs.preflight.outputs.release_channel }}
       relay_client_tracing: false
-      clerk_publishable_key: ${{ needs.preflight.outputs.clerk_publishable_key }}
-      clerk_jwt_template: ${{ needs.preflight.outputs.clerk_jwt_template }}
-      clerk_cli_oauth_client_id: ${{ needs.preflight.outputs.clerk_cli_oauth_client_id }}
       relay_url: ${{ needs.preflight.outputs.relay_url }}
       label: Windows x64
       runner: ubuntu-24.04
@@ -369,9 +345,6 @@ jobs:
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: ${{ needs.preflight.outputs.release_channel }}
       relay_client_tracing: false
-      clerk_publishable_key: ${{ needs.preflight.outputs.clerk_publishable_key }}
-      clerk_jwt_template: ${{ needs.preflight.outputs.clerk_jwt_template }}
-      clerk_cli_oauth_client_id: ${{ needs.preflight.outputs.clerk_cli_oauth_client_id }}
       relay_url: ${{ needs.preflight.outputs.relay_url }}
       label: Windows arm64
       runner: ubuntu-24.04

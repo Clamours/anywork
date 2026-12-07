@@ -41,6 +41,7 @@ services:
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET is required}
       BETTER_AUTH_URL: ${BETTER_AUTH_URL:-https://api.connect.anywork.im}
       BETTER_AUTH_TRUSTED_ORIGINS: ${BETTER_AUTH_TRUSTED_ORIGINS:-https://app.anywork.im,https://nightly.app.anywork.im,https://anywork.im,t3code://,anywork://,anywork-dev://,anywork-preview://}
+      DEVICE_VERIFICATION_URI: ${DEVICE_VERIFICATION_URI:-https://api.connect.anywork.im/device}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       CLOUD_MINT_PRIVATE_KEY: ${CLOUD_MINT_PRIVATE_KEY:?CLOUD_MINT_PRIVATE_KEY is required}

@@ -116,21 +116,9 @@ on:
         required: false
         default: true
         type: boolean
-      clerk_publishable_key:
-        required: false
-        default: ""
-        type: string
-      clerk_jwt_template:
-        required: false
-        default: ""
-        type: string
-      clerk_cli_oauth_client_id:
-        required: false
-        default: ""
-        type: string
       relay_url:
         required: false
-        default: ""
+        default: "https://api.connect.anywork.im"
         type: string
 
 # electron-builder leaves the default arch (x64) out of the unpacked app's
@@ -152,9 +140,6 @@ jobs:
     # 60 minutes on first-time or busy Apple Notary Service submissions.
     timeout-minutes: ${{ inputs.platform == 'mac' && 120 || (inputs.platform == 'win' && 90 || 60) }}
     env:
-      ANYWORK_CLERK_PUBLISHABLE_KEY: ${{ inputs.clerk_publishable_key }}
-      ANYWORK_CLERK_JWT_TEMPLATE: ${{ inputs.clerk_jwt_template }}
-      ANYWORK_CLERK_CLI_OAUTH_CLIENT_ID: ${{ inputs.clerk_cli_oauth_client_id }}
       ANYWORK_RELAY_URL: ${{ inputs.relay_url }}
     steps:
       # The launch check and the CLI archive smoke test both run the bundle.
@@ -231,6 +216,13 @@ jobs:
           path: native/resource-monitor/target/${{ inputs.rust_target }}/release/t3-resource-monitor${{ inputs.platform == 'win' && '.exe' || '' }}
           key: resource-monitor-${{ inputs.rust_target }}-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/src/**') }}
 
+      - name: Cache iroh tunnel sidecar
+        id: iroh_tunnel_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: infra/iroh-tunnel/target/${{ inputs.rust_target }}/release/anywork-tunnel${{ inputs.platform == 'win' && '.exe' || '' }}
+          key: iroh-tunnel-${{ inputs.rust_target }}-${{ hashFiles('.cargo/config.toml', 'infra/iroh-tunnel/Cargo.lock', 'infra/iroh-tunnel/Cargo.toml', 'infra/iroh-tunnel/crates/**') }}
+
       - name: Cache Linux capture helpers
         if: inputs.platform == 'linux'
         id: capture_helper_cache
@@ -256,7 +248,7 @@ jobs:
           key: electron-builder-linux-tools-${{ inputs.arch }}-${{ hashFiles('node_modules/.pnpm/app-builder-lib@*/node_modules/app-builder-lib/out/toolsets/linux.js', 'node_modules/.pnpm/app-builder-lib@*/node_modules/app-builder-lib/out/toolsets/7zip.js') }}
 
       - name: Setup Rust
-        if: steps.resource_monitor_cache.outputs.cache-hit != 'true' || (inputs.platform == 'linux' && steps.capture_helper_cache.outputs.cache-hit != 'true')
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true' || steps.iroh_tunnel_cache.outputs.cache-hit != 'true' || (inputs.platform == 'linux' && steps.capture_helper_cache.outputs.cache-hit != 'true')
         uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
         with:
           toolchain: stable
@@ -291,10 +283,19 @@ jobs:
           path: apps
 
       - name: Install cargo-xwin
-        if: inputs.platform == 'win' && steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        if: inputs.platform == 'win' && (steps.resource_monitor_cache.outputs.cache-hit != 'true' || steps.iroh_tunnel_cache.outputs.cache-hit != 'true')
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: cargo-xwin@0.23.1
+
+      - name: Ensure clang-cl and lld for Windows cross-builds
+        if: inputs.platform == 'win' && steps.iroh_tunnel_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v clang-cl >/dev/null 2>&1 || ! command -v lld-link >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y clang lld
+          fi
 
       # Built here rather than inside the desktop build so the CLI archive,
       # which bundles the same binary, can be built and uploaded first.
@@ -302,6 +303,11 @@ jobs:
         if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
         shell: bash
         run: cargo ${{ inputs.platform == 'win' && 'xwin build' || 'build' }} --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ inputs.rust_target }}"
+
+      - name: Build iroh tunnel sidecar
+        if: steps.iroh_tunnel_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: cargo ${{ inputs.platform == 'win' && 'xwin build' || 'build' }} --locked --release --manifest-path infra/iroh-tunnel/Cargo.toml --package anywork-tunnel --target "${{ inputs.rust_target }}"
 
       # Off Windows, scripts/lib/windows-jsign.ts signs through jsign instead of
       # the TrustedSigning PowerShell module. Only needed when Azure signing is set.
@@ -450,9 +456,6 @@ jobs:
           mkdir -p "$target_dir"
           cp "native/resource-monitor/target/${{ inputs.rust_target }}/release/${binary_name}" "$target_dir/$binary_name"
 
-      - uses: ./.github/actions/setup-apt-mirrors
-        if: inputs.platform == 'linux' && startsWith(inputs.runner, 'blacksmith-')
-
       # The Linux archive ships libatomic.so.1 and points t3's RUNPATH at it.
       - name: Install patchelf
         if: inputs.cli_archive && inputs.platform == 'linux'
@@ -499,6 +502,7 @@ jobs:
             --arch "${{ inputs.arch }}" \
             --version "${{ inputs.version }}" \
             --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
+            --tunnel-binary "infra/iroh-tunnel/target/${{ inputs.rust_target }}/release/anywork-tunnel${{ inputs.platform == 'win' && '.exe' || '' }}" \
             --output-dir release-cli \
             ${extra_args[@]+"${extra_args[@]}"}
 
@@ -632,6 +636,7 @@ jobs:
           pnpm_config_store_dir: ${{ steps.stage_pnpm.outputs.dir }}/store
           pnpm_config_prefer_offline: "true"
           ANYWORK_DESKTOP_REUSE_RESOURCE_MONITOR: true
+          ANYWORK_DESKTOP_REUSE_IROH_TUNNEL: true
           ANYWORK_DESKTOP_REUSE_LINUX_CAPTURE_HELPERS: ${{ steps.capture_helper_cache.outputs.cache-hit == 'true' }}
           ANYWORK_DESKTOP_UNTRUSTED_BUNDLE: ${{ inputs.untrusted_bundle }}
           CSC_LINK: ${{ secrets.CSC_LINK }}

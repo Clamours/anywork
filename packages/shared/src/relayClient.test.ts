@@ -77,6 +77,40 @@ describe("RelayClient (anywork-tunnel)", () => {
     ).toEqual({ executablePath: pathBin, source: "path" });
   });
 
+  it("finds workspace infra/iroh-tunnel binaries from both bundled dist and nested src dirs", () => {
+    const repo = makeTempDir();
+    const debugBin = NodePath.join(repo, "infra", "iroh-tunnel", "target", "debug", binaryName);
+    writeExecutable(debugBin);
+
+    for (const relDir of [
+      "apps/server/dist",
+      "apps/server/src/cloud",
+      "apps/desktop/dist-electron",
+    ]) {
+      const moduleDir = NodePath.join(repo, relDir);
+      NodeFS.mkdirSync(moduleDir, { recursive: true });
+      expect(
+        RelayClient.resolveAnyworkTunnelCandidate(
+          { PATH: "" },
+          { execPath: NodePath.join(repo, "none", "node"), resourcesPath: "", moduleDir },
+        ),
+      ).toEqual({ executablePath: debugBin, source: "managed" });
+    }
+
+    const releaseBin = NodePath.join(repo, "infra", "iroh-tunnel", "target", "release", binaryName);
+    writeExecutable(releaseBin);
+    expect(
+      RelayClient.resolveAnyworkTunnelCandidate(
+        { PATH: "" },
+        {
+          execPath: NodePath.join(repo, "none", "node"),
+          resourcesPath: "",
+          moduleDir: NodePath.join(repo, "apps/server/dist"),
+        },
+      ),
+    ).toEqual({ executablePath: releaseBin, source: "managed" });
+  });
+
   it.effect(
     "reports override_missing when ANYWORK_IROH_TUNNEL_PATH points to a missing file",
     () => {

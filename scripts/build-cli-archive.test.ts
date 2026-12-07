@@ -63,10 +63,18 @@ const makeContent = Effect.fn("test.makeContent")(function* () {
   const path = yield* Path.Path;
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-notary-" });
   const contentDir = path.join(root, "content");
-  yield* fs.makeDirectory(contentDir);
+  yield* fs.makeDirectory(path.join(contentDir, "bin"), { recursive: true });
   const executablePath = path.join(contentDir, "t3");
   yield* fs.writeFileString(executablePath, "t3");
-  return { root, contentDir, executablePath, submissionFile: path.join(root, "submission") };
+  const tunnelPath = path.join(contentDir, "bin", "anywork-tunnel");
+  yield* fs.writeFileString(tunnelPath, "tunnel");
+  return {
+    root,
+    contentDir,
+    executablePath,
+    tunnelPath,
+    submissionFile: path.join(root, "submission"),
+  };
 });
 
 const notarySubcommands = (calls: ReadonlyArray<ReadonlyArray<string>>) =>
@@ -99,6 +107,11 @@ it.layer(NodeServices.layer)("build-cli-archive notarization", (it) => {
           stub,
         );
         assert.equal(yield* fs.readFileString(content.submissionFile), "new-id");
+        assert.isTrue(
+          stub.calls.some(
+            (argv) => argv[0] === "codesign" && argv[argv.length - 1] === content.tunnelPath,
+          ),
+        );
         const [submit] = notarySubcommands(stub.calls);
         assert.equal(submit?.[0], "submit");
         assert.isFalse(submit?.includes("--wait"));
