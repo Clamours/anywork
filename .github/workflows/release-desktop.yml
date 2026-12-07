@@ -742,7 +742,7 @@ jobs:
             # Embed the Linux CLI archive built by the same-arch Linux job as
             # the WSL runtime when enabled.
             if [[ "${{ inputs.bundle_wsl_runtime }}" == "true" ]]; then
-              args+=(--wsl-runtime "$GITHUB_WORKSPACE"/wsl-runtime/t3-*-linux-${{ inputs.arch }}.tar.gz)
+              args+=(--wsl-runtime "$GITHUB_WORKSPACE"/wsl-runtime/anywork-*-linux-${{ inputs.arch }}.tar.gz)
             fi
             if has_all \
               "$AZURE_TENANT_ID" \
