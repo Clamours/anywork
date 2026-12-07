@@ -1,0 +1,16 @@
+.git
+.t3
+.vite-plus
+.repos
+.plans
+**/node_modules
+**/target
+**/dist
+**/dist-electron
+**/.turbo
+**/.expo
+**/*.log
+release
+infra/connect-deploy/.env
+infra/connect-deploy/.env.*
+!infra/connect-deploy/.env.example

@@ -1,0 +1,23 @@
+apply plugin: 'com.android.library'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+group = 'im.anywork.irohtunnel'
+version = '0.0.0'
+
+android {
+  namespace 'expo.modules.t3irohtunnel'
+  compileSdk rootProject.ext.compileSdkVersion
+
+  defaultConfig {
+    minSdkVersion rootProject.ext.minSdkVersion
+    targetSdkVersion rootProject.ext.targetSdkVersion
+  }
+}
+
+dependencies {
+  implementation project(':expo-modules-core')
+  // Optional: set `anyworkIrohFfiVersion` in gradle.properties when bundling the Iroh 1.0 JNI AAR.
+  if (rootProject.ext.has('anyworkIrohFfiVersion')) {
+    implementation "computer.iroh:iroh:${rootProject.ext.get('anyworkIrohFfiVersion')}"
+  }
+}

@@ -90,6 +90,10 @@ const make = Effect.gen(function* () {
     const ownLinks = yield* links.findActiveManagedForEnvironment(input);
     const keys: Array<string> = [];
     for (const link of ownLinks) {
+      if (link.endpoint.providerKind === "iroh" && link.endpointKey) {
+        keys.push(link.endpointKey);
+        continue;
+      }
       const allocation = yield* allocations.get({
         userId: link.userId,
         environmentId: input.environmentId,
@@ -112,7 +116,29 @@ const make = Effect.gen(function* () {
 
   const wake: HeldHooks["Service"]["wake"] = Effect.fn("relay.hooks.wake")(function* (input) {
     let pending = false;
-    for (const endpointKey of yield* ownEndpointKeys(input)) {
+    const baseDomain = settings.managedEndpointBaseDomain?.trim().toLowerCase();
+    for (const link of yield* links.findActiveManagedForEnvironment(input)) {
+      if (link.endpoint.providerKind === "iroh" && link.endpointKey && baseDomain) {
+        if (
+          yield* inbox.wake({
+            endpointKey: link.endpointKey,
+            baseUrl: `https://${link.endpointKey}.${baseDomain}/`,
+          })
+        ) {
+          pending = true;
+        }
+        continue;
+      }
+      const namespace = settings.managedEndpointNamespace;
+      if (!namespace) continue;
+      const allocation = yield* allocations.get({
+        userId: link.userId,
+        environmentId: input.environmentId,
+      });
+      const endpointKey = allocation
+        ? endpointKeyForTunnelName(namespace, allocation.tunnelName)
+        : null;
+      if (endpointKey === null) continue;
       const endpoint = yield* resolveEndpoint(endpointKey);
       if (endpoint === null) continue;
       if (yield* inbox.wake({ endpointKey, baseUrl: endpoint.httpBaseUrl })) {

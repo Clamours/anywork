@@ -1,0 +1,15 @@
+# Dedicated iroh-relay instance (`anywork-sg-relay`, $5/mo Singapore Lightsail).
+# Uses host networking so UDP 7842 (QAD) and IPv4/IPv6 dual-stack bind without NAT overhead.
+
+services:
+  iroh-relay:
+    image: n0computer/iroh-relay:latest
+    restart: unless-stopped
+    network_mode: host
+    command: ["--config-path", "/etc/iroh-relay/config.toml"]
+    volumes:
+      - ./iroh-relay.toml:/etc/iroh-relay/config.toml:ro
+      - iroh_relay_certs:/var/lib/iroh-relay
+
+volumes:
+  iroh_relay_certs:

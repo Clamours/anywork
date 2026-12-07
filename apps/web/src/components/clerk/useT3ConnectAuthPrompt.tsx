@@ -1,17 +1,13 @@
-import { useClerk } from "@clerk/react";
-
-import { isElectron } from "../../env";
-import { resolveClerkSignInProps } from "./authRedirect";
-import { retryClerkLoad } from "./clerkLoadFailure";
+import { useCloudAuth } from "../../cloud/betterAuthClient";
 
 export function useT3ConnectAuthPrompt() {
-  const clerk = useClerk();
+  const { status, openSignIn, retry } = useCloudAuth();
   const openAuthPrompt = () => {
-    if (clerk.status === "error") {
-      retryClerkLoad();
+    if (status === "error") {
+      retry();
       return;
     }
-    clerk.openSignIn(resolveClerkSignInProps(window.location.href, isElectron));
+    openSignIn({ returnUrl: window.location.href });
   };
   return { openAuthPrompt };
 }

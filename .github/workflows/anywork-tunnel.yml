@@ -1,0 +1,254 @@
+name: AnyWork Iroh Tunnel & Gateway
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "tunnel-v*"
+    paths:
+      - "infra/iroh-tunnel/**"
+      - "infra/connect-deploy/**"
+      - ".github/workflows/anywork-tunnel.yml"
+  pull_request:
+    paths:
+      - "infra/iroh-tunnel/**"
+      - "infra/connect-deploy/**"
+      - ".github/workflows/anywork-tunnel.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: none
+
+concurrency:
+  group: anywork-tunnel-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  test:
+    name: Rust test & clippy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /infra/iroh-tunnel
+            /infra/connect-deploy
+          sparse-checkout-cone-mode: true
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            infra/iroh-tunnel/target
+          key: cargo-test-${{ runner.os }}-${{ hashFiles('infra/iroh-tunnel/Cargo.lock') }}
+          restore-keys: |
+            cargo-test-${{ runner.os }}-
+
+      - name: Run cargo clippy
+        working-directory: infra/iroh-tunnel
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run cargo test
+        working-directory: infra/iroh-tunnel
+        run: cargo test --workspace --locked
+
+  build_sidecar:
+    name: Build sidecar (${{ matrix.id }})
+    needs: test
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: darwin-arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+            ext: ""
+          - id: darwin-x64
+            runner: macos-15
+            target: x86_64-apple-darwin
+            ext: ""
+          - id: linux-x64
+            runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            ext: ""
+          - id: linux-arm64
+            runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            ext: ""
+          - id: win32-x64
+            runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /infra/iroh-tunnel
+          sparse-checkout-cone-mode: true
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo registry & target
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            infra/iroh-tunnel/target/${{ matrix.target }}
+          key: cargo-sidecar-${{ matrix.id }}-${{ hashFiles('infra/iroh-tunnel/Cargo.lock') }}
+          restore-keys: |
+            cargo-sidecar-${{ matrix.id }}-
+
+      - name: Build release binary
+        working-directory: infra/iroh-tunnel
+        env:
+          RUST_TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked --package anywork-tunnel --target "$RUST_TARGET"
+        shell: bash
+
+      - name: Package stripped binary & SHA-256 checksum (Unix)
+        if: runner.os != 'Windows'
+        env:
+          ARTIFACT_ID: ${{ matrix.id }}
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          src="infra/iroh-tunnel/target/${RUST_TARGET}/release/anywork-tunnel"
+          out="dist/anywork-tunnel-${ARTIFACT_ID}"
+          cp "$src" "$out"
+          strip "$out"
+          chmod 0755 "$out"
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd dist && sha256sum "anywork-tunnel-${ARTIFACT_ID}" > "anywork-tunnel-${ARTIFACT_ID}.sha256")
+          else
+            (cd dist && shasum -a 256 "anywork-tunnel-${ARTIFACT_ID}" > "anywork-tunnel-${ARTIFACT_ID}.sha256")
+          fi
+        shell: bash
+
+      - name: Package binary & SHA-256 checksum (Windows)
+        if: runner.os == 'Windows'
+        env:
+          ARTIFACT_ID: ${{ matrix.id }}
+          RUST_TARGET: ${{ matrix.target }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $src = "infra/iroh-tunnel/target/$env:RUST_TARGET/release/anywork-tunnel.exe"
+          $name = "anywork-tunnel-$env:ARTIFACT_ID.exe"
+          $out = "dist/$name"
+          Copy-Item $src $out
+          $hash = (Get-FileHash -Algorithm SHA256 $out).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -NoNewline "dist/$name.sha256"
+        shell: pwsh
+
+      - name: Upload sidecar artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: anywork-tunnel-${{ matrix.id }}
+          path: |
+            dist/anywork-tunnel-${{ matrix.id }}${{ matrix.ext }}
+            dist/anywork-tunnel-${{ matrix.id }}${{ matrix.ext }}.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  build_images:
+    name: Build container (${{ matrix.service }})
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: none
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: caddy
+            context: infra/connect-deploy
+            dockerfile: infra/connect-deploy/Dockerfile.caddy
+          - service: edge-gateway
+            context: .
+            dockerfile: infra/connect-deploy/Dockerfile.edge-gateway
+          - service: control-plane
+            context: .
+            dockerfile: infra/connect-deploy/Dockerfile.control-plane
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Validate Compose manifests
+        if: matrix.service == 'caddy'
+        working-directory: infra/connect-deploy
+        env:
+          CLOUDFLARE_DNS_API_TOKEN: ci-placeholder
+          DATABASE_URL: postgres://ci:ci@localhost:5432/ci
+          BETTER_AUTH_SECRET: ci-placeholder-secret-32-characters-min
+          CLOUD_MINT_PRIVATE_KEY: ci-placeholder
+          CLOUD_MINT_PUBLIC_KEY: ci-placeholder
+          CONTROL_PLANE_INTERNAL_TOKEN: ci-placeholder
+          RELAY_ACCESS_WEBHOOK_SECRET: ci-placeholder
+        run: |
+          docker compose -f docker-compose.yml config --quiet
+          docker compose -f docker-compose.relay.yml config --quiet
+
+      - name: Log in to GHCR on release tags
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/tunnel-v')
+        env:
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+
+      - name: Build (and push on tunnel-v* tag)
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+          SERVICE: ${{ matrix.service }}
+          BUILD_CONTEXT: ${{ matrix.context }}
+          DOCKERFILE: ${{ matrix.dockerfile }}
+          TAG_NAME: ${{ github.ref_name }}
+          SHORT_SHA: ${{ github.sha }}
+          SHOULD_PUSH: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/tunnel-v') }}
+        run: |
+          set -euo pipefail
+          owner_lc="$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')"
+          tag_safe="$(printf '%s' "$TAG_NAME" | tr '/:' '--')"
+          image="ghcr.io/${owner_lc}/anywork-connect-${SERVICE}"
+          docker build \
+            --file "$DOCKERFILE" \
+            --tag "${image}:${SHORT_SHA}" \
+            --tag "${image}:${tag_safe}" \
+            "$BUILD_CONTEXT"
+          if [ "$SHOULD_PUSH" = "true" ]; then
+            docker push "${image}:${SHORT_SHA}"
+            docker push "${image}:${tag_safe}"
+          fi

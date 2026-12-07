@@ -11,14 +11,14 @@ import { setAgentAwarenessRelayTokenProvider } from "../agent-awareness/remoteRe
 import { requestConnectOnboarding } from "./connectOnboarding";
 import { restoreCloudComposerDrafts } from "../../state/use-composer-drafts";
 
-vi.mock("@clerk/expo", () => ({
-  ClerkProvider: vi.fn(),
-  useAuth: vi.fn(),
+vi.mock("expo-constants", () => ({ default: { expoConfig: { extra: {}, scheme: "anywork" } } }));
+vi.mock("expo-crypto", () => ({ getRandomBytes: (size: number) => new Uint8Array(size) }));
+vi.mock("expo-secure-store", () => ({
+  getItemAsync: vi.fn(async () => null),
+  setItemAsync: vi.fn(async () => undefined),
+  deleteItemAsync: vi.fn(async () => undefined),
 }));
-
-vi.mock("@clerk/expo/token-cache", () => ({
-  tokenCache: {},
-}));
+vi.mock("expo-web-browser", () => ({ openAuthSessionAsync: vi.fn() }));
 
 vi.mock("../../lib/runtime", () => ({
   runtime: {
@@ -61,7 +61,7 @@ type ClerkListener = (resources: { readonly user: { readonly id: string } | null
 function fakeClerk() {
   const listeners = new Set<ClerkListener>();
   const clerk = {
-    session: null,
+    getToken: async () => null,
     addListener: (listener: ClerkListener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);

@@ -79,7 +79,10 @@ const layerConnectivity = Connectivity.layer({
   changes: Stream.callback((queue) =>
     Effect.acquireRelease(
       Effect.sync(() => {
-        const online = () => Queue.offerUnsafe(queue, "online");
+        const online = () => {
+          Queue.offerUnsafe(queue, "online");
+          void window.desktopBridge?.irohDial?.notifyNetworkChange().catch(() => undefined);
+        };
         const offline = () => Queue.offerUnsafe(queue, "offline");
         window.addEventListener("online", online);
         window.addEventListener("offline", offline);
@@ -457,12 +460,74 @@ const layerCapabilities = Layer.effectContext(
       }),
     });
 
+    const irohP2p = {
+      isAvailable: Effect.tryPromise({
+        try: async () => {
+          const bridge = window.desktopBridge?.irohDial;
+          if (!bridge) return false;
+          const status = await bridge.getStatus();
+          return status.available && status.endpointId !== null;
+        },
+        catch: () => false,
+      }).pipe(Effect.orElseSucceed(() => false)),
+      getClientEndpointId: Effect.tryPromise({
+        try: async () => {
+          const bridge = window.desktopBridge?.irohDial;
+          if (!bridge) return null;
+          const status = await bridge.getStatus();
+          return status.available ? status.endpointId : null;
+        },
+        catch: () => null,
+      }).pipe(
+        Effect.orElseSucceed(() => null),
+        Effect.map(Option.fromNullishOr),
+      ),
+      ensureForward: Effect.fn("web.connectionPlatform.irohP2p.ensureForward")(function* (target) {
+        const bridge = window.desktopBridge?.irohDial;
+        if (!bridge) {
+          return yield* new ConnectionBlockedError({
+            reason: "unsupported",
+            detail: "Iroh peer-to-peer tunneling is only available in the desktop app.",
+          });
+        }
+        const forward = yield* Effect.tryPromise({
+          try: () =>
+            bridge.ensureForward({
+              endpointId: target.irohEndpointId,
+              ...(target.relayUrl === undefined ? {} : { relayUrl: target.relayUrl }),
+              ...(target.directAddrs === undefined ? {} : { directAddrs: target.directAddrs }),
+            }),
+          catch: (cause) =>
+            new ConnectionTransientError({
+              reason: "network",
+              detail: cause instanceof Error ? cause.message : String(cause),
+            }),
+        });
+        return {
+          httpBaseUrl: forward.httpBaseUrl,
+          wsBaseUrl: forward.wsBaseUrl,
+          clientEndpointId: forward.clientEndpointId,
+        };
+      }),
+      removeForward: (irohEndpointId: string) =>
+        Effect.tryPromise({
+          try: () =>
+            window.desktopBridge?.irohDial?.removeForward(irohEndpointId) ?? Promise.resolve(),
+          catch: () => undefined,
+        }).pipe(Effect.ignore),
+      notifyNetworkChange: Effect.tryPromise({
+        try: () => window.desktopBridge?.irohDial?.notifyNetworkChange() ?? Promise.resolve(),
+        catch: () => undefined,
+      }).pipe(Effect.ignore),
+    } satisfies typeof ClientCapabilities.IrohP2pTunnelGateway.Service;
+
     return Context.make(ClientCapabilities.CloudSession, cloudSession).pipe(
       Context.add(ClientCapabilities.AnalyticsDevice, analyticsDevice),
       Context.add(ClientCapabilities.PrimaryEnvironmentAuth, primaryAuth),
       Context.add(ClientCapabilities.RelayDeviceIdentity, identity),
       Context.add(ClientCapabilities.ClientPresentation, presentation),
       Context.add(ClientCapabilities.SshEnvironmentGateway, ssh),
+      Context.add(ClientCapabilities.IrohP2pTunnelGateway, irohP2p),
     );
   }),
 );

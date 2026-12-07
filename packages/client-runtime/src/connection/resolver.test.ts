@@ -22,6 +22,7 @@ import {
 import * as ConnectionCredentialStore from "./credentialStore.ts";
 import {
   ConnectionTransientError,
+  P2pConnectionTarget,
   PrimaryConnectionTarget,
   SshConnectionTarget,
   type ConnectionTarget,
@@ -59,8 +60,10 @@ const makeDependencies = Effect.fn("TestConnectionResolver.makeDependencies")((o
   readonly credentials?: ReadonlyArray<readonly [string, ConnectionCredential]>;
   readonly authorizeBearer?: RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]["authorizeBearer"];
   readonly authorizeDpop?: RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]["authorizeDpop"];
+  readonly authorizeP2pDpop?: RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization["Service"]["authorizeP2pDpop"];
   readonly primaryBearerToken?: string;
   readonly prepareSsh?: ClientCapabilities.SshEnvironmentGateway["Service"]["prepare"];
+  readonly p2pGateway?: typeof ClientCapabilities.IrohP2pTunnelGateway.Service;
   readonly descriptorProtocolVersion?: number | null | undefined;
 }) => {
   const profiles = new Map(
@@ -109,6 +112,7 @@ const makeDependencies = Effect.fn("TestConnectionResolver.makeDependencies")((o
         })),
     authorizeDpopHttp: () => Effect.die("unused"),
     authorizeDirectDpop: () => Effect.die("unused"),
+    ...(options?.authorizeP2pDpop ? { authorizeP2pDpop: options.authorizeP2pDpop } : {}),
     authorizeDirectDpopHttp: () => Effect.die("unused"),
     rememberCheckedDescriptor: () => Effect.void,
     renewDpopBeforeExpiry: () => Effect.die("unused"),
@@ -165,6 +169,9 @@ const makeDependencies = Effect.fn("TestConnectionResolver.makeDependencies")((o
     ),
     Layer.succeed(RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization, remote),
     Layer.succeed(ClientCapabilities.SshEnvironmentGateway, ssh),
+    ...(options?.p2pGateway
+      ? [Layer.succeed(ClientCapabilities.IrohP2pTunnelGateway, options.p2pGateway)]
+      : []),
   );
 
   return Effect.succeed(ConnectionResolver.layer.pipe(Layer.provide(layerDependencies)));
@@ -357,5 +364,69 @@ describe("ConnectionResolver", () => {
         }
         expect(yield* permissions.get(entry)).toBe(scenario === "changed" ? "off" : "read-write");
       }),
+  );
+
+  it.effect("prepares a P2pConnectionTarget via IrohP2pTunnelGateway and assertion auth", () =>
+    Effect.gen(function* () {
+      const hostEndpointId = "a".repeat(64);
+      const clientEndpointId = "b".repeat(64);
+      const seenForwards: Array<ClientCapabilities.IrohP2pForwardTarget> = [];
+      const seenAuth: Array<{ readonly httpBaseUrl: string; readonly clientEndpointId: string }> =
+        [];
+      const layerBroker = yield* makeDependencies({
+        p2pGateway: {
+          isAvailable: Effect.succeed(true),
+          getClientEndpointId: Effect.succeedSome(clientEndpointId),
+          ensureForward: (target) =>
+            Effect.sync(() => {
+              seenForwards.push(target);
+              return {
+                httpBaseUrl: "http://127.0.0.1:49200",
+                wsBaseUrl: "ws://127.0.0.1:49200",
+                clientEndpointId,
+              };
+            }),
+          removeForward: () => Effect.void,
+          notifyNetworkChange: Effect.void,
+        },
+        authorizeP2pDpop: (input) =>
+          Effect.sync(() => {
+            seenAuth.push({
+              httpBaseUrl: input.httpBaseUrl,
+              clientEndpointId: input.clientEndpointId,
+            });
+            return {
+              environmentId: input.expectedEnvironmentId,
+              label: "Desk P2P",
+              httpBaseUrl: input.httpBaseUrl,
+              socketUrl: "ws://127.0.0.1:49200/ws?wsTicket=p2p",
+              httpAuthorization: {
+                _tag: "Dpop" as const,
+                accessToken: "p2p-dpop-token",
+                expiresAtEpochMs: Number.MAX_SAFE_INTEGER,
+              },
+            };
+          }),
+      });
+      const broker = yield* ConnectionResolver.ConnectionResolver.pipe(Effect.provide(layerBroker));
+      const target = new P2pConnectionTarget({
+        environmentId: ENVIRONMENT_ID,
+        label: "Desk",
+        irohEndpointId: hostEndpointId,
+        preferredRelayUrl: "https://sg.relay.anywork.im",
+      });
+      const prepared = yield* broker.prepare(catalogEntry(target));
+      expect(seenForwards).toEqual([
+        {
+          environmentId: ENVIRONMENT_ID,
+          irohEndpointId: hostEndpointId,
+          relayUrl: "https://sg.relay.anywork.im",
+        },
+      ]);
+      expect(seenAuth).toEqual([{ httpBaseUrl: "http://127.0.0.1:49200", clientEndpointId }]);
+      expect(prepared.httpBaseUrl).toBe("http://127.0.0.1:49200");
+      expect(prepared.socketUrl).toContain("wsTicket=p2p");
+      expect(prepared.target).toBe(target);
+    }),
   );
 });

@@ -37,9 +37,17 @@ it.effect("rejects malformed or insecure hosted app URLs", () =>
   }),
 );
 
+it.effect("defaults relayUrl to https://api.connect.anywork.im when unset", () =>
+  Effect.gen(function* () {
+    const url = yield* makeRelayUrlConfig().pipe(provideEnv({}));
+    assert.equal(url, "https://api.connect.anywork.im");
+  }),
+);
+
 it.effect("derives direct Clerk OAuth endpoints from statically injected public config", () =>
   Effect.gen(function* () {
     const config = yield* makeCloudCliOAuthConfig({
+      relayUrlFallback: "",
       clerkPublishableKeyFallback: "pk_test_Y2xlcmsuZXhhbXBsZS50ZXN0JA==",
       clerkCliOAuthClientIdFallback: "oauth_client_embedded",
     }).pipe(provideEnv({}));

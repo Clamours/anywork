@@ -1,0 +1,102 @@
+{
+	email {$ACME_EMAIL:ops@anywork.im}
+	servers {
+		timeouts {
+			read_body 60s
+			read_header 15s
+			write 0
+			idle 10m
+		}
+	}
+}
+
+# Control Plane API, Better Auth (/api/auth/*), and public webhook ingress (/v1/hooks/*).
+api.connect.anywork.im {
+	tls {
+		dns cloudflare {$CLOUDFLARE_DNS_API_TOKEN}
+		resolvers 1.1.1.1 1.0.0.1
+	}
+
+	encode zstd gzip
+
+	# Automation webhooks go directly to the Iroh Edge Gateway for raw-byte forwarding
+	# and automatic offline holding into Control Plane PostgreSQL.
+	@webhooks path /v1/hooks/*
+	handle @webhooks {
+		reverse_proxy edge-gateway:8080 {
+			flush_interval -1
+			header_up -X-AnyWork-Internal-Token
+			header_up -X-T3-Relay-Delivery-Id
+			transport http {
+				dial_timeout 10s
+				response_header_timeout 30s
+				read_timeout 0
+				write_timeout 0
+			}
+		}
+	}
+
+	# Reject direct external calls to internal service-to-service endpoints.
+	# In single-host mode iroh-relay calls http://control-plane:3000/v1/relay/access
+	# over the internal Docker network; remove /v1/relay/access here when adding remote relays.
+	@internal path /v1/internal/* /v1/relay/access
+	handle @internal {
+		respond "Forbidden" 403
+	}
+
+	handle {
+		reverse_proxy control-plane:3000 {
+			flush_interval -1
+			transport http {
+				dial_timeout 5s
+				response_header_timeout 30s
+			}
+		}
+	}
+}
+
+# Co-located Iroh 1.0 relay over HTTPS/WebSocket (no compression on binary relay frames).
+# Exact host takes precedence over the *.connect.anywork.im wildcard below.
+relay-sg.connect.anywork.im {
+	tls {
+		dns cloudflare {$CLOUDFLARE_DNS_API_TOKEN}
+		resolvers 1.1.1.1 1.0.0.1
+	}
+
+	reverse_proxy iroh-relay:3340 {
+		flush_interval -1
+		header_up Host {host}
+		header_up X-Real-IP {remote_host}
+		transport http {
+			versions 1.1
+			dial_timeout 10s
+			response_header_timeout 30s
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+}
+
+# Per-environment isolated origins (<endpointKey>.connect.anywork.im) for guest links
+# (t3_guest_<shareId> cookie & HTML render isolation) and optional hosted web access.
+# Cloudflare DNS record MUST be DNS-only (grey cloud).
+*.connect.anywork.im {
+	tls {
+		dns cloudflare {$CLOUDFLARE_DNS_API_TOKEN}
+		resolvers 1.1.1.1 1.0.0.1
+	}
+
+	reverse_proxy edge-gateway:8080 {
+		flush_interval -1
+		header_up -X-AnyWork-Internal-Token
+		header_up Host {host}
+		header_up X-Real-IP {remote_host}
+		transport http {
+			versions 1.1
+			dial_timeout 10s
+			response_header_timeout 60s
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+}

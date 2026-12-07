@@ -12,12 +12,15 @@ import {
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as HttpEffect from "effect/http/HttpEffect";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import { HttpServerResponse } from "effect/http";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import * as Option from "effect/Option";
 
 import { requireEnvironmentScope } from "../auth/http.ts";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
+import { requestUrl } from "../requestUrl.ts";
 import * as CloudLink from "./CloudLink.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
 import type { RelayRequestError } from "./relayResponse.ts";
@@ -170,6 +173,29 @@ export const layer = HttpApiBuilder.group(
           toHttpError(cloudLink.mintCredential(payload)).pipe(
             Effect.tap(() => appendCloudCredentialResponseHeaders),
           ),
+        ),
+      )
+      .handle("exchangeAssertion", ({ headers, payload }) =>
+        traceRelayRequest(
+          Effect.gen(function* () {
+            const req = yield* HttpServerRequest.HttpServerRequest;
+            const resolvedUrl = requestUrl(req);
+            if (Option.isNone(resolvedUrl)) {
+              return yield* new EnvironmentHttpBadRequestError({
+                message: "Invalid assertion exchange URL.",
+              });
+            }
+            const exchanged = yield* toHttpError(
+              cloudLink.exchangeConnectAssertion({
+                request: payload,
+                dpopProof: headers.dpop,
+                method: req.method,
+                url: resolvedUrl.value.href,
+              }),
+            );
+            yield* appendCloudCredentialResponseHeaders;
+            return exchanged;
+          }),
         ),
       );
   }),

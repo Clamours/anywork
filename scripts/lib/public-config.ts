@@ -19,6 +19,8 @@ export interface T3CodePublicConfig {
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
+export const DEFAULT_RELAY_URL = "https://api.connect.anywork.im";
+
 const REPO_ROOT = NodePath.resolve(NodeURL.fileURLToPath(import.meta.url), "../../..");
 
 export function loadRepoEnv({
@@ -61,7 +63,10 @@ export function loadRepoEnv({
           ANYWORK_RELAY_URL: config.relayUrl,
           VITE_ANYWORK_RELAY_URL: config.relayUrl,
         }
-      : {}),
+      : {
+          ANYWORK_RELAY_URL: "",
+          VITE_ANYWORK_RELAY_URL: "",
+        }),
     ...(config.mobileOtlpTracesUrl
       ? {
           ANYWORK_MOBILE_OTLP_TRACES_URL: config.mobileOtlpTracesUrl,
@@ -120,7 +125,7 @@ function resolvePublicConfig(...sources: readonly Environment[]): T3CodePublicCo
       "ANYWORK_CLERK_CLI_OAUTH_CLIENT_ID",
       "VITE_CLERK_CLI_OAUTH_CLIENT_ID",
     ),
-    relayUrl: firstNonEmpty(sources, "ANYWORK_RELAY_URL", "VITE_ANYWORK_RELAY_URL"),
+    relayUrl: resolveRelayUrl(sources),
     mobileOtlpTracesUrl: firstNonEmpty(
       sources,
       "ANYWORK_MOBILE_OTLP_TRACES_URL",
@@ -152,6 +157,22 @@ function resolvePublicConfig(...sources: readonly Environment[]): T3CodePublicCo
       "VITE_RELAY_OTLP_TRACES_TOKEN",
     ),
   };
+}
+
+function resolveRelayUrl(sources: readonly Environment[]): string | undefined {
+  for (const source of sources) {
+    for (const name of ["ANYWORK_RELAY_URL", "VITE_ANYWORK_RELAY_URL"] as const) {
+      if (!Object.hasOwn(source, name)) continue;
+      const raw = source[name];
+      if (raw === undefined) continue;
+      const trimmed = raw.trim();
+      if (trimmed === "" || trimmed.toLowerCase() === "off" || trimmed.toLowerCase() === "none") {
+        return undefined;
+      }
+      return trimmed;
+    }
+  }
+  return DEFAULT_RELAY_URL;
 }
 
 function firstNonEmpty(sources: readonly Environment[], ...names: readonly string[]) {

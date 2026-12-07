@@ -189,6 +189,8 @@ export function connectionCatalogDisplayUrl(entry: ConnectionCatalogEntry): stri
   switch (entry.target._tag) {
     case "PrimaryConnectionTarget":
       return entry.target.httpBaseUrl;
+    case "P2pConnectionTarget":
+      return `iroh://${entry.target.irohEndpointId.slice(0, 12)}…`;
     case "RelayConnectionTarget":
       return null;
     case "BearerConnectionTarget":

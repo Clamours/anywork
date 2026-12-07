@@ -387,6 +387,9 @@ export interface DeviceAuthorizationPrompt {
 const isTransportError = (error: unknown) =>
   HttpClientError.isHttpClientError(error) && error.reason._tag === "TransportError";
 
+const isBetterAuthDeviceTokenEndpoint = (tokenEndpoint: string): boolean =>
+  tokenEndpoint.endsWith("/api/auth/device/token");
+
 const pollDeviceToken = Effect.fn("cloud.cli_token.poll_device_token")(function* (
   metadata: Pick<CloudCliOAuthConfig, "tokenEndpoint" | "clientId">,
   deviceCode: string,
@@ -398,11 +401,18 @@ const pollDeviceToken = Effect.fn("cloud.cli_token.poll_device_token")(function*
     device_code: deviceCode,
     client_id: metadata.clientId,
   };
+  const sendJson = isBetterAuthDeviceTokenEndpoint(metadata.tokenEndpoint);
   let interval = initialInterval;
   while (true) {
     yield* Effect.sleep(interval);
-    const response = yield* HttpClientRequest.post(metadata.tokenEndpoint).pipe(
-      HttpClientRequest.bodyUrlParams(params),
+    const request = sendJson
+      ? HttpClientRequest.post(metadata.tokenEndpoint).pipe(
+          HttpClientRequest.bodyJsonUnsafe(params),
+        )
+      : HttpClientRequest.post(metadata.tokenEndpoint).pipe(
+          HttpClientRequest.bodyUrlParams(params),
+        );
+    const response = yield* request.pipe(
       httpClient.execute,
       Effect.timeoutOption(OAUTH_REQUEST_TIMEOUT),
       Effect.catchIf(isTransportError, () => Effect.succeedNone),
@@ -511,6 +521,30 @@ export const make = Effect.gen(function* () {
 
   const login = Effect.fn("cloud.cli_token.login")(function* () {
     const metadata = yield* cloudCliOAuthConfig;
+    if (isBetterAuthDeviceTokenEndpoint(metadata.tokenEndpoint)) {
+      const { token } = yield* deviceAuthorizationLogin((prompt) =>
+        Effect.gen(function* () {
+          const openUrl = prompt.verificationUriComplete ?? prompt.verificationUri;
+          yield* Console.log(
+            [
+              "Authorize AnyWork Connect in your browser:",
+              `  ${openUrl}`,
+              `  Code: ${boldTerminalText(prompt.userCode)}`,
+            ].join("\n"),
+          );
+          yield* externalLauncher
+            .launchBrowser(openUrl)
+            .pipe(
+              Effect.catch(() =>
+                Console.warn(
+                  "Could not open a browser automatically. Open the URL above manually.",
+                ),
+              ),
+            );
+        }),
+      );
+      return { _tag: "Authorized", token } as const;
+    }
     const hostedAppUrl = yield* hostedAppUrlConfig;
     const { verifier, challenge, state } = yield* makePkceRequest;
     const callback = yield* Deferred.make<string>();
@@ -581,6 +615,13 @@ export const make = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     if (token.value.expiresAtEpochMs - CLOUD_CLI_OAUTH_REFRESH_EARLY_MS > now) {
       return token;
+    }
+    if (token.value.refreshToken.trim().length === 0) {
+      return yield* new CloudCliCredentialRefreshError({
+        status: 401,
+        oauthErrorCode: "invalid_grant",
+        cause: "Stored AnyWork Connect CLI session expired and has no refresh token.",
+      });
     }
     return Option.some(
       // The endpoint can rotate the refresh token before shutdown interrupts us.

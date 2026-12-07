@@ -1,11 +1,9 @@
-import { useClerk } from "@clerk/react";
+import { useCloudAuth } from "../../cloud/betterAuthClient";
 
-export function useClerkLoadFailed() {
-  return useClerk().status === "error";
+export function useClerkLoadFailed(): boolean {
+  return useCloudAuth().status === "error";
 }
 
-export function retryClerkLoad() {
-  // Clerk caches its failed script load for the life of the page and never
-  // retries, so a reload is the only recovery.
+export function retryClerkLoad(): void {
   window.location.reload();
 }

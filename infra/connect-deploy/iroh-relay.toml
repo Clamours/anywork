@@ -1,0 +1,25 @@
+# AWS Lightsail Singapore (ap-southeast-1) — Dedicated iroh-relay (`anywork-sg-relay`)
+# DNS: relay-sg.connect.anywork.im -> Static IP (Cloudflare DNS-only / grey cloud!)
+# Firewall: TCP 80, TCP 443, UDP 7842 (QUIC Address Discovery)
+
+enable_relay = true
+http_bind_addr = "[::]:80"
+enable_quic_addr_discovery = true
+enable_metrics = true
+metrics_bind_addr = "127.0.0.1:9090"
+key_cache_capacity = 8192
+
+# Admission control webhook against Control Plane to prevent unauthorized relay abuse.
+# Set bearer_token to match RELAY_ACCESS_WEBHOOK_SECRET on `anywork-sg-app`.
+[access.http]
+url = "https://api.connect.anywork.im/v1/relay/access"
+bearer_token = "REPLACE_WITH_RELAY_ACCESS_WEBHOOK_SECRET"
+
+[tls]
+https_bind_addr = "[::]:443"
+quic_bind_addr = "[::]:7842"
+cert_dir = "/var/lib/iroh-relay"
+cert_mode = "LetsEncrypt"
+hostname = "relay-sg.connect.anywork.im"
+contact = "ops@anywork.im"
+prod_tls = true

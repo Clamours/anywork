@@ -260,7 +260,10 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* () {
       if ((yield* Ref.get(accountGeneration)) !== generation) {
         return;
       }
-      const accountId = yield* relayAccountId(clerkToken);
+      const identityOption = yield* session.identity;
+      const accountId = Option.isSome(identityOption)
+        ? Option.some(identityOption.value.accountId)
+        : yield* relayAccountId(clerkToken);
       const previousAccountId = yield* Ref.get(activeAccountId);
       if (
         Option.isSome(previousAccountId) &&
@@ -278,13 +281,32 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* () {
         return;
       }
       const next = new Map<string, RelayDiscoveredEnvironment>();
+      const needsStatusCheck: Array<RelayClientEnvironmentRecord> = [];
       for (const environment of environments) {
-        next.set(environment.environmentId, {
-          environment,
-          availability: "checking",
-          status: Option.none(),
-          error: Option.none(),
-        });
+        if (environment.endpoint.providerKind === "iroh" && environment.iroh !== undefined) {
+          const availability: RelayEnvironmentAvailability = environment.iroh.online
+            ? "online"
+            : "offline";
+          next.set(environment.environmentId, {
+            environment,
+            availability,
+            status: Option.some({
+              environmentId: environment.environmentId,
+              endpoint: environment.endpoint,
+              status: availability,
+              checkedAt: environment.iroh.lastHeartbeatAt ?? environment.linkedAt,
+            }),
+            error: Option.none(),
+          });
+        } else {
+          next.set(environment.environmentId, {
+            environment,
+            availability: "checking",
+            status: Option.none(),
+            error: Option.none(),
+          });
+          needsStatusCheck.push(environment);
+        }
       }
       yield* SubscriptionRef.update(state, (current) => ({
         ...current,
@@ -293,7 +315,7 @@ export const make = Effect.fn("RelayEnvironmentDiscovery.make")(function* () {
       }));
 
       yield* Effect.forEach(
-        environments,
+        needsStatusCheck,
         (environment) => refreshStatus(generation, clerkToken, environment),
         {
           concurrency: "unbounded",

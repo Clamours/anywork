@@ -1,12 +1,20 @@
-import { UserButton, useAuth } from "@clerk/react";
-import { T, useMessages } from "gt-react";
+import { T, useGT } from "gt-react";
 import { LogInIcon, RotateCwIcon } from "lucide-react";
 
+import { useCloudAuth } from "../../cloud/betterAuthClient";
 import { hasCloudPublicConfig } from "../../cloud/publicConfig";
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "../ui/sidebar";
-import { retryClerkLoad, useClerkLoadFailed } from "./clerkLoadFailure";
-import { T3_CONNECT_ACCOUNT_PAGES } from "./T3ConnectAccountPages";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { useT3ConnectAuthPrompt } from "./useT3ConnectAuthPrompt";
+
+function avatarInitials(name: string | null, email: string): string {
+  const source = (name?.trim() || email.trim() || "A").toUpperCase();
+  const parts = source.split(/\s+/u).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`;
+  }
+  return source.slice(0, 2);
+}
 
 export function T3ConnectSidebarSignIn() {
   if (!hasCloudPublicConfig()) return null;
@@ -21,45 +29,49 @@ export function T3ConnectSidebarAvatar() {
 }
 
 function ConfiguredT3ConnectSidebarAvatar() {
-  const { isLoaded, isSignedIn } = useAuth();
-  const m = useMessages();
+  const gt = useGT();
+  const { isLoaded, isSignedIn, user, openAccountProfile } = useCloudAuth();
 
-  if (!isLoaded || !isSignedIn) return null;
+  if (!isLoaded || !isSignedIn || !user) return null;
+
+  const accountLabel = user.email || user.name || gt("AnyWork Connect account");
 
   return (
-    <UserButton
-      appearance={{
-        elements: {
-          avatarBox: "size-7",
-          // Clerk's unlayered trigger reset (padding, radius, background) beats layered utilities.
-          userButtonTrigger: "mb-1! rounded-lg! p-1! hover:bg-sidebar-row-hover!",
-        },
-      }}
-    >
-      {T3_CONNECT_ACCOUNT_PAGES.map((page) => (
-        <UserButton.UserProfilePage
-          key={page.url}
-          label={m(page.label)}
-          labelIcon={page.icon}
-          url={page.url}
-        >
-          {page.content}
-        </UserButton.UserProfilePage>
-      ))}
-    </UserButton>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-label={accountLabel}
+            onClick={() => openAccountProfile("t3-connect")}
+            className="mb-1 flex size-7 items-center justify-center rounded-full border bg-muted text-2xs font-medium text-foreground transition-colors hover:bg-sidebar-row-hover"
+          >
+            {user.image ? (
+              <img
+                src={user.image}
+                alt={user.name ?? user.email}
+                className="size-full rounded-full object-cover"
+              />
+            ) : (
+              avatarInitials(user.name, user.email)
+            )}
+          </button>
+        }
+      />
+      <TooltipPopup side="right">{accountLabel}</TooltipPopup>
+    </Tooltip>
   );
 }
 
 function ConfiguredT3ConnectSidebarSignIn() {
-  const { isLoaded, isSignedIn } = useAuth();
-  const loadFailed = useClerkLoadFailed();
+  const { isLoaded, isSignedIn, status, retry } = useCloudAuth();
   const { openAuthPrompt } = useT3ConnectAuthPrompt();
 
-  if (loadFailed) {
+  if (status === "error") {
     return (
       <SidebarMenu>
         <SidebarMenuItem>
-          <SidebarMenuButton onClick={retryClerkLoad}>
+          <SidebarMenuButton onClick={retry}>
             <RotateCwIcon />
             <span>
               <T>Retry AnyWork Connect</T>

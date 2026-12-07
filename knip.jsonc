@@ -151,8 +151,8 @@
       ],
     },
     "infra/relay": {
-      // Alchemy loads src/worker.ts as the Worker entry and reads its default export.
-      "entry": ["alchemy.run.ts!", "src/persistence/schema.ts!", "src/worker.ts!"],
+      // Standalone Node.js control plane entrypoint and Drizzle schema.
+      "entry": ["src/nodeServer.ts!", "src/persistence/schema.ts!", "src/migrate.ts!"],
     },
     "packages/*": {
       // These workspace packages are private to this monorepo.

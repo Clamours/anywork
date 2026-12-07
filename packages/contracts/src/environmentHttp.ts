@@ -88,6 +88,8 @@ import {
 } from "./pullRequest.ts";
 import {
   RelayCloudEnvironmentHealthRequest,
+  RelayCloudExchangeAssertionRequest,
+  RelayCloudExchangeAssertionResponse,
   RelayCloudMintCredentialRequest,
   RelayEnvironmentConfigRequest,
   RelayEnvironmentHealthResponse,
@@ -1047,6 +1049,16 @@ class EnvironmentConnectHttpApi extends HttpApiGroup.make("connect")
     HttpApiEndpoint.post("t3MintCredential", "/api/t3-connect/mint-credential", {
       payload: RelayCloudMintCredentialRequest,
       success: RelayEnvironmentMintResponse,
+      error: EnvironmentHttpCloudErrors,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("exchangeAssertion", "/api/connect/exchange-assertion", {
+      headers: Schema.Struct({
+        dpop: Schema.optional(TrimmedNonEmptyString),
+      }),
+      payload: RelayCloudExchangeAssertionRequest,
+      success: RelayCloudExchangeAssertionResponse,
       error: EnvironmentHttpCloudErrors,
     }),
   ) {}

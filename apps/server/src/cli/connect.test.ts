@@ -27,9 +27,9 @@ import { resolveHostCliCommand } from "./invocation.ts";
 
 const managedExecutable = {
   status: "available",
-  executablePath: "/tmp/cloudflared",
+  executablePath: "/tmp/anywork-tunnel",
   source: "managed",
-  version: RelayClient.CLOUDFLARED_VERSION,
+  version: RelayClient.ANYWORK_TUNNEL_VERSION,
 } as const;
 
 it.effect("does not install the relay client when the user declines the managed download", () =>
@@ -39,7 +39,7 @@ it.effect("does not install the relay client when the user declines the managed 
       {
         resolve: Effect.succeed({
           status: "missing",
-          version: RelayClient.CLOUDFLARED_VERSION,
+          version: RelayClient.ANYWORK_TUNNEL_VERSION,
         }),
         install: Effect.sync(() => {
           installCalls += 1;
@@ -191,7 +191,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
       Effect.gen(function* () {
         const { warnings } = yield* runConnect(deadPid, { portFreed: true });
 
-        assert.include(warnings.join("\n"), "its cloudflared process may still be running");
+        assert.include(warnings.join("\n"), "its anywork-tunnel process may still be running");
       }),
     );
 
@@ -237,7 +237,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer))
 
         assert.deepEqual(requests, ["POST /api/connect/unlink"]);
         assert.include(printed, "AnyWork Connect is disabled locally.");
-        assert.notInclude(warnings.join("\n"), "cloudflared process");
+        assert.notInclude(warnings.join("\n"), "anywork-tunnel process");
       }),
     );
   },

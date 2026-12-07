@@ -76,6 +76,15 @@ export const relayEnvironmentLinks = pgTable(
     liveActivitiesEnabled: boolean("live_activities_enabled").notNull().default(true),
     managedTunnelsEnabled: boolean("managed_tunnels_enabled").notNull().default(false),
     holdWebhooksWhileOffline: boolean("hold_webhooks_while_offline").notNull().default(false),
+    endpointKey: varchar("endpoint_key", { length: 64 }),
+    irohEndpointId: varchar("iroh_endpoint_id", { length: 128 }),
+    preferredRelayUrl: text("preferred_relay_url"),
+    directAddrsJson: jsonb("direct_addrs_json").$type<ReadonlyArray<string>>(),
+    lanHintsJson: jsonb("lan_hints_json").$type<ReadonlyArray<string>>(),
+    gatewayWebhooksEnabled: boolean("gateway_webhooks_enabled").notNull().default(false),
+    gatewayGuestLinksEnabled: boolean("gateway_guest_links_enabled").notNull().default(false),
+    gatewayHostedWebEnabled: boolean("gateway_hosted_web_enabled").notNull().default(false),
+    lastHeartbeatAt: varchar("last_heartbeat_at", { length: 64 }),
     createdByDeviceId: varchar("created_by_device_id", { length: 191 }),
     revokedAt: varchar("revoked_at", { length: 64 }),
     createdAt: varchar("created_at", { length: 64 }).notNull(),
@@ -84,6 +93,8 @@ export const relayEnvironmentLinks = pgTable(
   (table) => [
     primaryKey({ columns: [table.userId, table.environmentId] }),
     index("idx_relay_environment_links_environment").on(table.environmentId, table.revokedAt),
+    uniqueIndex("idx_relay_environment_links_endpoint_key").on(table.endpointKey),
+    index("idx_relay_environment_links_iroh_endpoint").on(table.irohEndpointId, table.revokedAt),
   ],
 );
 
@@ -200,3 +211,62 @@ export const relayDpopProofs = pgTable(
     primaryKey({ columns: [table.thumbprint, table.jti] }),
   ],
 );
+
+export const relayClientPeers = pgTable(
+  "relay_client_peers",
+  {
+    userId: varchar("user_id", { length: 191 }).notNull(),
+    deviceId: varchar("device_id", { length: 191 }).notNull(),
+    irohEndpointId: varchar("iroh_endpoint_id", { length: 128 }).notNull(),
+    dpopThumbprint: varchar("dpop_thumbprint", { length: 128 }),
+    label: text("label").notNull(),
+    platform: varchar("platform", { length: 16 })
+      .notNull()
+      .$type<"web" | "desktop" | "ios" | "android" | "cli">(),
+    lastSeenAt: varchar("last_seen_at", { length: 64 }).notNull(),
+    revokedAt: varchar("revoked_at", { length: 64 }),
+    createdAt: varchar("created_at", { length: 64 }).notNull(),
+    updatedAt: varchar("updated_at", { length: 64 }).notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.deviceId] }),
+    index("idx_relay_client_peers_endpoint").on(table.irohEndpointId, table.revokedAt),
+  ],
+);
+
+export const relayHeldWebhooks = pgTable(
+  "relay_held_webhooks",
+  {
+    deliveryId: varchar("delivery_id", { length: 64 }).primaryKey(),
+    endpointKey: varchar("endpoint_key", { length: 64 }).notNull(),
+    hookId: varchar("hook_id", { length: 191 }).notNull(),
+    method: varchar("method", { length: 16 }).notNull(),
+    pathWithToken: text("path_with_token").notNull(),
+    headersJson: jsonb("headers_json").notNull().$type<Readonly<Record<string, string>>>(),
+    bodyBase64: text("body_base64").notNull(),
+    bodyBytes: integer("body_bytes").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: varchar("next_attempt_at", { length: 64 }).notNull(),
+    lockedUntil: varchar("locked_until", { length: 64 }),
+    expiresAt: varchar("expires_at", { length: 64 }).notNull(),
+    createdAt: varchar("created_at", { length: 64 }).notNull(),
+  },
+  (table) => [
+    index("idx_relay_held_webhooks_endpoint_order").on(
+      table.endpointKey,
+      table.hookId,
+      table.createdAt,
+    ),
+    index("idx_relay_held_webhooks_due").on(table.nextAttemptAt),
+    index("idx_relay_held_webhooks_expires").on(table.expiresAt),
+  ],
+);
+
+export const relayGatewayKeys = pgTable("relay_gateway_keys", {
+  irohEndpointId: varchar("iroh_endpoint_id", { length: 128 }).primaryKey(),
+  region: varchar("region", { length: 64 }).notNull().default("ap-southeast-1"),
+  active: boolean("active").notNull().default(true),
+  expiresAt: varchar("expires_at", { length: 64 }),
+  createdAt: varchar("created_at", { length: 64 }).notNull(),
+  updatedAt: varchar("updated_at", { length: 64 }).notNull(),
+});

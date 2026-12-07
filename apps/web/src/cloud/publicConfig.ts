@@ -1,14 +1,10 @@
-import {
-  clerkFrontendApiHostnameFromPublishableKey,
-  relayClerkTokenOptions,
-} from "@t3tools/shared/relayAuth";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 import * as Schema from "effect/Schema";
 
 export class CloudPublicConfigMissingError extends Schema.TaggedError<CloudPublicConfigMissingError>()(
   "CloudPublicConfigMissingError",
   {
-    key: Schema.Literal("ANYWORK_CLERK_JWT_TEMPLATE"),
+    key: Schema.Literals(["ANYWORK_RELAY_URL", "ANYWORK_CLERK_JWT_TEMPLATE"]),
   },
 ) {
   override get message(): string {
@@ -17,9 +13,12 @@ export class CloudPublicConfigMissingError extends Schema.TaggedError<CloudPubli
 }
 
 export interface CloudPublicConfig {
+  /** Retained optional legacy field; unused under Better Auth. */
   readonly clerkPublishableKey: string | null;
+  /** Retained optional legacy field; unused under Better Auth. */
   readonly clerkJwtTemplate: string | null;
   readonly relayUrl: string | null;
+  readonly authBaseUrl: string | null;
   readonly relayTracing: {
     readonly tracesUrl: string | null;
     readonly tracesDataset: string | null;
@@ -41,14 +40,23 @@ function normalizeSecureUrl(value: string): string | null {
 }
 
 export function resolveCloudPublicConfig(): CloudPublicConfig {
+  const relayUrl = normalizeSecureRelayUrl(
+    (import.meta.env.VITE_ANYWORK_RELAY_URL as string | undefined) ?? "",
+  );
+  const authBaseOverride = normalizeSecureRelayUrl(
+    (import.meta.env.VITE_ANYWORK_AUTH_URL as string | undefined) ?? "",
+  );
   return {
     clerkPublishableKey: trimNonEmpty(
       import.meta.env.VITE_CLERK_PUBLISHABLE_KEY as string | undefined,
     ),
     clerkJwtTemplate: trimNonEmpty(import.meta.env.VITE_CLERK_JWT_TEMPLATE as string | undefined),
-    relayUrl: normalizeSecureRelayUrl(
-      (import.meta.env.VITE_ANYWORK_RELAY_URL as string | undefined) ?? "",
-    ),
+    relayUrl,
+    authBaseUrl: authBaseOverride
+      ? `${authBaseOverride.replace(/\/+$/u, "")}/api/auth`
+      : relayUrl
+        ? `${relayUrl.replace(/\/+$/u, "")}/api/auth`
+        : null,
     relayTracing: {
       tracesUrl: normalizeSecureUrl(
         (import.meta.env.VITE_RELAY_OTLP_TRACES_URL as string | undefined) ?? "",
@@ -86,41 +94,10 @@ export function resolveRelayTracingConfig() {
 }
 
 export function hasCloudPublicConfig(): boolean {
-  const config = resolveCloudPublicConfig();
-  if (!config.clerkPublishableKey || !config.clerkJwtTemplate || !config.relayUrl) {
-    return false;
-  }
-
-  // Electron has its own auth runtime; development keys also support private browser origins.
-  if (
-    typeof window === "undefined" ||
-    window.desktopBridge !== undefined ||
-    !config.clerkPublishableKey.startsWith("pk_live_")
-  ) {
-    return true;
-  }
-
-  try {
-    // Custom Frontend API hosts use clerk.<production domain>.
-    const domain = clerkFrontendApiHostnameFromPublishableKey(config.clerkPublishableKey).replace(
-      /^clerk\./u,
-      "",
-    );
-    const { hostname, protocol, port } = window.location;
-    return (
-      protocol === "https:" &&
-      port === "" &&
-      (hostname === domain || hostname.endsWith(`.${domain}`))
-    );
-  } catch {
-    return false;
-  }
+  return resolveCloudPublicConfig().relayUrl !== null;
 }
 
-export function resolveRelayClerkTokenOptions() {
-  const { clerkJwtTemplate } = resolveCloudPublicConfig();
-  if (!clerkJwtTemplate) {
-    throw new CloudPublicConfigMissingError({ key: "ANYWORK_CLERK_JWT_TEMPLATE" });
-  }
-  return relayClerkTokenOptions(clerkJwtTemplate);
+/** Retained helper shape for callers requesting a session bearer token. */
+export function resolveRelayClerkTokenOptions(): Record<string, never> {
+  return {};
 }

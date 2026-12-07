@@ -1,57 +1,34 @@
-import { createClerkBridge } from "@clerk/electron";
 import * as NodeURL from "node:url";
-import { storage } from "@clerk/electron/storage";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Electron from "electron";
 
 import { codexAuthDeliveryUrl, readCodexAuthHandoff } from "@t3tools/shared/codexAuthHandoff";
-import { receiveCodexAuthCallback, CodexAuthCallbackError } from "./CodexAuthCallback.ts";
-import * as ElectronShell from "../electron/ElectronShell.ts";
 import { providerAuthReturnUrl } from "@t3tools/shared/providerAuthReturnUrl";
 import { promptLinkAppPath } from "@t3tools/shared/promptLinks";
 import { readPairingAppLink } from "@t3tools/shared/remote";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/relayAuth";
+
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronProtocol from "../electron/ElectronProtocol.ts";
+import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
-import * as DesktopUserData from "./DesktopUserData.ts";
+import * as IpcChannels from "../ipc/channels.ts";
+import { createCloudAuthTokenStore } from "./CloudAuthTokenStore.ts";
+import { createDesktopIrohDialer } from "./DesktopIrohDialer.ts";
+import { receiveCodexAuthCallback, CodexAuthCallbackError } from "./CodexAuthCallback.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
-import { openClerkTokenStorage } from "./ClerkTokenStore.ts";
+import * as DesktopUserData from "./DesktopUserData.ts";
 import * as DesktopWebLinks from "./DesktopWebLinks.ts";
 
-declare const __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: string | undefined;
-
-export class DesktopClerkBridgeInitializationError extends Schema.TaggedError<DesktopClerkBridgeInitializationError>()(
-  "DesktopClerkBridgeInitializationError",
-  {
-    stateDir: Schema.String,
-    isDevelopment: Schema.Boolean,
-    cause: Schema.Defect(),
-  },
-) {
-  override get message(): string {
-    return `Failed to initialize the desktop Clerk bridge for state directory "${this.stateDir}" (development: ${this.isDevelopment}).`;
-  }
-}
-
-export class DesktopClerkBridgeCleanupError extends Schema.TaggedError<DesktopClerkBridgeCleanupError>()(
-  "DesktopClerkBridgeCleanupError",
-  {
-    stateDir: Schema.String,
-    isDevelopment: Schema.Boolean,
-    cause: Schema.Defect(),
-  },
-) {
-  override get message(): string {
-    return `Failed to clean up the desktop Clerk bridge for state directory "${this.stateDir}" (development: ${this.isDevelopment}).`;
-  }
-}
-
+/**
+ * Retained service name (`DesktopClerk`) during the Better Auth transition so pre-ready
+ * single-instance lock, userData initialization, deep-link routing, and Better Auth token
+ * IPC stay minimal without churning startup layers.
+ */
 export class DesktopClerk extends Context.Service<
   DesktopClerk,
   {
@@ -66,39 +43,13 @@ export class DesktopClerk extends Context.Service<
   }
 >()("@t3tools/desktop/app/DesktopClerk") {}
 
-function resolveDesktopClerkFrontendApiHostname(
-  publishableKey: string | undefined,
-): string | undefined {
-  const normalizedKey = publishableKey?.trim();
-  if (!normalizedKey) return undefined;
+/** Legacy Clerk CSP hostname — unused under Better Auth. */
+export const desktopClerkFrontendApiHostname: string | undefined = undefined;
 
-  try {
-    return clerkFrontendApiHostnameFromPublishableKey(normalizedKey);
-  } catch {
-    return undefined;
-  }
-}
-
-export const desktopClerkFrontendApiHostname = resolveDesktopClerkFrontendApiHostname(
-  typeof __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__ === "undefined"
-    ? undefined
-    : __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__,
-);
-
-function createDesktopClerkBridge(stateDir: string, isDevelopment: boolean, userDataPath: string) {
-  return createClerkBridge({
-    storage: openClerkTokenStorage(
-      stateDir,
-      (directory) => storage({ path: directory }),
-      userDataPath,
-    ),
-    manageSingleInstanceLock: false,
-    passkeys: true,
-    renderer: {
-      scheme: ElectronProtocol.getDesktopScheme(isDevelopment),
-      host: ElectronProtocol.DESKTOP_HOST,
-    },
-  });
+function isCloudAuthCallbackUrl(value: string | undefined, scheme: string): value is string {
+  if (!value) return false;
+  const prefix = `${scheme}://${ElectronProtocol.DESKTOP_HOST}/auth/callback`;
+  return value === prefix || value.startsWith(`${prefix}?`) || value.startsWith(`${prefix}#`);
 }
 
 /** @public */
@@ -107,11 +58,10 @@ export const make = Effect.gen(function* () {
   const electronApp = yield* ElectronApp.ElectronApp;
   const shell = yield* ElectronShell.ElectronShell;
 
-  // Must not yield: the bridge registers a scheme Electron rejects once ready.
+  // Must not yield before Electron is ready so userData and single-instance lock win.
   const userDataPath = yield* DesktopUserData.resolveUserDataPath(environment);
   yield* electronApp.setPath("userData", userDataPath);
 
-  // Clerk skips the profile lock on macOS. Interrupt before runtime construction because quit is asynchronous.
   if (!(yield* electronApp.requestSingleInstanceLock)) {
     yield* electronApp.quit;
     return yield* Effect.interrupt;
@@ -139,28 +89,80 @@ export const make = Effect.gen(function* () {
     if (handleOpenUrl(url)) event.preventDefault();
   });
 
-  yield* Effect.acquireRelease(
-    Effect.try({
-      try: () =>
-        createDesktopClerkBridge(environment.stateDir, environment.isDevelopment, userDataPath),
-      catch: (cause) =>
-        new DesktopClerkBridgeInitializationError({
-          stateDir: environment.stateDir,
-          isDevelopment: environment.isDevelopment,
-          cause,
+  const desktopScheme = ElectronProtocol.getDesktopScheme(environment.isDevelopment);
+  const tokenStore = createCloudAuthTokenStore(environment.stateDir, Electron.safeStorage ?? null);
+  const irohDialer = createDesktopIrohDialer({ stateDir: environment.stateDir });
+
+  // Register Better Auth token storage & Iroh P2P dialer IPC handlers once per runtime scope.
+  const ipcMain = Electron.ipcMain as
+    | (typeof Electron.ipcMain & {
+        handle?: typeof Electron.ipcMain.handle;
+        on?: typeof Electron.ipcMain.on;
+        removeHandler?: typeof Electron.ipcMain.removeHandler;
+        removeListener?: typeof Electron.ipcMain.removeListener;
+      })
+    | undefined;
+  if (typeof ipcMain?.handle === "function") {
+    const schemeListener = (event: Electron.IpcMainEvent) => {
+      event.returnValue = desktopScheme;
+    };
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        ipcMain.handle(IpcChannels.CLOUD_AUTH_GET_TOKEN_CHANNEL, () => tokenStore.getToken());
+        ipcMain.handle(
+          IpcChannels.CLOUD_AUTH_SET_TOKEN_CHANNEL,
+          (_event: Electron.IpcMainInvokeEvent, token: unknown) => {
+            tokenStore.setToken(typeof token === "string" ? token : null);
+          },
+        );
+        ipcMain.on?.(IpcChannels.CLOUD_AUTH_GET_SCHEME_CHANNEL, schemeListener);
+        ipcMain.handle(IpcChannels.IROH_DIAL_GET_STATUS_CHANNEL, () => irohDialer.getStatus());
+        ipcMain.handle(
+          IpcChannels.IROH_DIAL_ENSURE_FORWARD_CHANNEL,
+          (_event: Electron.IpcMainInvokeEvent, rawInput: unknown) => {
+            if (typeof rawInput !== "object" || rawInput === null) {
+              throw new Error("Invalid Iroh forward input.");
+            }
+            const record = rawInput as Record<string, unknown>;
+            const endpointId = typeof record.endpointId === "string" ? record.endpointId : "";
+            const relayUrl =
+              typeof record.relayUrl === "string"
+                ? record.relayUrl
+                : record.relayUrl === null
+                  ? null
+                  : undefined;
+            const directAddrs = Array.isArray(record.directAddrs)
+              ? record.directAddrs.filter((item): item is string => typeof item === "string")
+              : undefined;
+            return irohDialer.ensureForward({
+              endpointId,
+              ...(relayUrl === undefined ? {} : { relayUrl }),
+              ...(directAddrs === undefined ? {} : { directAddrs }),
+            });
+          },
+        );
+        ipcMain.handle(
+          IpcChannels.IROH_DIAL_REMOVE_FORWARD_CHANNEL,
+          (_event: Electron.IpcMainInvokeEvent, endpointId: unknown) =>
+            typeof endpointId === "string" ? irohDialer.removeForward(endpointId) : undefined,
+        );
+        ipcMain.handle(IpcChannels.IROH_DIAL_NOTIFY_NETWORK_CHANGE_CHANNEL, () =>
+          irohDialer.notifyNetworkChange(),
+        );
+      }),
+      () =>
+        Effect.sync(() => {
+          ipcMain.removeHandler?.(IpcChannels.CLOUD_AUTH_GET_TOKEN_CHANNEL);
+          ipcMain.removeHandler?.(IpcChannels.CLOUD_AUTH_SET_TOKEN_CHANNEL);
+          ipcMain.removeListener?.(IpcChannels.CLOUD_AUTH_GET_SCHEME_CHANNEL, schemeListener);
+          ipcMain.removeHandler?.(IpcChannels.IROH_DIAL_GET_STATUS_CHANNEL);
+          ipcMain.removeHandler?.(IpcChannels.IROH_DIAL_ENSURE_FORWARD_CHANNEL);
+          ipcMain.removeHandler?.(IpcChannels.IROH_DIAL_REMOVE_FORWARD_CHANNEL);
+          ipcMain.removeHandler?.(IpcChannels.IROH_DIAL_NOTIFY_NETWORK_CHANGE_CHANNEL);
+          void irohDialer.stop();
         }),
-    }),
-    (bridge) =>
-      Effect.try({
-        try: () => bridge.cleanup(),
-        catch: (cause) =>
-          new DesktopClerkBridgeCleanupError({
-            stateDir: environment.stateDir,
-            isDevelopment: environment.isDevelopment,
-            cause,
-          }),
-      }).pipe(Effect.orDie),
-  );
+    );
+  }
 
   return DesktopClerk.of({
     configure: Effect.gen(function* () {
@@ -169,6 +171,23 @@ export const make = Effect.gen(function* () {
       const webLinks = yield* DesktopWebLinks.DesktopWebLinks;
       const context = yield* Effect.context<ElectronWindow.ElectronWindow>();
       const runPromise = Effect.runPromiseWith(context);
+
+      const deliverCloudAuthCallback = (value: string | undefined) => {
+        if (!isCloudAuthCallbackUrl(value, desktopScheme)) return false;
+        void runPromise(
+          Effect.gen(function* () {
+            const mainWindow = yield* electronWindow.currentMainOrFirst;
+            if (Option.isNone(mainWindow)) return;
+            mainWindow.value.webContents.send(IpcChannels.CLOUD_AUTH_CALLBACK_CHANNEL, value);
+            yield* electronWindow.reveal(mainWindow.value);
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not deliver cloud auth callback", cause),
+            ),
+          ),
+        );
+        return true;
+      };
 
       const startProviderAuthHandoff = (value: string | undefined) => {
         if (!value) return false;
@@ -199,7 +218,7 @@ export const make = Effect.gen(function* () {
       };
       const resumeProviderAuth = (value: string | undefined) => {
         const destination = providerAuthReturnUrl(value);
-        const expectedOrigin = `${ElectronProtocol.getDesktopScheme(environment.isDevelopment)}://app`;
+        const expectedOrigin = `${desktopScheme}://app`;
         if (!destination?.startsWith(`${expectedOrigin}/`)) return false;
         void runPromise(
           Effect.gen(function* () {
@@ -222,13 +241,17 @@ export const make = Effect.gen(function* () {
         return true;
       };
       const args = yield* HostProcess.Arguments;
-      args.some((value) => startProviderAuthHandoff(value) || openAppLink(value));
+      args.some(
+        (value) =>
+          deliverCloudAuthCallback(value) || startProviderAuthHandoff(value) || openAppLink(value),
+      );
       const openWebLink = (url: string) => {
         if (!DesktopWebLinks.isWebLink(url)) return false;
         void runPromise(webLinks.receive(url));
         return true;
       };
       handleOpenUrl = (url) =>
+        deliverCloudAuthCallback(url) ||
         startProviderAuthHandoff(url) ||
         resumeProviderAuth(url) ||
         openWebLink(url) ||
@@ -243,7 +266,10 @@ export const make = Effect.gen(function* () {
         if (
           argv?.some(
             (value) =>
-              startProviderAuthHandoff(value) || resumeProviderAuth(value) || openAppLink(value),
+              deliverCloudAuthCallback(value) ||
+              startProviderAuthHandoff(value) ||
+              resumeProviderAuth(value) ||
+              openAppLink(value),
           )
         )
           return;
@@ -255,7 +281,7 @@ export const make = Effect.gen(function* () {
         );
       };
       for (const argv of pendingSecondInstances.splice(0)) handleSecondInstance(argv);
-    }).pipe(Effect.withSpan("desktop.clerk.configure")),
+    }).pipe(Effect.withSpan("desktop.cloudAuth.configure")),
   });
 });
 

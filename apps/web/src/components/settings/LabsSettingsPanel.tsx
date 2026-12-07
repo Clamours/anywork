@@ -1,5 +1,5 @@
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
-import { useAuth } from "@clerk/react";
+import { useAuth } from "../../cloud/betterAuthClient";
 import { Link } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 
@@ -75,8 +75,8 @@ function GuestLinksRow() {
       managed={settings.guestSharingEnabled ? undefined : connectDenial}
       description={
         <T>
-          Share a thread with a guest who watches it live in a browser and sends messages you
-          approve. Needs AnyWork Connect: sign in and link this machine in{" "}
+          Share a thread with a guest who watches live in a browser and sends messages you approve.
+          Requires AnyWork Connect in{" "}
           <Link to="/settings/access" className="underline underline-offset-2">
             Sharing & access
           </Link>

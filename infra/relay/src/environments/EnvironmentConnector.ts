@@ -301,6 +301,31 @@ export function validateManagedEndpoint(input: {
   readonly baseDomain: string | undefined;
 }): Result.Result<RelayManagedEndpoint, ManagedEndpointValidationFailure> {
   const { link, allocation, baseDomain } = input;
+  if (link.endpoint.providerKind === "iroh") {
+    if (!baseDomain) {
+      return Result.fail({ reason: "managed_endpoint_base_domain_not_configured" });
+    }
+    const endpointKey = link.endpointKey ?? link.iroh?.endpointKey;
+    if (!endpointKey) {
+      return Result.fail({ reason: "managed_endpoint_allocation_not_found" });
+    }
+    const hostname = `${endpointKey}.${baseDomain.trim().toLowerCase()}`;
+    if (!isManagedEndpointHostname(hostname, baseDomain)) {
+      return Result.fail({ reason: "managed_endpoint_hostname_invalid" });
+    }
+    const expected: RelayManagedEndpoint = {
+      httpBaseUrl: `https://${hostname}/`,
+      wsBaseUrl: `wss://${hostname}/ws`,
+      providerKind: "iroh",
+    };
+    if (
+      link.endpoint.httpBaseUrl !== expected.httpBaseUrl ||
+      link.endpoint.wsBaseUrl !== expected.wsBaseUrl
+    ) {
+      return Result.fail({ reason: "managed_endpoint_mismatch" });
+    }
+    return Result.succeed(expected);
+  }
   if (link.endpoint.providerKind !== "cloudflare_tunnel") {
     return Result.fail({
       reason: "endpoint_provider_not_managed",
@@ -431,6 +456,17 @@ const make = Effect.gen(function* () {
         link,
         allocation,
       });
+      if (link.endpoint.providerKind === "iroh") {
+        const checkedAt = DateTime.formatIso(yield* DateTime.now);
+        const online = link.iroh?.online === true;
+        return {
+          environmentId: link.environmentId,
+          status: online ? ("online" as const) : ("offline" as const),
+          endpoint,
+          checkedAt,
+          ...(online ? {} : { error: "No recent Iroh heartbeat from environment." }),
+        } satisfies RelayEnvironmentStatusResponse;
+      }
       const now = yield* DateTime.now;
       const expiresAt = DateTime.add(now, { minutes: 2 });
       const nonce = yield* random.uuidV4().pipe(

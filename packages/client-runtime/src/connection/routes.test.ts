@@ -8,7 +8,7 @@ import {
   type ConnectionRoute,
 } from "./catalog.ts";
 import { pullRequestRoutingConnectionKey } from "./pullRequestRoutingPermissions.ts";
-import { BearerConnectionTarget, RelayConnectionTarget } from "./model.ts";
+import { BearerConnectionTarget, P2pConnectionTarget, RelayConnectionTarget } from "./model.ts";
 import {
   connectionRouteId,
   connectionRouteKind,
@@ -48,6 +48,14 @@ function direct(id: string, httpBaseUrl: string): ConnectionRoute {
   };
 }
 
+const P2P: ConnectionRoute = {
+  target: new P2pConnectionTarget({
+    environmentId: ENVIRONMENT_ID,
+    label: "Desk",
+    irohEndpointId: "a".repeat(64),
+  }),
+  profile: Option.none(),
+};
 const RELAY: ConnectionRoute = {
   target: new RelayConnectionTarget({ environmentId: ENVIRONMENT_ID, label: "Desk" }),
   profile: Option.none(),
@@ -76,6 +84,8 @@ describe("connection routes", () => {
     expect(connectionRouteKind(direct("lo", "http://127.0.0.1:3773/"))).toBe("loopback");
     expect(connectionRouteKind(direct("ts6", "http://[fd7a:115c:a1e0::1]:3773/"))).toBe("tailnet");
     expect(connectionRouteLabel(TAILNET)).toBe("Tailscale");
+    expect(connectionRouteKind(P2P)).toBe("p2p");
+    expect(connectionRouteLabel(P2P)).toBe("P2P");
     expect(connectionRouteLabel(RELAY)).toBe("AnyWork Connect");
   });
 
@@ -96,6 +106,7 @@ describe("connection routes", () => {
     expect(routeKeepsItsHost(tailnetIp)).toBe(false);
     expect(routeKeepsItsHost(LAN)).toBe(false);
     expect(routeKeepsItsHost(direct("http", "http://desk.example.com/"))).toBe(false);
+    expect(routeKeepsItsHost(P2P)).toBe(true);
     expect(routeKeepsItsHost(RELAY)).toBe(false);
   });
 
@@ -113,6 +124,13 @@ describe("connection routes", () => {
     expect(insertRoute([LAN, RELAY], TAILNET)).toEqual([LAN, TAILNET, RELAY]);
     expect(insertRoute([TAILNET], LAN)).toEqual([LAN, TAILNET]);
     expect(insertRoute([LAN, TAILNET], RELAY)).toEqual([LAN, TAILNET, RELAY]);
+    expect(insertRoute([LAN, TAILNET, PUBLIC, RELAY], P2P)).toEqual([
+      LAN,
+      TAILNET,
+      P2P,
+      PUBLIC,
+      RELAY,
+    ]);
   });
 
   it("keeps a user's order when a saved route is replaced", () => {

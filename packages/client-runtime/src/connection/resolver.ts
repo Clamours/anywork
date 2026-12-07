@@ -39,6 +39,7 @@ import {
 import type {
   BearerConnectionTarget,
   ConnectionTarget,
+  P2pConnectionTarget,
   PreparedConnection,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
@@ -188,6 +189,41 @@ const makeBearerBroker = Effect.fn("clientRuntime.connection.broker.makeBearer")
   });
 });
 
+const makeP2pBroker = Effect.fn("clientRuntime.connection.broker.makeP2p")(function* () {
+  const p2p = yield* ClientCapabilities.IrohP2pTunnelGateway;
+  const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+
+  return Effect.fnUntraced(
+    function* (target: P2pConnectionTarget) {
+      const authorizeP2p = remote.authorizeP2pDpop;
+      if (authorizeP2p === undefined) {
+        return yield* new ConnectionBlockedError({
+          reason: "unsupported",
+          detail: "Direct P2P authorization is not supported by this authorization service.",
+        });
+      }
+      const forward = yield* p2p.ensureForward({
+        environmentId: target.environmentId,
+        irohEndpointId: target.irohEndpointId,
+        ...(target.preferredRelayUrl === undefined ? {} : { relayUrl: target.preferredRelayUrl }),
+        ...(target.directAddrs === undefined ? {} : { directAddrs: target.directAddrs }),
+      });
+      const authorized = yield* authorizeP2p({
+        expectedEnvironmentId: target.environmentId,
+        httpBaseUrl: forward.httpBaseUrl,
+        wsBaseUrl: forward.wsBaseUrl,
+        clientEndpointId: forward.clientEndpointId,
+      });
+      return {
+        ...authorized,
+        target,
+      } satisfies PreparedConnection;
+    },
+    Effect.withSpan("clientRuntime.connection.broker.p2p"),
+    withRelayClientTracing,
+  );
+});
+
 const makeRelayBroker = Effect.fn("clientRuntime.connection.broker.makeRelay")(function* () {
   const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
 
@@ -282,6 +318,7 @@ const makeSshBroker = Effect.fn("clientRuntime.connection.broker.makeSsh")(funct
 export const make = Effect.gen(function* () {
   const primary = yield* makePrimaryBroker();
   const bearer = yield* makeBearerBroker();
+  const p2p = yield* makeP2pBroker();
   const relay = yield* makeRelayBroker();
   const ssh = yield* makeSshBroker();
   const httpClient = yield* HttpClient.HttpClient;
@@ -302,6 +339,8 @@ export const make = Effect.gen(function* () {
           return primary(target);
         case "BearerConnectionTarget":
           return bearer({ ...entry, target });
+        case "P2pConnectionTarget":
+          return p2p(target);
         case "RelayConnectionTarget":
           return relay(target);
         case "SshConnectionTarget":

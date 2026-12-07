@@ -1262,6 +1262,31 @@ function ConnectionsSettingsContent({
     (accessPolicy !== undefined && isManagedSettingPath(accessPolicy, "enablePreviewTunnel")
       ? gt("Managed by {organization}.", { organization: accessPolicy.organization })
       : undefined);
+  const localAccessSummaryParts: Array<string> = [];
+  if (canManageLocalBackend && isLocalBackendNetworkAccessible) {
+    localAccessSummaryParts.push(gt("Network access on"));
+  }
+  if (canManageLocalBackend && desktopBridge && tailscaleHttpsEndpoint?.status === "available") {
+    localAccessSummaryParts.push("Tailscale HTTPS");
+  }
+  if (canManageLocalBackend && desktopBridge && desktopWslState?.enabled) {
+    localAccessSummaryParts.push("WSL");
+  }
+  if (
+    accessServerConfig?.environment.capabilities.previewTunnelSetting &&
+    allowsPreviewTunnel(accessServerConfig)
+  ) {
+    localAccessSummaryParts.push(gt("Preview tunnel on"));
+  }
+  const localAccessSummary =
+    localAccessSummaryParts.length > 0
+      ? localAccessSummaryParts.join(" · ")
+      : gt("This machine only");
+  const hasLocalAdvancedAccess =
+    canManageLocalBackend ||
+    Boolean(accessServerConfig?.environment.capabilities.previewTunnelSetting) ||
+    accessEnvironment !== null;
+  const cloudConfigured = hasCloudPublicConfig();
   const primarySettings = (
     <>
       {accessEnvironmentPicker}
@@ -1312,6 +1337,21 @@ function ConnectionsSettingsContent({
                 <ManagedByOrganization policy={accessServerConfig.managedPolicy} />
               </div>
             ) : null}
+            {canReadRelay || canManageRelay ? (
+              <CloudLinkRow
+                environmentId={accessEnvironmentId}
+                canReadRelay={canReadRelay}
+                canManageRelay={canManageRelay}
+                connectDeviceApproval={
+                  accessServerConfig?.settings.requireConnectDeviceApproval === undefined
+                    ? null
+                    : {
+                        required: accessServerConfig.settings.requireConnectDeviceApproval,
+                        canManage: canWriteAccess,
+                      }
+                }
+              />
+            ) : null}
             {canManageLocalBackend ? (
               <SettingsRow
                 title={gt("Version")}
@@ -1359,66 +1399,73 @@ function ConnectionsSettingsContent({
                 }
               />
             ) : null}
-            {canManageLocalBackend && desktopBridge ? (
-              <>
-                {renderNetworkAccessRow()}
-                {renderEndpointRows()}
-                {renderTailscaleRow()}
-                {renderWslRow()}
-              </>
-            ) : canManageLocalBackend ? (
-              renderDisabledNetworkAccessRow()
-            ) : null}
-            {canReadRelay || canManageRelay ? (
-              <CloudLinkRow
-                environmentId={accessEnvironmentId}
-                canReadRelay={canReadRelay}
-                canManageRelay={canManageRelay}
-                connectDeviceApproval={
-                  accessServerConfig?.settings.requireConnectDeviceApproval === undefined
-                    ? null
-                    : {
-                        required: accessServerConfig.settings.requireConnectDeviceApproval,
-                        canManage: canWriteAccess,
-                      }
-                }
-              />
-            ) : null}
-            {accessServerConfig?.environment.capabilities.previewTunnelSetting ? (
-              <SettingsRow
-                title={searchableSetting("preview-tunnel").title}
-                description={gt(
-                  "Lets other devices open this machine's local servers: browser tabs loaded on the device, Open on this device, and port forwarding. Off: browser tabs stream from this machine.",
-                )}
-                managed={previewTunnelDenial}
-                control={
-                  <Switch
-                    checked={allowsPreviewTunnel(accessServerConfig)}
-                    disabled={!canWriteAccess}
-                    aria-label={gt("Allow the preview tunnel")}
-                    onCheckedChange={(enabled) =>
-                      void updateAccessSettings({ enablePreviewTunnel: enabled })
-                    }
-                  />
-                }
-              />
-            ) : null}
-            {accessEnvironment ? (
-              <details className="group px-3 sm:px-4">
-                <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
-                  <T>Permissions</T>
-                  <ChevronRightIcon
-                    aria-hidden
-                    className="size-3 text-muted-foreground group-open:rotate-90"
-                  />
-                </summary>
-                <SessionPermissions
-                  environmentId={accessEnvironment.environmentId}
-                  connected={accessEnvironment.connection.phase === "connected"}
-                />
-              </details>
-            ) : null}
           </SettingsSection>
+
+          {canReadAccess &&
+          connectDevices !== null &&
+          (connectDeviceRequests.length > 0 || connectDevices.length > 0) ? (
+            <ConnectDeviceApprovalSettings
+              environmentId={accessEnvironmentId}
+              requests={connectDeviceRequests}
+              devices={connectDevices}
+              canWrite={canWriteAccess}
+              requestRevoke={requestConnectRevoke}
+            />
+          ) : null}
+
+          {hasLocalAdvancedAccess ? (
+            <FoldedSettingsSection
+              id="local-advanced-access"
+              title={gt("Local & advanced access")}
+              summary={localAccessSummary}
+              defaultOpen={!cloudConfigured}
+            >
+              {canManageLocalBackend && desktopBridge ? (
+                <>
+                  {renderNetworkAccessRow()}
+                  {renderEndpointRows()}
+                  {renderTailscaleRow()}
+                  {renderWslRow()}
+                </>
+              ) : canManageLocalBackend ? (
+                renderDisabledNetworkAccessRow()
+              ) : null}
+              {accessServerConfig?.environment.capabilities.previewTunnelSetting ? (
+                <SettingsRow
+                  title={searchableSetting("preview-tunnel").title}
+                  description={gt(
+                    "Lets other devices open this machine's local servers: browser tabs loaded on the device, Open on this device, and port forwarding. Off: browser tabs stream from this machine.",
+                  )}
+                  managed={previewTunnelDenial}
+                  control={
+                    <Switch
+                      checked={allowsPreviewTunnel(accessServerConfig)}
+                      disabled={!canWriteAccess}
+                      aria-label={gt("Allow the preview tunnel")}
+                      onCheckedChange={(enabled) =>
+                        void updateAccessSettings({ enablePreviewTunnel: enabled })
+                      }
+                    />
+                  }
+                />
+              ) : null}
+              {accessEnvironment ? (
+                <details className="group px-3 sm:px-4">
+                  <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+                    <T>Permissions</T>
+                    <ChevronRightIcon
+                      aria-hidden
+                      className="size-3 text-muted-foreground group-open:rotate-90"
+                    />
+                  </summary>
+                  <SessionPermissions
+                    environmentId={accessEnvironment.environmentId}
+                    connected={accessEnvironment.connection.phase === "connected"}
+                  />
+                </details>
+              ) : null}
+            </FoldedSettingsSection>
+          ) : null}
 
           {canReadAccess || canWriteAccess ? (
             <FoldedSettingsSection
@@ -1470,17 +1517,6 @@ function ConnectionsSettingsContent({
                 )}
               </ScrollArea>
             </FoldedSettingsSection>
-          ) : null}
-          {canReadAccess &&
-          connectDevices !== null &&
-          (connectDeviceRequests.length > 0 || connectDevices.length > 0) ? (
-            <ConnectDeviceApprovalSettings
-              environmentId={accessEnvironmentId}
-              requests={connectDeviceRequests}
-              devices={connectDevices}
-              canWrite={canWriteAccess}
-              requestRevoke={requestConnectRevoke}
-            />
           ) : null}
           <RevokeConnectDeviceDialog
             request={pendingConnectRevoke}

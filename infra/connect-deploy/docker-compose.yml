@@ -1,0 +1,121 @@
+# AWS Lightsail Singapore (ap-southeast-1) — Main App Instance (`anywork-sg-app`)
+# Runs Caddy (wildcard TLS via Cloudflare DNS-01), Control Plane (Node + Better Auth),
+# and the Iroh 1.0 Edge HTTP Gateway.
+
+services:
+  caddy:
+    build:
+      context: .
+      dockerfile: Dockerfile.caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:-ops@anywork.im}
+      CLOUDFLARE_DNS_API_TOKEN: ${CLOUDFLARE_DNS_API_TOKEN:?CLOUDFLARE_DNS_API_TOKEN is required}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - control-plane
+      - edge-gateway
+    networks:
+      - connect_internal
+
+  control-plane:
+    build:
+      context: ../..
+      dockerfile: infra/connect-deploy/Dockerfile.control-plane
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      DATABASE_URL: ${DATABASE_URL:?DATABASE_URL is required}
+      RELAY_PUBLIC_ORIGIN: ${RELAY_PUBLIC_ORIGIN:-https://api.connect.anywork.im}
+      MANAGED_ENDPOINT_BASE_DOMAIN: ${MANAGED_ENDPOINT_BASE_DOMAIN:-connect.anywork.im}
+      MANAGED_ENDPOINT_NAMESPACE: ${MANAGED_ENDPOINT_NAMESPACE:-prod}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET is required}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-https://api.connect.anywork.im}
+      BETTER_AUTH_TRUSTED_ORIGINS: ${BETTER_AUTH_TRUSTED_ORIGINS:-https://app.anywork.im,https://nightly.app.anywork.im,https://anywork.im,t3code://,anywork://,anywork-dev://,anywork-preview://}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      CLOUD_MINT_PRIVATE_KEY: ${CLOUD_MINT_PRIVATE_KEY:?CLOUD_MINT_PRIVATE_KEY is required}
+      CLOUD_MINT_PUBLIC_KEY: ${CLOUD_MINT_PUBLIC_KEY:?CLOUD_MINT_PUBLIC_KEY is required}
+      CONTROL_PLANE_INTERNAL_TOKEN: ${CONTROL_PLANE_INTERNAL_TOKEN:?CONTROL_PLANE_INTERNAL_TOKEN is required}
+      RELAY_ACCESS_WEBHOOK_SECRET: ${RELAY_ACCESS_WEBHOOK_SECRET:?RELAY_ACCESS_WEBHOOK_SECRET is required}
+      IROH_RELAY_URLS: ${IROH_RELAY_URLS:-https://relay-sg.connect.anywork.im}
+      IROH_RELAY_AUTH_TOKEN: ${IROH_RELAY_AUTH_TOKEN:-}
+      EDGE_GATEWAY_INTERNAL_URL: http://edge-gateway:9091
+      EDGE_GATEWAY_PUBLIC_KEYS: ${EDGE_GATEWAY_PUBLIC_KEYS:-}
+      APNS_ENABLED: ${APNS_ENABLED:-false}
+      APNS_ENVIRONMENT: ${APNS_ENVIRONMENT:-production}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_BUNDLE_ID: ${APNS_BUNDLE_ID:-}
+      APNS_PRIVATE_KEY: ${APNS_PRIVATE_KEY:-}
+      APNS_DELIVERY_JOB_SIGNING_SECRET: ${APNS_DELIVERY_JOB_SIGNING_SECRET:-}
+      FCM_SERVICE_ACCOUNT: ${FCM_SERVICE_ACCOUNT:-}
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    networks:
+      - connect_internal
+
+  edge-gateway:
+    build:
+      context: ../..
+      dockerfile: infra/connect-deploy/Dockerfile.edge-gateway
+    restart: unless-stopped
+    ports:
+      # Fixed UDP port enables direct QUIC hole-punching between Edge Gateway and hosts.
+      - "11204:11204/udp"
+    environment:
+      RUST_LOG: ${GATEWAY_RUST_LOG:-info,anywork_edge_gateway=info}
+      GATEWAY_LISTEN_ADDR: 0.0.0.0:8080
+      GATEWAY_METRICS_ADDR: 0.0.0.0:9091
+      GATEWAY_ALLOW_PRIVATE_METRICS: "true"
+      GATEWAY_KEY_FILE: /var/lib/anywork-gateway/gateway.key
+      GATEWAY_BASE_DOMAIN: ${MANAGED_ENDPOINT_BASE_DOMAIN:-connect.anywork.im}
+      CONTROL_PLANE_URL: http://control-plane:3000
+      CONTROL_PLANE_INTERNAL_TOKEN: ${CONTROL_PLANE_INTERNAL_TOKEN:?CONTROL_PLANE_INTERNAL_TOKEN is required}
+      IROH_RELAY_URLS: ${IROH_RELAY_URLS:-https://relay-sg.connect.anywork.im}
+      IROH_RELAY_AUTH_TOKEN: ${IROH_RELAY_AUTH_TOKEN:-}
+      GATEWAY_UDP_PORT: "11204"
+      GATEWAY_ROUTE_CACHE_TTL_SECS: "30"
+      GATEWAY_DIAL_TIMEOUT_SECS: "10"
+    volumes:
+      - gateway_data:/var/lib/anywork-gateway
+    depends_on:
+      - control-plane
+    networks:
+      - connect_internal
+
+  # Optional local PostgreSQL for staging/dev (`docker compose --profile local-db up -d`).
+  postgres:
+    profiles: ["local-db"]
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: anywork_connect
+      POSTGRES_USER: anywork
+      POSTGRES_PASSWORD: ${LOCAL_POSTGRES_PASSWORD:-anywork_dev_change_me}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - connect_internal
+
+volumes:
+  caddy_data:
+  caddy_config:
+  gateway_data:
+  pg_data:
+
+networks:
+  connect_internal:
+    driver: bridge

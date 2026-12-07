@@ -1,0 +1,20 @@
+# Single-host all-in-one Iroh 1.6 relay behind Caddy TLS (relay-sg.connect.anywork.im).
+# Copy to `iroh-relay.toml` (`chmod 600`) and replace `REPLACE_WITH_RELAY_ACCESS_WEBHOOK_SECRET`
+# with the exact `RELAY_ACCESS_WEBHOOK_SECRET` from `.env`. Never commit the rendered file.
+#
+# Caddy terminates TLS on TCP 443 and proxies WebSocket/HTTP relay upgrades to 0.0.0.0:3340.
+# For QUIC Address Discovery (UDP 7842), either mount Caddy's issued cert/key with
+# `cert_mode = "Manual"` once DNS-01 completes, or run a dedicated relay instance using
+# `docker-compose.relay.yml` + `iroh-relay.toml`.
+
+enable_relay = true
+http_bind_addr = "0.0.0.0:3340"
+enable_quic_addr_discovery = false
+enable_metrics = true
+metrics_bind_addr = "127.0.0.1:9090"
+key_cache_capacity = 4096
+relay_urls = ["https://relay-sg.connect.anywork.im"]
+
+[access.http]
+url = "http://control-plane:3000/v1/relay/access"
+bearer_token = "REPLACE_WITH_RELAY_ACCESS_WEBHOOK_SECRET"

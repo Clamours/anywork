@@ -33,6 +33,16 @@ export class RelayConnectionTarget extends Schema.TaggedClass<RelayConnectionTar
   },
 ) {}
 
+export class P2pConnectionTarget extends Schema.TaggedClass<P2pConnectionTarget>()(
+  "P2pConnectionTarget",
+  {
+    ...ConnectionTargetBase,
+    irohEndpointId: Schema.String,
+    preferredRelayUrl: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    directAddrs: Schema.optionalKey(Schema.Array(Schema.String)),
+  },
+) {}
+
 export class SshConnectionTarget extends Schema.TaggedClass<SshConnectionTarget>()(
   "SshConnectionTarget",
   {
@@ -44,6 +54,7 @@ export class SshConnectionTarget extends Schema.TaggedClass<SshConnectionTarget>
 export const ConnectionTarget = Schema.Union([
   PrimaryConnectionTarget,
   BearerConnectionTarget,
+  P2pConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
 ]);
@@ -51,6 +62,7 @@ export type ConnectionTarget = typeof ConnectionTarget.Type;
 
 export const PersistedConnectionTarget = Schema.Union([
   BearerConnectionTarget,
+  P2pConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
 ]);

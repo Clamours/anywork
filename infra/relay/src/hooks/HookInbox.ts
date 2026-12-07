@@ -2,7 +2,19 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
-import type { HeldHook } from "./HookInboxStore.ts";
+export interface HeldHook {
+  readonly id: string;
+  readonly receivedAt: string;
+  readonly method: string;
+  /** Path segments exactly as the sender sent them; the environment decodes them. */
+  readonly rawHookId: string;
+  readonly rawToken: string;
+  /** The decoded hook id, so every spelling of one hook shares its cap. */
+  readonly hookKey: string;
+  readonly query: string;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: Uint8Array;
+}
 
 export class HookInboxError extends Schema.TaggedError<HookInboxError>()("HookInboxError", {
   operation: Schema.Literals(["hold", "wake", "clear"]),

@@ -19,6 +19,10 @@ import Constants from "expo-constants";
 import * as Network from "expo-network";
 import { AppState } from "react-native";
 
+import {
+  createMobileIrohP2pTunnelGateway,
+  notifyMobileIrohNetworkChange,
+} from "../features/cloud/irohTunnel";
 import { authClientMetadata } from "../lib/authClientMetadata";
 import * as Runtime from "../lib/runtime";
 import * as MobileStorage from "../persistence/mobile-storage";
@@ -89,6 +93,7 @@ const networkPathChanges = Stream.callback<"network-changed">((queue) =>
         const type = state.isConnected === true ? state.type : undefined;
         if (previous !== undefined && type !== undefined && type !== previous) {
           Queue.offerUnsafe(queue, "network-changed");
+          notifyMobileIrohNetworkChange();
         }
         previous = type ?? previous;
       };
@@ -126,6 +131,7 @@ const layerWakeups = Wakeups.layer({
                 return;
               }
               if (state === "active") {
+                notifyMobileIrohNetworkChange();
                 Queue.offerUnsafe(
                   queue,
                   mobileApplicationActiveWakeup(backgroundedAtMs, Date.now()),
@@ -255,6 +261,7 @@ const layerCapabilities = Layer.effectContext(
           ),
         }),
       ),
+      Context.add(ClientCapabilities.IrohP2pTunnelGateway, createMobileIrohP2pTunnelGateway()),
     );
   }),
 );

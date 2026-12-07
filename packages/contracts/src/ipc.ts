@@ -1230,7 +1230,44 @@ export interface DesktopBridge {
     complete: (response: DesktopAppActivationResponse) => Promise<void>;
     onRequest: (listener: (request: DesktopAppActivationRequest) => void) => () => void;
   };
+  cloudAuth?: {
+    getToken: () => Promise<string | null>;
+    setToken: (token: string | null) => Promise<void>;
+    getScheme: () => string;
+    onCallback: (listener: (url: string) => void) => () => void;
+  };
+  irohDial?: DesktopIrohDialBridge;
   preview: DesktopPreviewBridge;
+}
+
+export interface DesktopIrohDialStatus {
+  readonly available: boolean;
+  readonly running: boolean;
+  readonly endpointId: string | null;
+  readonly reason?: string;
+}
+
+export interface DesktopIrohDialForwardInput {
+  readonly endpointId: string;
+  readonly relayUrl?: string | null;
+  readonly directAddrs?: readonly string[];
+}
+
+export interface DesktopIrohDialForwardResult {
+  readonly endpointId: string;
+  readonly clientEndpointId: string;
+  readonly listenAddr: string;
+  readonly httpBaseUrl: string;
+  readonly wsBaseUrl: string;
+}
+
+export interface DesktopIrohDialBridge {
+  readonly getStatus: () => Promise<DesktopIrohDialStatus>;
+  readonly ensureForward: (
+    input: DesktopIrohDialForwardInput,
+  ) => Promise<DesktopIrohDialForwardResult>;
+  readonly removeForward: (endpointId: string) => Promise<void>;
+  readonly notifyNetworkChange: () => Promise<void>;
 }
 
 /** Renderer callback invoked by Electron with a fresh user gesture before display-media capture. */

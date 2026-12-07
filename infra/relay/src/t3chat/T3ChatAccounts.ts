@@ -1,10 +1,10 @@
-import { createClerkClient } from "@clerk/backend";
 import { hmac } from "@noble/hashes/hmac";
 import { sha256 } from "@noble/hashes/sha2";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Base64Url from "effect/encoding/Base64Url";
@@ -14,6 +14,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import { RelayT3ChatLink } from "@t3tools/contracts/relay";
 
 import * as RelayConfiguration from "../Config.ts";
+import * as RelayDb from "../db.ts";
 
 const LINK_TOKEN_TTL_SECONDS = 10 * 60;
 const T3CHAT_REQUEST_TIMEOUT = "5 seconds";
@@ -31,12 +32,12 @@ export class T3ChatNotConfigured extends Schema.TaggedError<T3ChatNotConfigured>
   }
 }
 
-export class ClerkUserLookupFailed extends Schema.TaggedError<ClerkUserLookupFailed>()(
-  "ClerkUserLookupFailed",
+export class UserEmailLookupFailed extends Schema.TaggedError<UserEmailLookupFailed>()(
+  "UserEmailLookupFailed",
   { cause: Schema.Defect() },
 ) {
   override get message(): string {
-    return "Could not read the Clerk user's primary email";
+    return "Could not read the user's primary email";
   }
 }
 
@@ -62,7 +63,7 @@ export class T3ChatAccounts extends Context.Service<
     readonly available: boolean;
     readonly createLinkUrl: (input: {
       readonly userId: string;
-    }) => Effect.Effect<string, T3ChatNotConfigured | ClerkUserLookupFailed>;
+    }) => Effect.Effect<string, T3ChatNotConfigured | UserEmailLookupFailed>;
     readonly getLink: (input: {
       readonly userId: string;
     }) => Effect.Effect<RelayT3ChatLink | null, T3ChatNotConfigured | T3ChatRequestFailed>;
@@ -89,6 +90,7 @@ export const signLinkToken = (
 export const make = Effect.gen(function* () {
   const config = yield* RelayConfiguration.RelayConfiguration;
   const client = yield* HttpClient.HttpClient;
+  const dbOption = yield* Effect.serviceOption(RelayDb.RelayDb);
   const settings = config.t3Chat;
 
   const requireSettings = settings
@@ -113,33 +115,30 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  const lookupClerkPrimaryEmail = Effect.fn("relay.t3chat.lookup_clerk_primary_email")(function* (
+  const lookupPrimaryEmail = Effect.fn("relay.t3chat.lookup_primary_email")(function* (
     userId: string,
   ) {
-    return yield* Effect.tryPromise({
-      try: async () => {
-        const user = await createClerkClient({
-          secretKey: Redacted.value(config.clerkSecretKey),
-          publishableKey: config.clerkPublishableKey,
-        }).users.getUser(userId);
-        const email = user.primaryEmailAddress?.emailAddress;
-        if (!email) throw new Error("Clerk user has no primary email address.");
-        return email;
-      },
-      catch: (cause) => new ClerkUserLookupFailed({ cause }),
-    }).pipe(
-      Effect.timeoutOrElse({
-        duration: T3CHAT_REQUEST_TIMEOUT,
-        orElse: () => Effect.fail(new ClerkUserLookupFailed({ cause: "timed out" })),
-      }),
+    if (Option.isNone(dbOption)) {
+      return yield* new UserEmailLookupFailed({ cause: "RelayDb unavailable" });
+    }
+    const rows = yield* dbOption.value.$client<{ readonly email: string | null }>`
+      SELECT email FROM "user" WHERE id = ${userId} LIMIT 1
+    `.pipe(
+      Effect.timeout(T3CHAT_REQUEST_TIMEOUT),
+      Effect.mapError((cause) => new UserEmailLookupFailed({ cause })),
     );
+    const email = rows[0]?.email?.trim();
+    if (!email) {
+      return yield* new UserEmailLookupFailed({ cause: "User has no primary email address." });
+    }
+    return email;
   });
 
   return T3ChatAccounts.of({
     available: settings !== undefined,
     createLinkUrl: Effect.fn("relay.t3chat.create_link_url")(function* (input) {
       const { baseUrl, linkSecret } = yield* requireSettings;
-      const email = yield* lookupClerkPrimaryEmail(input.userId);
+      const email = yield* lookupPrimaryEmail(input.userId);
       const now = yield* DateTime.now;
       const token = signLinkToken(Redacted.value(linkSecret), {
         sub: input.userId,

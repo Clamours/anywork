@@ -3,6 +3,11 @@ import {
   RelayApi,
   type RelayClientEnvironmentRecord,
   type RelayClientDeviceRecord,
+  type RelayClientPeerRecord,
+  type RelayClientPeerRegistrationRequest,
+  RelayConnectAssertionEndpoint,
+  type RelayConnectAssertionRequest,
+  type RelayConnectAssertionResponse,
   RelayConnectEnvironmentEndpoint,
   type RelayDeviceRegistrationRequest,
   RelayDpopAccessTokenScope,
@@ -108,6 +113,10 @@ export const ManagedRelayRequestAction = Schema.Literals([
   "read linked T3 Chat account",
   "start T3 Chat linking",
   "unlink T3 Chat account",
+  "list relay client peers",
+  "register relay client peer",
+  "revoke relay client peer",
+  "create relay connect assertion",
 ]);
 export type ManagedRelayRequestAction = typeof ManagedRelayRequestAction.Type;
 
@@ -127,6 +136,10 @@ export const ManagedRelayRequestActivity = Schema.Literals([
   "Relay T3 Chat link lookup",
   "Relay T3 Chat link request",
   "Relay T3 Chat unlinking",
+  "Relay client peer listing",
+  "Relay client peer registration",
+  "Relay client peer revocation",
+  "Relay connect assertion request",
 ]);
 export type ManagedRelayRequestActivity = typeof ManagedRelayRequestActivity.Type;
 
@@ -146,6 +159,10 @@ const REQUEST_TIMED_OUT_TEXT: Record<ManagedRelayRequestActivity, string> = {
   "Relay T3 Chat link lookup": msg("Relay T3 Chat link lookup timed out."),
   "Relay T3 Chat link request": msg("Relay T3 Chat link request timed out."),
   "Relay T3 Chat unlinking": msg("Relay T3 Chat unlinking timed out."),
+  "Relay client peer listing": msg("Relay client peer listing timed out."),
+  "Relay client peer registration": msg("Relay client peer registration timed out."),
+  "Relay client peer revocation": msg("Relay client peer revocation timed out."),
+  "Relay connect assertion request": msg("Relay connect assertion request timed out."),
 };
 
 export class ManagedRelayRequestTimeoutError extends Schema.TaggedError<ManagedRelayRequestTimeoutError>()(
@@ -243,6 +260,22 @@ const REQUEST_FAILED_TEXT: Record<
   "unlink T3 Chat account": {
     failed: msg("Could not unlink T3 Chat account."),
     failedWithDetail: msg("Could not unlink T3 Chat account:"),
+  },
+  "list relay client peers": {
+    failed: msg("Could not list relay client peers."),
+    failedWithDetail: msg("Could not list relay client peers:"),
+  },
+  "register relay client peer": {
+    failed: msg("Could not register relay client peer."),
+    failedWithDetail: msg("Could not register relay client peer:"),
+  },
+  "revoke relay client peer": {
+    failed: msg("Could not revoke relay client peer."),
+    failedWithDetail: msg("Could not revoke relay client peer:"),
+  },
+  "create relay connect assertion": {
+    failed: msg("Could not create relay connect assertion."),
+    failedWithDetail: msg("Could not create relay connect assertion:"),
   },
 };
 
@@ -432,6 +465,24 @@ export class ManagedRelayClient extends Context.Service<
     readonly getAgentActivitySnapshot: (input: {
       readonly clerkToken: string;
     }) => Effect.Effect<RelayAgentActivitySnapshotResponse, ManagedRelayClientError>;
+    readonly listClientPeers?: (input: {
+      readonly clerkToken: string;
+    }) => Effect.Effect<ReadonlyArray<RelayClientPeerRecord>, ManagedRelayClientError>;
+    readonly registerClientPeer?: (input: {
+      readonly clerkToken: string;
+      readonly deviceId: string;
+      readonly payload: RelayClientPeerRegistrationRequest;
+    }) => Effect.Effect<RelayClientPeerRecord, ManagedRelayClientError>;
+    readonly revokeClientPeer?: (input: {
+      readonly clerkToken: string;
+      readonly deviceId: string;
+    }) => Effect.Effect<RelayOkResponse, ManagedRelayClientError>;
+    readonly createConnectAssertion?: (input: {
+      readonly clerkToken: string;
+      readonly scopes: ReadonlyArray<RelayDpopAccessTokenScope>;
+      readonly environmentId: RelayClientEnvironmentRecord["environmentId"];
+      readonly payload?: RelayConnectAssertionRequest;
+    }) => Effect.Effect<RelayConnectAssertionResponse, ManagedRelayClientError>;
     readonly resetTokenCache: Effect.Effect<void>;
   }
 >()("@t3tools/client-runtime/relay/managedRelay/ManagedRelayClient") {}
@@ -567,6 +618,10 @@ function disabledManagedRelayClient(relayUrl: string): ManagedRelayClient["Servi
     unregisterDevice: unavailable("clientRuntime.managedRelay.unregisterDevice"),
     registerLiveActivity: unavailable("clientRuntime.managedRelay.registerLiveActivity"),
     getAgentActivitySnapshot: unavailable("clientRuntime.managedRelay.getAgentActivitySnapshot"),
+    listClientPeers: unavailable("clientRuntime.managedRelay.listClientPeers"),
+    registerClientPeer: unavailable("clientRuntime.managedRelay.registerClientPeer"),
+    revokeClientPeer: unavailable("clientRuntime.managedRelay.revokeClientPeer"),
+    createConnectAssertion: unavailable("clientRuntime.managedRelay.createConnectAssertion"),
     resetTokenCache: Effect.void.pipe(
       Effect.withSpan("clientRuntime.managedRelay.resetTokenCache"),
     ),
@@ -606,6 +661,12 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
     ): DpopProofTarget => ({
       method: RelayConnectEnvironmentEndpoint.method,
       url: urlBuilder.dpopClient.connectEnvironment({ params: { environmentId } }),
+    }),
+    createConnectAssertion: (
+      environmentId: RelayClientEnvironmentRecord["environmentId"],
+    ): DpopProofTarget => ({
+      method: RelayConnectAssertionEndpoint.method,
+      url: urlBuilder.dpopClient.createConnectAssertion({ params: { environmentId } }),
     }),
     registerDevice: (): DpopProofTarget => ({
       method: RelayRegisterDeviceEndpoint.method,
@@ -1105,6 +1166,78 @@ export const make = Effect.fn("ManagedRelayClient.make")(function* (
         );
       },
       Effect.withSpan("clientRuntime.managedRelay.registerLiveActivity"),
+      withRelayClientTracing,
+    ),
+    listClientPeers: Effect.fnUntraced(
+      function* (input) {
+        return yield* client.client
+          .listClientPeers({ headers: bearerHeaders(input.clerkToken) })
+          .pipe(
+            Effect.map((response) => response.peers),
+            Effect.mapError(relayRequestError("list relay client peers")),
+            timeoutRelayRequest("Relay client peer listing"),
+          );
+      },
+      Effect.withSpan("clientRuntime.managedRelay.listClientPeers"),
+      withRelayClientTracing,
+    ),
+    registerClientPeer: Effect.fnUntraced(
+      function* (input) {
+        return yield* client.client
+          .registerClientPeer({
+            headers: bearerHeaders(input.clerkToken),
+            params: { deviceId: input.deviceId },
+            payload: input.payload,
+          })
+          .pipe(
+            Effect.mapError(relayRequestError("register relay client peer")),
+            timeoutRelayRequest("Relay client peer registration"),
+          );
+      },
+      Effect.withSpan("clientRuntime.managedRelay.registerClientPeer"),
+      withRelayClientTracing,
+    ),
+    revokeClientPeer: Effect.fnUntraced(
+      function* (input) {
+        return yield* client.client
+          .revokeClientPeer({
+            headers: bearerHeaders(input.clerkToken),
+            params: { deviceId: input.deviceId },
+          })
+          .pipe(
+            Effect.mapError(relayRequestError("revoke relay client peer")),
+            timeoutRelayRequest("Relay client peer revocation"),
+          );
+      },
+      Effect.withSpan("clientRuntime.managedRelay.revokeClientPeer"),
+      withRelayClientTracing,
+    ),
+    createConnectAssertion: Effect.fnUntraced(
+      function* (input) {
+        return yield* runDpopRequest(
+          {
+            clerkToken: input.clerkToken,
+            scopes: input.scopes,
+            target: dpopProofTargets.createConnectAssertion(input.environmentId),
+          },
+          (authorization) =>
+            client.dpopClient
+              .createConnectAssertion({
+                headers: dpopHeaders(authorization),
+                params: { environmentId: input.environmentId },
+                payload: {
+                  ...input.payload,
+                  clientProofKeyThumbprint:
+                    input.payload?.clientProofKeyThumbprint ?? authorization.thumbprint,
+                },
+              })
+              .pipe(
+                Effect.mapError(relayRequestError("create relay connect assertion")),
+                timeoutRelayRequest("Relay connect assertion request"),
+              ),
+        );
+      },
+      Effect.withSpan("clientRuntime.managedRelay.createConnectAssertion"),
       withRelayClientTracing,
     ),
     resetTokenCache: SynchronizedRef.set(cachedTokens, []).pipe(

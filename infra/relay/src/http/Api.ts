@@ -1,4 +1,3 @@
-import { createClerkClient, verifyToken } from "@clerk/backend";
 import { sql as drizzleSql } from "drizzle-orm";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Context from "effect/Context";
@@ -45,7 +44,6 @@ import {
   RelayEnvironmentLinkProofExpiredError,
   RelayEnvironmentLinkProofInvalidError,
   RelayEnvironmentLinkUnavailableError,
-  RelayEnvironmentLinkLimitExceededError,
   RelayEnvironmentPrincipal,
   type RelayEnvironmentConnectRequest,
   type RelayManagedEndpointOrigin,
@@ -55,9 +53,14 @@ import {
 } from "@t3tools/contracts/relay";
 import {
   normalizeRelayIssuer,
+  RELAY_CONNECT_ASSERTION_TYP,
   RELAY_MANAGED_TUNNEL_RECOVERY_TYP,
   verifyRelayJwt,
 } from "@t3tools/shared/relayJwt";
+
+import * as BetterAuth from "../auth/BetterAuth.ts";
+import * as CloudMintSigner from "../auth/CloudMintSigner.ts";
+import * as IrohRegistry from "../iroh/IrohRegistry.ts";
 
 import * as DeliveryAttempts from "../agentActivity/DeliveryAttempts.ts";
 import * as AgentActivityRows from "../agentActivity/AgentActivityRows.ts";
@@ -73,8 +76,7 @@ import * as RelayConfiguration from "../Config.ts";
 import * as AgentActivityPublisher from "../agentActivity/AgentActivityPublisher.ts";
 import * as EnvironmentConnector from "../environments/EnvironmentConnector.ts";
 import * as EnvironmentLinker from "../environments/EnvironmentLinker.ts";
-import * as ManagedEndpointProvider from "../environments/ManagedEndpointProvider.ts";
-import * as ManagedTunnelLimits from "../environments/ManagedTunnelLimits.ts";
+import * as ManagedEndpointProvider from "../iroh/IrohManagedEndpointProvider.ts";
 import * as ManagedEndpointAllocations from "../environments/ManagedEndpointAllocations.ts";
 import * as EnvironmentPublishSignatures from "../environments/EnvironmentPublishSignatures.ts";
 import * as MobileRegistrations from "../agentActivity/MobileRegistrations.ts";
@@ -97,17 +99,6 @@ const appendRelayCredentialResponseHeaders = HttpEffect.appendPreResponseHandler
       }),
     ),
 );
-
-// AnyWork hosts never retry sooner than Retry-After, so during a Cloudflare
-// rate limit they wait out the pause instead of retrying into it.
-const appendCloudflareRetryAfter = (error: unknown) => {
-  const retryAfterMillis = ManagedEndpointProvider.cloudflareRetryAfterMillis(error);
-  if (retryAfterMillis === undefined) return Effect.void;
-  const seconds = String(Math.max(1, Math.ceil(retryAfterMillis / 1000)));
-  return HttpEffect.appendPreResponseHandler((_request, response) =>
-    Effect.succeed(HttpServerResponse.setHeader(response, "retry-after", seconds)),
-  );
-};
 
 const appendRelayDpopChallengeHeader = HttpEffect.appendPreResponseHandler((_request, response) =>
   Effect.succeed(
@@ -312,22 +303,23 @@ export const withoutCapturedParentSpan = <A, E, R>(
 export const layerClientAuth = Layer.effect(
   RelayClientAuth,
   Effect.gen(function* () {
-    const config = yield* RelayConfiguration.RelayConfiguration;
+    const verifier = yield* Effect.serviceOption(BetterAuth.CloudBearerVerifier);
     return {
       clientBearer: Effect.fn("relay.auth.client.bearer")(function* (httpEffect, { credential }) {
         const token = readHttpAuthorizationCredential(credential);
-        const verified = yield* verifyRelayClientBearerToken(config, token).pipe(
+        if (Option.isNone(verifier)) {
+          yield* Effect.annotateCurrentSpan("relay.auth.better_auth_failure", "verifier_missing");
+          return yield* relayAuthInvalidError("invalid_bearer");
+        }
+        const verified = yield* verifier.value.verify(token).pipe(
           Effect.tapError((error) =>
-            Effect.annotateCurrentSpan(
-              "relay.auth.clerk_verification_failure",
-              clerkVerificationFailureReason(error.cause),
-            ),
+            Effect.annotateCurrentSpan("relay.auth.better_auth_failure", error.reason),
           ),
           Effect.catch(() => relayAuthInvalidError("invalid_bearer")),
         );
         if (!verified.sub) {
           yield* Effect.annotateCurrentSpan({
-            "relay.auth.clerk_verification_failure": "missing_subject",
+            "relay.auth.better_auth_failure": "missing_subject",
           });
           return yield* relayAuthInvalidError("invalid_bearer");
         }
@@ -814,7 +806,6 @@ export const layerClientApi = HttpApiBuilder.group(
     const managedEndpointProvider = yield* ManagedEndpointProvider.ManagedEndpointProvider;
     const devices = yield* Devices.Devices;
     const t3Chat = yield* T3ChatAccounts.T3ChatAccounts;
-    const tunnelLimits = yield* ManagedTunnelLimits.ManagedTunnelLimits;
     return handlers
       .handle(
         "listEnvironments",
@@ -848,6 +839,63 @@ export const layerClientApi = HttpApiBuilder.group(
         }, mapRelayCommonApiErrors("not_authorized")),
       )
       .handle(
+        "listClientPeers",
+        Effect.fn("relay.api.client.listClientPeers")(
+          function* () {
+            const { userId } = yield* RelayClientPrincipal;
+            const registry = yield* Effect.serviceOption(IrohRegistry.IrohRegistry);
+            if (Option.isNone(registry)) return { peers: [] };
+            const peers = yield* registry.value.listClientPeers({ userId });
+            return { peers };
+          },
+          Effect.catchTags({
+            IrohRegistryPersistenceError: () => relayInternalErrorResponse("persistence_failed"),
+          }),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
+      )
+      .handle(
+        "registerClientPeer",
+        Effect.fn("relay.api.client.registerClientPeer")(
+          function* ({ params, payload }) {
+            const { userId } = yield* RelayClientPrincipal;
+            const registry = yield* Effect.serviceOption(IrohRegistry.IrohRegistry);
+            if (Option.isNone(registry)) {
+              return yield* relayInternalErrorResponse("upstream_unavailable");
+            }
+            return yield* registry.value.registerClientPeer({
+              userId,
+              deviceId: params.deviceId,
+              request: payload,
+            });
+          },
+          Effect.catchTags({
+            IrohEndpointIdInvalidError: () => relayAuthInvalidError("not_authorized"),
+            IrohRegistryPersistenceError: () => relayInternalErrorResponse("persistence_failed"),
+          }),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
+      )
+      .handle(
+        "revokeClientPeer",
+        Effect.fn("relay.api.client.revokeClientPeer")(
+          function* ({ params }) {
+            const { userId } = yield* RelayClientPrincipal;
+            const registry = yield* Effect.serviceOption(IrohRegistry.IrohRegistry);
+            if (Option.isNone(registry)) return { ok: false };
+            const ok = yield* registry.value.revokeClientPeer({
+              userId,
+              deviceId: params.deviceId,
+            });
+            return { ok };
+          },
+          Effect.catchTags({
+            IrohRegistryPersistenceError: () => relayInternalErrorResponse("persistence_failed"),
+          }),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
+      )
+      .handle(
         "linkEnvironment",
         Effect.fn("relay.api.client.linkEnvironment")(
           function* (args) {
@@ -866,7 +914,6 @@ export const layerClientApi = HttpApiBuilder.group(
               cloudMintPublicKey: config.cloudMintPublicKey,
             };
           },
-          Effect.tapError(appendCloudflareRetryAfter),
           mapErrorTags({
             EnvironmentLinkProofExpired: (_error, traceId) =>
               new RelayEnvironmentLinkProofExpiredError({
@@ -902,12 +949,6 @@ export const layerClientApi = HttpApiBuilder.group(
               new RelayEnvironmentLinkUnavailableError({
                 code: "environment_link_unavailable",
                 reason: "managed_endpoint_provisioning_failed",
-                traceId,
-              }),
-            ManagedTunnelLimitExceeded: (limitError, traceId) =>
-              new RelayEnvironmentLinkLimitExceededError({
-                code: "environment_link_limit_exceeded",
-                maxTunnels: limitError.maxTunnels,
                 traceId,
               }),
             EnvironmentLinkUpsertPersistenceError: (_error, traceId) =>
@@ -996,13 +1037,9 @@ export const layerClientApi = HttpApiBuilder.group(
                 .getLink({ userId })
                 .pipe(Effect.catch(() => relayInternalErrorResponse("upstream_unavailable")))
             : null;
-          const maxTunnelsOverride = yield* tunnelLimits
-            .getOverride({ userId })
-            .pipe(Effect.catch(() => relayInternalErrorResponse("internal_error")));
           return {
             available: t3Chat.available,
             link,
-            ...(maxTunnelsOverride === null ? {} : { maxTunnelsOverride }),
           };
         }, mapRelayCommonApiErrors("not_authorized")),
       )
@@ -1013,7 +1050,7 @@ export const layerClientApi = HttpApiBuilder.group(
           const url = yield* t3Chat.createLinkUrl({ userId }).pipe(
             Effect.catchTags({
               T3ChatNotConfigured: () => relayInternalErrorResponse("internal_error"),
-              ClerkUserLookupFailed: () => relayInternalErrorResponse("upstream_unavailable"),
+              UserEmailLookupFailed: () => relayInternalErrorResponse("upstream_unavailable"),
             }),
           );
           return { url };
@@ -1037,6 +1074,7 @@ export const layerTokenApi = HttpApiBuilder.group(
   "token",
   Effect.fnUntraced(function* (handlers) {
     const config = yield* RelayConfiguration.RelayConfiguration;
+    const customVerifier = yield* Effect.serviceOption(BetterAuth.CloudBearerVerifier);
     const random = yield* SecureRandom.SecureRandom;
     const dpopProofs = yield* DpopProofs.DpopProofReplay;
     const relayTokens = yield* RelayTokens.RelayTokens;
@@ -1050,18 +1088,20 @@ export const layerTokenApi = HttpApiBuilder.group(
           scope: args.payload.scope,
         });
         yield* Effect.annotateCurrentSpan({
-          "relay.auth.mode": "clerk_bearer_token_exchange",
+          "relay.auth.mode": "better_auth_token_exchange",
           "relay.oauth.client_id": args.payload.client_id,
           "relay.oauth.scopes": args.payload.scope,
         });
         if (args.payload.resource !== issuer || requestedScopes === null) {
           return yield* new HttpApiError.Unauthorized({});
         }
-
-        const verified = yield* verifyClerkBearerToken(config, args.payload.subject_token).pipe(
-          Effect.catch(() => relayAuthInvalidError("invalid_bearer")),
-        );
-        if (!verified.sub || !hasExpectedClerkAudience(verified.aud, config.clerkJwtAudience)) {
+        if (Option.isNone(customVerifier)) {
+          return yield* relayAuthInvalidError("invalid_bearer");
+        }
+        const verifiedSub = (yield* customVerifier.value
+          .verify(args.payload.subject_token)
+          .pipe(Effect.catch(() => relayAuthInvalidError("invalid_bearer")))).sub;
+        if (!verifiedSub) {
           return yield* relayAuthInvalidError("invalid_bearer");
         }
         const proofKeyThumbprint = yield* requireDpopProof().pipe(
@@ -1073,7 +1113,7 @@ export const layerTokenApi = HttpApiBuilder.group(
         return {
           access_token: yield* relayTokens
             .issueDpopAccessToken({
-              userId: verified.sub,
+              userId: verifiedSub,
               proofKeyThumbprint,
               jti,
               issuedAtEpochSeconds: Math.floor(now.epochMilliseconds / 1_000),
@@ -1195,6 +1235,68 @@ export const layerDpopClientApi = HttpApiBuilder.group(
               }),
           }),
         ),
+      )
+      .handle(
+        "createConnectAssertion",
+        Effect.fn("relay.api.dpopClient.createConnectAssertion")(function* ({ params, payload }) {
+          yield* appendRelayCredentialResponseHeaders;
+          const { userId, token } = yield* RelayClientPrincipal;
+          const proofKeyThumbprint = yield* requireDpopPrincipalScope("environment:connect");
+          if (
+            payload.clientProofKeyThumbprint &&
+            payload.clientProofKeyThumbprint !== proofKeyThumbprint
+          ) {
+            return yield* new HttpApiError.Unauthorized({});
+          }
+          const clientProofKeyThumbprint = yield* requireDpopThumbprint(proofKeyThumbprint, {
+            expectedAccessToken: token,
+          }).pipe(Effect.provideService(DpopProofs.DpopProofReplay, dpopProofs));
+          const config = yield* RelayConfiguration.RelayConfiguration;
+          const links = yield* EnvironmentLinks.EnvironmentLinks;
+          const signer = yield* CloudMintSigner.CloudMintSigner;
+          const random = yield* SecureRandom.SecureRandom;
+          const traceId = yield* currentTraceId;
+          const link = yield* links.getForUser({ userId, environmentId: params.environmentId });
+          if (!link) {
+            return yield* new RelayEnvironmentConnectNotAuthorizedError({
+              code: "environment_connect_not_authorized",
+              reason: "environment_link_not_found",
+              traceId,
+            });
+          }
+          const now = yield* DateTime.now;
+          const expiresAt = DateTime.add(now, { seconds: 60 });
+          const iat = Math.floor(now.epochMilliseconds / 1_000);
+          const exp = Math.floor(expiresAt.epochMilliseconds / 1_000);
+          const jti = yield* random.uuidV4();
+          const assertion = yield* signer
+            .sign({
+              typ: RELAY_CONNECT_ASSERTION_TYP,
+              payload: {
+                iss: normalizeRelayIssuer(config.relayIssuer),
+                aud: `t3-env:${link.environmentId}`,
+                sub: userId,
+                env: link.environmentId,
+                ...(payload.clientEndpointId
+                  ? { peer: payload.clientEndpointId.trim().toLowerCase() }
+                  : {}),
+                cnf: { jkt: clientProofKeyThumbprint },
+                scope: "environment:connect",
+                ...(payload.deviceId ? { deviceId: payload.deviceId } : {}),
+                jti,
+                iat,
+                exp,
+              },
+            })
+            .pipe(Effect.catch(() => relayInternalErrorResponse("internal_error")));
+          return {
+            assertion,
+            expiresAt: DateTime.formatIso(expiresAt),
+            environmentId: link.environmentId,
+            endpoint: link.endpoint,
+            iroh: link.iroh ?? null,
+          };
+        }, mapRelayCommonApiErrors("invalid_dpop")),
       );
   }),
 );
@@ -1370,14 +1472,12 @@ export const layerServerApi = HttpApiBuilder.group(
               origin: payload.origin,
             });
           },
-          Effect.tapError(appendCloudflareRetryAfter),
           Effect.catchTags({
             ManagedEndpointOriginNotAllowed: () => Effect.fail(new HttpApiError.Unauthorized({})),
             ManagedEndpointProvisioningNotConfigured: () =>
               relayInternalErrorResponse("upstream_unavailable"),
             ManagedEndpointProvisioningFailed: () =>
               relayInternalErrorResponse("upstream_unavailable"),
-            ManagedTunnelLimitExceeded: () => relayInternalErrorResponse("upstream_unavailable"),
           }),
           mapRelayCommonApiErrors("not_authorized"),
         ),
@@ -1406,7 +1506,6 @@ export const layerServerApi = HttpApiBuilder.group(
               origin: payload.origin,
             });
           },
-          Effect.tapError(appendCloudflareRetryAfter),
           Effect.catchTags({
             ManagedEndpointOriginNotAllowed: () => Effect.fail(new HttpApiError.Unauthorized({})),
             ManagedEndpointProvisioningNotConfigured: () =>
@@ -1415,7 +1514,6 @@ export const layerServerApi = HttpApiBuilder.group(
               relayInternalErrorResponse("upstream_unavailable"),
             ManagedEndpointDeprovisioningFailed: () =>
               relayInternalErrorResponse("upstream_unavailable"),
-            ManagedTunnelLimitExceeded: () => relayInternalErrorResponse("upstream_unavailable"),
           }),
           mapRelayCommonApiErrors("not_authorized"),
         ),
@@ -1449,6 +1547,38 @@ export const layerServerApi = HttpApiBuilder.group(
         }, mapRelayCommonApiErrors("not_authorized")),
       )
       .handle(
+        "heartbeat",
+        Effect.fn("relay.api.server.heartbeat")(
+          function* ({ params, payload }) {
+            yield* requireOwnEnvironment(params.environmentId);
+            const principal = yield* RelayEnvironmentPrincipal;
+            const registry = yield* Effect.serviceOption(IrohRegistry.IrohRegistry);
+            if (Option.isNone(registry)) {
+              return yield* relayInternalErrorResponse("upstream_unavailable");
+            }
+            const response = yield* registry.value.recordHeartbeat({
+              environmentId: params.environmentId,
+              environmentPublicKey: principal.environmentPublicKey,
+              payload,
+            });
+            if (response.hasPendingWebhooks) {
+              yield* heldHooks
+                .wake({
+                  environmentId: params.environmentId,
+                  environmentPublicKey: principal.environmentPublicKey,
+                })
+                .pipe(Effect.ignore);
+            }
+            return response;
+          },
+          Effect.catchTags({
+            IrohEndpointIdInvalidError: () => relayAuthInvalidError("not_authorized"),
+            IrohRegistryPersistenceError: () => relayInternalErrorResponse("persistence_failed"),
+          }),
+          mapRelayCommonApiErrors("not_authorized"),
+        ),
+      )
+      .handle(
         "wakeHeldHooks",
         Effect.fn("relay.api.server.wakeHeldHooks")(function* ({ params }) {
           yield* requireOwnEnvironment(params.environmentId);
@@ -1462,17 +1592,6 @@ export const layerServerApi = HttpApiBuilder.group(
       );
   }),
 );
-
-class ClerkTokenVerificationFailed extends Schema.TaggedError<ClerkTokenVerificationFailed>()(
-  "ClerkTokenVerificationFailed",
-  {
-    cause: Schema.Defect(),
-  },
-) {
-  override get message(): string {
-    return "Clerk token verification failed";
-  }
-}
 
 const isHttpUnauthorized = Schema.is(HttpApiError.Unauthorized);
 const isDpopProofRejected = Schema.is(DpopProofs.DpopProofRejected);
@@ -1657,99 +1776,6 @@ function resolveConnectClientKeyThumbprint(payload: RelayEnvironmentConnectReque
     return null;
   }
   return requestedThumbprint;
-}
-
-function safeAuthFailureReason(value: string): string {
-  return /^[a-z0-9._-]+$/i.test(value) ? value : "unknown";
-}
-
-function clerkVerificationFailureReason(cause: unknown): string {
-  if (
-    cause instanceof Error &&
-    (cause.message.startsWith("Invalid JWT audience claim ") ||
-      cause.message.startsWith("Invalid JWT audience claim array "))
-  ) {
-    return "audience_mismatch";
-  }
-  if (typeof cause === "object" && cause !== null && "reason" in cause) {
-    const reason = (cause as { readonly reason?: unknown }).reason;
-    if (typeof reason === "string" && reason.length > 0) {
-      return safeAuthFailureReason(reason);
-    }
-  }
-  if (cause instanceof Error && cause.name) {
-    return safeAuthFailureReason(cause.name);
-  }
-  return "unknown";
-}
-
-function hasExpectedClerkAudience(audience: unknown, expectedAudience: string): boolean {
-  return typeof audience === "string"
-    ? audience === expectedAudience
-    : Array.isArray(audience) &&
-        audience.some((entry) => typeof entry === "string" && entry === expectedAudience);
-}
-
-function verifyClerkBearerToken(
-  config: RelayConfiguration.RelayConfiguration["Service"],
-  token: string,
-) {
-  return Effect.tryPromise({
-    try: () =>
-      verifyToken(token, {
-        secretKey: Redacted.value(config.clerkSecretKey),
-        audience: config.clerkJwtAudience,
-      }),
-    catch: (cause) => new ClerkTokenVerificationFailed({ cause }),
-  }).pipe(
-    Effect.withSpan("verify_clerk_bearer_token", {
-      attributes: { "relay.auth.token_length": token.length },
-    }),
-  );
-}
-
-function verifyClerkOAuthBearerToken(
-  config: RelayConfiguration.RelayConfiguration["Service"],
-  token: string,
-) {
-  return Effect.tryPromise({
-    try: async () => {
-      const client = createClerkClient({
-        secretKey: Redacted.value(config.clerkSecretKey),
-        publishableKey: config.clerkPublishableKey,
-      });
-      const state = await client.authenticateRequest(
-        new Request(config.relayIssuer, {
-          headers: { authorization: `Bearer ${token}` },
-        }),
-        { acceptsToken: "oauth_token" },
-      );
-      const auth = state.toAuth();
-      if (!state.isAuthenticated || !auth.userId) {
-        throw new Error("Clerk OAuth token is not authenticated.");
-      }
-      return { sub: auth.userId };
-    },
-    catch: (cause) => new ClerkTokenVerificationFailed({ cause }),
-  });
-}
-
-export function verifyRelayClientBearerToken(
-  config: RelayConfiguration.RelayConfiguration["Service"],
-  token: string,
-) {
-  return verifyClerkBearerToken(config, token).pipe(
-    Effect.flatMap((verified) =>
-      verified.sub && hasExpectedClerkAudience(verified.aud, config.clerkJwtAudience)
-        ? Effect.succeed({ sub: verified.sub, mode: "clerk_session_bearer" as const })
-        : Effect.fail(new ClerkTokenVerificationFailed({ cause: "missing_relay_audience" })),
-    ),
-    Effect.catch(() =>
-      verifyClerkOAuthBearerToken(config, token).pipe(
-        Effect.map((verified) => ({ ...verified, mode: "clerk_oauth_bearer" as const })),
-      ),
-    ),
-  );
 }
 
 const requireDpopPrincipalScope = Effect.fn("relay.api.require_dpop_principal_scope")(function* (

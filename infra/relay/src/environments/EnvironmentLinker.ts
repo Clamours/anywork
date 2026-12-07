@@ -22,7 +22,7 @@ import * as RelayTokens from "../auth/RelayTokens.ts";
 import * as RelayDb from "../db.ts";
 import * as EnvironmentCredentials from "./EnvironmentCredentials.ts";
 import * as EnvironmentLinks from "./EnvironmentLinks.ts";
-import * as ManagedEndpointProvider from "./ManagedEndpointProvider.ts";
+import * as ManagedEndpointProvider from "../iroh/IrohManagedEndpointProvider.ts";
 import * as RelayConfiguration from "../Config.ts";
 
 export class EnvironmentLinkProofExpired extends Schema.TaggedError<EnvironmentLinkProofExpired>()(
@@ -358,14 +358,23 @@ const make = Effect.gen(function* () {
       }
       const environmentCredential = yield* transactions
         .withTransaction(
-          links.upsert({ ...input, proof: verified, endpoint }).pipe(
-            Effect.andThen(
-              credentials.create({
-                environmentId: verified.environmentId,
-                environmentPublicKey: verified.environmentPublicKey,
-              }),
+          links
+            .upsert({
+              ...input,
+              proof: verified,
+              endpoint,
+              ...(provisioned?.runtime.endpointKey
+                ? { endpointKey: provisioned.runtime.endpointKey }
+                : {}),
+            })
+            .pipe(
+              Effect.andThen(
+                credentials.create({
+                  environmentId: verified.environmentId,
+                  environmentPublicKey: verified.environmentPublicKey,
+                }),
+              ),
             ),
-          ),
         )
         .pipe(
           Effect.mapError((cause) =>

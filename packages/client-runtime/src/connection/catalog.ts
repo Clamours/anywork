@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 
 import {
   BearerConnectionTarget,
+  P2pConnectionTarget,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
@@ -93,6 +94,13 @@ export class RelayConnectionRegistration extends Schema.TaggedClass<RelayConnect
   },
 ) {}
 
+export class P2pConnectionRegistration extends Schema.TaggedClass<P2pConnectionRegistration>()(
+  "P2pConnectionRegistration",
+  {
+    target: P2pConnectionTarget,
+  },
+) {}
+
 export class BearerConnectionRegistration extends Schema.TaggedClass<BearerConnectionRegistration>()(
   "BearerConnectionRegistration",
   {
@@ -113,6 +121,7 @@ export class SshConnectionRegistration extends Schema.TaggedClass<SshConnectionR
 ) {}
 
 export const ConnectionRegistration = Schema.Union([
+  P2pConnectionRegistration,
   RelayConnectionRegistration,
   BearerConnectionRegistration,
   SshConnectionRegistration,
@@ -136,6 +145,7 @@ export function connectionRegistrationCatalogEntry(
 ): ConnectionCatalogEntry {
   switch (registration._tag) {
     case "PrimaryConnectionRegistration":
+    case "P2pConnectionRegistration":
     case "RelayConnectionRegistration":
       return {
         target: registration.target,

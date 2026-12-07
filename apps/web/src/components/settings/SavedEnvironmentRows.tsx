@@ -50,6 +50,7 @@ import {
   resolveServerSelfUpdateCapability,
   supportsDesktopAppUpdate,
 } from "~/versionSkew";
+import { useCloudAuth } from "~/cloud/betterAuthClient";
 import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { useT3ConnectTurnOn } from "~/cloud/useT3ConnectTurnOn";
 import { useCloudLinkController } from "~/cloud/useCloudLinkController";
@@ -584,6 +585,7 @@ function ConfiguredCloudLinkRow({
     needsRelayConfiguration,
     reconcileCloudState,
   } = useCloudLinkController(environmentId);
+  const { user: cloudUser, openAccountProfile } = useCloudAuth();
   const { openAuthPrompt } = useT3ConnectAuthPrompt();
   // The server unlinks and refuses relay changes under such a policy; unlinking stays possible.
   const messages = useMessages();
@@ -624,10 +626,20 @@ function ConfiguredCloudLinkRow({
   // a fresh sign-in offers both linking and publishing.
   const signedOut = isSignedIn === false;
   const signInButton = (
-    <Button size="sm" variant="outline" onClick={openAuthPrompt}>
+    <Button size="sm" variant="default" onClick={openAuthPrompt}>
       <T>Sign in</T>
     </Button>
   );
+  const accountLabel = cloudUser?.email || cloudUser?.name || null;
+  const accountInlineAction =
+    isSignedIn && accountLabel ? (
+      <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+        <span>{accountLabel}</span>
+        <InlineButton onClick={() => openAccountProfile("t3-connect")}>
+          <T>Manage account</T>
+        </InlineButton>
+      </span>
+    ) : null;
   const refreshLinkState = useEffectEvent(cloudLinkState.refresh);
   // The server rechecks reachability when the tunnel's 30 s readiness poll changes.
   // Poll while mounted, so a failed read does not stop later ones.
@@ -766,6 +778,7 @@ function ConfiguredCloudLinkRow({
             )
           }
         >
+          {accountInlineAction}
           {signedOut || connectDenial !== undefined ? null : (
             <T3ConnectTunnelUsage tunnelLimit={tunnelLimit} />
           )}

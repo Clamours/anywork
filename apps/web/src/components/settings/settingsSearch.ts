@@ -1291,7 +1291,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "network-access",
     title: msg("Network access"),
     to: "/settings/access",
-    targetId: "connections-environment",
+    targetId: "local-advanced-access",
     searchTerms: [msg("expose backend remote pairing local machine interfaces host restart")],
     localBackendManagementOnly: true,
   },
@@ -1299,7 +1299,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "tailscale-https",
     title: msg("Tailscale HTTPS"),
     to: "/settings/access",
-    targetId: "connections-environment",
+    targetId: "local-advanced-access",
     searchTerms: [msg("serve magicdns endpoint remote secure network")],
     desktopOnly: true,
     localBackendManagementOnly: true,
@@ -1308,6 +1308,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "wsl-backend",
     title: msg("WSL backend"),
     to: "/settings/access",
+    targetId: "local-advanced-access",
     searchTerms: [
       msg(
         "windows subsystem linux distro second server projects stop windows backend restart wsl only",
@@ -1362,7 +1363,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "preview-tunnel",
     title: msg("Preview tunnel"),
     to: "/settings/access",
-    targetId: "connections-environment",
+    targetId: "local-advanced-access",
     searchTerms: [
       msg("localhost loopback port forwarding open on this device browser tabs stream security"),
     ],

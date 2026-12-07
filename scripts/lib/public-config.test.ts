@@ -4,7 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
-import { loadRepoEnv } from "./public-config.ts";
+import { DEFAULT_RELAY_URL, loadRepoEnv } from "./public-config.ts";
 
 const temporaryDirectories: string[] = [];
 
@@ -49,6 +49,22 @@ describe("loadRepoEnv", () => {
       EXPO_PUBLIC_CLERK_JWT_TEMPLATE: "template_ci",
       ANYWORK_RELAY_URL: "https://ci.example.test",
       VITE_ANYWORK_RELAY_URL: "https://ci.example.test",
+    });
+  });
+
+  it("defaults relayUrl to api.connect.anywork.im and supports explicit opt-out", () => {
+    const repoRoot = makeTemporaryDirectory();
+    expect(loadRepoEnv({ baseEnv: {}, repoRoot })).toMatchObject({
+      ANYWORK_RELAY_URL: DEFAULT_RELAY_URL,
+      VITE_ANYWORK_RELAY_URL: DEFAULT_RELAY_URL,
+    });
+    expect(loadRepoEnv({ baseEnv: { ANYWORK_RELAY_URL: "" }, repoRoot })).toMatchObject({
+      ANYWORK_RELAY_URL: "",
+      VITE_ANYWORK_RELAY_URL: "",
+    });
+    expect(loadRepoEnv({ baseEnv: { ANYWORK_RELAY_URL: "off" }, repoRoot })).toMatchObject({
+      ANYWORK_RELAY_URL: "",
+      VITE_ANYWORK_RELAY_URL: "",
     });
   });
 });

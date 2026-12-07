@@ -113,6 +113,29 @@ export const appendClientConnectionParams = (
   }
 };
 
+export const exchangeRemoteConnectAssertion = Effect.fn(
+  "clientRuntime.authorization.exchangeRemoteConnectAssertion",
+)(function* (input: {
+  readonly httpBaseUrl: string;
+  readonly assertion: string;
+  readonly clientEndpointId?: string;
+  readonly dpopProof: string;
+  readonly timeoutMs?: number;
+}) {
+  const client = yield* makeEnvironmentHttpApiGroupClient(input.httpBaseUrl, "connect");
+  return yield* executeEnvironmentHttpRequest(
+    environmentEndpointUrl(input.httpBaseUrl, "/api/connect/exchange-assertion"),
+    input.timeoutMs ?? DEFAULT_REMOTE_REQUEST_TIMEOUT_MS,
+    client.exchangeAssertion({
+      headers: { dpop: input.dpopProof },
+      payload: {
+        assertion: input.assertion,
+        ...(input.clientEndpointId ? { clientEndpointId: input.clientEndpointId } : {}),
+      },
+    }),
+  );
+});
+
 export const exchangeRemoteDpopAccessToken = Effect.fn(
   "clientRuntime.authorization.exchangeRemoteDpopAccessToken",
 )(function* (input: {

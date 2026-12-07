@@ -8,7 +8,49 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import type * as Option from "effect/Option";
 
-import type { ConnectionAttemptError } from "../connection/model.ts";
+import { ConnectionBlockedError, type ConnectionAttemptError } from "../connection/model.ts";
+
+export interface IrohP2pForwardTarget {
+  readonly environmentId: EnvironmentId;
+  readonly irohEndpointId: string;
+  readonly relayUrl?: string | null;
+  readonly directAddrs?: ReadonlyArray<string>;
+}
+
+export interface PreparedIrohP2pForward {
+  readonly httpBaseUrl: string;
+  readonly wsBaseUrl: string;
+  readonly clientEndpointId: string;
+}
+
+/**
+ * Optional local Iroh QUIC dialer provided by Desktop (via `anywork-tunnel dial`)
+ * or Mobile (via `t3-iroh-tunnel`). Defaults to unavailable so plain browsers
+ * and test harnesses fall back cleanly to the hosted Edge Gateway.
+ */
+export class IrohP2pTunnelGateway extends Context.Reference<{
+  readonly isAvailable: Effect.Effect<boolean>;
+  readonly getClientEndpointId: Effect.Effect<Option.Option<string>>;
+  readonly ensureForward: (
+    target: IrohP2pForwardTarget,
+  ) => Effect.Effect<PreparedIrohP2pForward, ConnectionAttemptError>;
+  readonly removeForward: (irohEndpointId: string) => Effect.Effect<void>;
+  readonly notifyNetworkChange: Effect.Effect<void>;
+}>("@t3tools/client-runtime/platform/capabilities/IrohP2pTunnelGateway", {
+  defaultValue: () => ({
+    isAvailable: Effect.succeed(false),
+    getClientEndpointId: Effect.succeedNone,
+    ensureForward: () =>
+      Effect.fail(
+        new ConnectionBlockedError({
+          reason: "unsupported",
+          detail: "Iroh peer-to-peer tunneling is not available on this platform.",
+        }),
+      ),
+    removeForward: () => Effect.void,
+    notifyNetworkChange: Effect.void,
+  }),
+}) {}
 
 export interface PreparedSshEnvironment {
   readonly bootstrap: DesktopSshEnvironmentBootstrap;

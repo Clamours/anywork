@@ -16,6 +16,7 @@ import { relayProtectedErrorText } from "./errorPresentation.ts";
 
 const DEFAULT_STALE_TIME_MS = 15_000;
 const DEFAULT_IDLE_TTL_MS = 5 * 60_000;
+const OPAQUE_SESSION_TOKEN_CACHE_MS = 30_000;
 const CLERK_TOKEN_EXPIRY_SKEW_MS = 5_000;
 // Clerk retries a failed token request itself, but waits 3 s before the first
 // retry and longer before each next one. A fresh request usually answers at
@@ -112,7 +113,7 @@ export function createManagedRelaySession(input: ManagedRelaySessionInput): Mana
       cachedToken =
         typeof expiresAtSeconds === "number"
           ? { token, expiresAtMillis: expiresAtSeconds * 1_000 }
-          : null;
+          : { token, expiresAtMillis: nowMillis + OPAQUE_SESSION_TOKEN_CACHE_MS };
       return token;
     });
     const pending = { operation, startedAtMillis: nowMillis };

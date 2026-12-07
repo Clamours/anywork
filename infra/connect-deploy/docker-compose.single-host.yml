@@ -1,0 +1,182 @@
+# AWS Lightsail Singapore (ap-southeast-1) — Single-Host All-in-One Stack
+# Runs PostgreSQL 17, Control Plane (Node + Better Auth), Iroh 1.0 Edge Gateway,
+# Iroh 1.6 Relay (behind Caddy TLS), and Caddy (Cloudflare DNS-01 wildcard TLS) on one host.
+#
+# Usage (from `infra/connect-deploy/` or `/opt/anywork-connect/`):
+#   1. Populate `.env` (`chmod 600`) and render `iroh-relay.toml` (`chmod 600`) from
+#      `iroh-relay.single-host.toml`.
+#   2. Before DNS / CLOUDFLARE_DNS_API_TOKEN are ready, boot core services:
+#        docker compose -f docker-compose.single-host.yml up -d postgres control-plane edge-gateway iroh-relay
+#   3. Once Cloudflare DNS (DNS-only / grey cloud) & CLOUDFLARE_DNS_API_TOKEN are ready:
+#        docker compose -f docker-compose.single-host.yml up -d
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_buffers=128MB"
+      - "-c"
+      - "max_connections=100"
+      - "-c"
+      - "work_mem=4MB"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-anywork_connect}
+      POSTGRES_USER: ${POSTGRES_USER:-anywork}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "pg_isready -U ${POSTGRES_USER:-anywork} -d ${POSTGRES_DB:-anywork_connect}",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    networks:
+      - connect_internal
+
+  control-plane:
+    build:
+      context: ${CONNECT_BUILD_CONTEXT:-../..}
+      dockerfile: infra/connect-deploy/Dockerfile.control-plane
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NODE_OPTIONS: ${NODE_OPTIONS:---max-old-space-size=384}
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      DATABASE_URL: postgres://${POSTGRES_USER:-anywork}:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres:5432/${POSTGRES_DB:-anywork_connect}
+      RELAY_PUBLIC_ORIGIN: ${RELAY_PUBLIC_ORIGIN:-https://api.connect.anywork.im}
+      MANAGED_ENDPOINT_BASE_DOMAIN: ${MANAGED_ENDPOINT_BASE_DOMAIN:-connect.anywork.im}
+      MANAGED_ENDPOINT_NAMESPACE: ${MANAGED_ENDPOINT_NAMESPACE:-prod}
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET is required}
+      BETTER_AUTH_URL: ${BETTER_AUTH_URL:-https://api.connect.anywork.im}
+      BETTER_AUTH_TRUSTED_ORIGINS: ${BETTER_AUTH_TRUSTED_ORIGINS:-https://app.anywork.im,https://nightly.app.anywork.im,https://anywork.im,t3code://,anywork://,anywork-dev://,anywork-preview://}
+      DEVICE_VERIFICATION_URI: ${DEVICE_VERIFICATION_URI:-https://app.anywork.im/connect}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      CLOUD_MINT_PRIVATE_KEY: ${CLOUD_MINT_PRIVATE_KEY:?CLOUD_MINT_PRIVATE_KEY is required}
+      CLOUD_MINT_PUBLIC_KEY: ${CLOUD_MINT_PUBLIC_KEY:?CLOUD_MINT_PUBLIC_KEY is required}
+      CONTROL_PLANE_INTERNAL_TOKEN: ${CONTROL_PLANE_INTERNAL_TOKEN:?CONTROL_PLANE_INTERNAL_TOKEN is required}
+      RELAY_ACCESS_WEBHOOK_SECRET: ${RELAY_ACCESS_WEBHOOK_SECRET:?RELAY_ACCESS_WEBHOOK_SECRET is required}
+      IROH_RELAY_URLS: ${IROH_RELAY_URLS:-https://relay-sg.connect.anywork.im}
+      IROH_RELAY_AUTH_TOKEN: ${IROH_RELAY_AUTH_TOKEN:-}
+      EDGE_GATEWAY_INTERNAL_URL: http://edge-gateway:9091
+      EDGE_GATEWAY_HTTP_URL: http://edge-gateway:8080
+      EDGE_GATEWAY_PUBLIC_KEYS: ${EDGE_GATEWAY_PUBLIC_KEYS:-}
+      APNS_ENABLED: ${APNS_ENABLED:-false}
+      APNS_ENVIRONMENT: ${APNS_ENVIRONMENT:-production}
+      APNS_TEAM_ID: ${APNS_TEAM_ID:-}
+      APNS_KEY_ID: ${APNS_KEY_ID:-}
+      APNS_BUNDLE_ID: ${APNS_BUNDLE_ID:-}
+      APNS_PRIVATE_KEY: ${APNS_PRIVATE_KEY:-}
+      APNS_DELIVERY_JOB_SIGNING_SECRET: ${APNS_DELIVERY_JOB_SIGNING_SECRET:-}
+      FCM_SERVICE_ACCOUNT: ${FCM_SERVICE_ACCOUNT:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - connect_internal
+
+  edge-gateway:
+    build:
+      context: ${CONNECT_BUILD_CONTEXT:-../..}
+      dockerfile: infra/connect-deploy/Dockerfile.edge-gateway
+      args:
+        CARGO_BUILD_JOBS: ${CARGO_BUILD_JOBS:-2}
+    restart: unless-stopped
+    ports:
+      # Fixed UDP port enables direct QUIC hole-punching between Edge Gateway and hosts.
+      - "11204:11204/udp"
+    environment:
+      RUST_LOG: ${GATEWAY_RUST_LOG:-info,anywork_edge_gateway=info}
+      GATEWAY_LISTEN_ADDR: 0.0.0.0:8080
+      GATEWAY_METRICS_ADDR: 0.0.0.0:9091
+      GATEWAY_ALLOW_PRIVATE_METRICS: "true"
+      GATEWAY_KEY_FILE: /var/lib/anywork-gateway/gateway.key
+      GATEWAY_BASE_DOMAIN: ${MANAGED_ENDPOINT_BASE_DOMAIN:-connect.anywork.im}
+      CONTROL_PLANE_URL: http://control-plane:3000
+      CONTROL_PLANE_INTERNAL_TOKEN: ${CONTROL_PLANE_INTERNAL_TOKEN:?CONTROL_PLANE_INTERNAL_TOKEN is required}
+      IROH_RELAY_URLS: ${IROH_RELAY_URLS:-https://relay-sg.connect.anywork.im}
+      IROH_RELAY_AUTH_TOKEN: ${IROH_RELAY_AUTH_TOKEN:-}
+      GATEWAY_UDP_PORT: "11204"
+      GATEWAY_ROUTE_CACHE_TTL_SECS: "30"
+      GATEWAY_DIAL_TIMEOUT_SECS: "10"
+    volumes:
+      - gateway_data:/var/lib/anywork-gateway
+    depends_on:
+      control-plane:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9091/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - connect_internal
+
+  iroh-relay:
+    image: n0computer/iroh-relay:latest
+    restart: unless-stopped
+    environment:
+      RUST_LOG: ${IROH_RELAY_RUST_LOG:-info}
+    command: ["--config-path", "/etc/iroh-relay/config.toml"]
+    volumes:
+      - ${IROH_RELAY_CONFIG_PATH:-./iroh-relay.toml}:/etc/iroh-relay/config.toml:ro
+    depends_on:
+      control-plane:
+        condition: service_healthy
+    networks:
+      - connect_internal
+
+  caddy:
+    build:
+      context: ${CADDY_BUILD_CONTEXT:-.}
+      dockerfile: Dockerfile.caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      ACME_EMAIL: ${ACME_EMAIL:-ops@anywork.im}
+      CLOUDFLARE_DNS_API_TOKEN: ${CLOUDFLARE_DNS_API_TOKEN:-}
+    volumes:
+      - ${CADDYFILE_PATH:-./Caddyfile.single-host}:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      control-plane:
+        condition: service_healthy
+      edge-gateway:
+        condition: service_healthy
+      iroh-relay:
+        condition: service_started
+    networks:
+      connect_internal:
+        aliases:
+          - api.connect.anywork.im
+          - relay-sg.connect.anywork.im
+
+volumes:
+  caddy_data:
+  caddy_config:
+  gateway_data:
+  pg_data:
+
+networks:
+  connect_internal:
+    driver: bridge

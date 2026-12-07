@@ -1,5 +1,4 @@
 import { describe, expect, it } from "@effect/vitest";
-import { vi } from "vite-plus/test";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
@@ -9,14 +8,17 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as RelayConfiguration from "../Config.ts";
+import * as RelayDb from "../db.ts";
 import * as T3ChatAccounts from "./T3ChatAccounts.ts";
 
-const clerk = vi.hoisted(() => ({
-  getUser: async (): Promise<unknown> => ({ primaryEmailAddress: { emailAddress: "a@b.co" } }),
-}));
-vi.mock("@clerk/backend", () => ({
-  createClerkClient: () => ({ users: { getUser: () => clerk.getUser() } }),
-}));
+const emailLookup = {
+  query: (): Effect.Effect<ReadonlyArray<{ readonly email: string | null }>> =>
+    Effect.succeed([{ email: "a@b.co" }]),
+};
+
+const fakeDb = {
+  $client: () => emailLookup.query(),
+} as unknown as RelayDb.RelayDb["Service"];
 
 const SECRET = "shared-link-secret";
 
@@ -25,9 +27,6 @@ const relaySettings = (
 ): RelayConfiguration.RelayConfiguration["Service"] => ({
   relayIssuer: "https://relay.example.test",
   apns: null,
-  clerkSecretKey: Redacted.make("clerk-secret-key"),
-  clerkPublishableKey: "pk_test_test",
-  clerkJwtAudience: "t3-code-relay",
   apnsDeliveryJobSigningSecret: Redacted.make("apns-delivery-secret"),
   cloudMintPrivateKey: Redacted.make("cloud-mint-private-key"),
   cloudMintPublicKey: "cloud-mint-public-key",
@@ -71,6 +70,7 @@ const provide = (
     T3ChatAccounts.layer.pipe(
       Layer.provide(RelayConfiguration.layer(relaySettings(t3Chat))),
       Layer.provide(Layer.succeed(HttpClient.HttpClient, client)),
+      Layer.provide(Layer.succeed(RelayDb.RelayDb, fakeDb)),
     ),
   );
 
@@ -151,17 +151,17 @@ describe("T3ChatAccounts", () => {
     }).pipe(provide(client));
   });
 
-  it.effect("times out when Clerk stalls on the email lookup", () =>
+  it.effect("times out when the database stalls on the email lookup", () =>
     Effect.gen(function* () {
-      const getUser = clerk.getUser;
-      clerk.getUser = () => new Promise(() => {});
+      const prev = emailLookup.query;
+      emailLookup.query = () => Effect.never;
       const accounts = yield* T3ChatAccounts.T3ChatAccounts;
       const fiber = yield* Effect.forkChild(Effect.flip(accounts.createLinkUrl({ userId: "u" })));
       yield* TestClock.adjust("5 seconds");
       const error = yield* Fiber.join(fiber).pipe(
-        Effect.ensuring(Effect.sync(() => (clerk.getUser = getUser))),
+        Effect.ensuring(Effect.sync(() => (emailLookup.query = prev))),
       );
-      expect(error._tag).toBe("ClerkUserLookupFailed");
+      expect(error._tag).toBe("UserEmailLookupFailed");
     }).pipe(provide(fakeT3Chat({}).client)),
   );
 

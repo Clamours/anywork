@@ -58,9 +58,14 @@ export function removeCatalogValue<A>(
   return values.filter((value) => key(value) !== removedKey);
 }
 
+function isCloudTarget(target: ConnectionTarget): boolean {
+  return target._tag === "RelayConnectionTarget" || target._tag === "P2pConnectionTarget";
+}
+
 function connectionIdOf(target: ConnectionTarget): string | null {
   switch (target._tag) {
     case "PrimaryConnectionTarget":
+    case "P2pConnectionTarget":
     case "RelayConnectionTarget":
       return null;
     case "BearerConnectionTarget":
@@ -76,15 +81,16 @@ function routeKey(target: ConnectionTarget): string {
 function removeRouteMetadata(
   document: ConnectionCatalogDocument,
   removed: ReadonlyArray<ConnectionTarget>,
+  remainingForEnv: ReadonlyArray<ConnectionTarget>,
 ): ConnectionCatalogDocument {
   const connectionIds = new Set(removed.flatMap((target) => connectionIdOf(target) ?? []));
-  const relayRemoved = removed.some((target) => target._tag === "RelayConnectionTarget");
+  const cloudRemoved = removed.some(isCloudTarget) && !remainingForEnv.some(isCloudTarget);
   const environmentIds = new Set(removed.map((target) => target.environmentId));
   return {
     ...document,
     profiles: document.profiles.filter((value) => !connectionIds.has(value.connectionId)),
     credentials: document.credentials.filter((value) => !connectionIds.has(value.connectionId)),
-    remoteDpopTokens: relayRemoved
+    remoteDpopTokens: cloudRemoved
       ? document.remoteDpopTokens.filter((value) => !environmentIds.has(value.environmentId))
       : document.remoteDpopTokens,
   };
@@ -119,7 +125,7 @@ export function setRoutesInCatalog(
       : document.targets.slice(0, firstIndex).filter((t) => t.environmentId !== environmentId)
           .length;
   return {
-    ...removeRouteMetadata(document, dropped),
+    ...removeRouteMetadata(document, dropped, routes),
     targets: [...others.slice(0, insertAt), ...routes, ...others.slice(insertAt)],
   };
 }
@@ -132,6 +138,7 @@ export function registerConnectionInCatalog(
   const next = setRoutesInCatalog(document, registration.target.environmentId, routes);
 
   switch (registration._tag) {
+    case "P2pConnectionRegistration":
     case "RelayConnectionRegistration":
       return next;
     case "BearerConnectionRegistration":
@@ -200,8 +207,7 @@ export function putRemoteDpopTokenInCatalog(
   token: TokenStore.RemoteDpopAccessToken,
 ): ConnectionCatalogDocument {
   const registered = document.targets.some(
-    (target) =>
-      target._tag === "RelayConnectionTarget" && target.environmentId === token.environmentId,
+    (target) => isCloudTarget(target) && target.environmentId === token.environmentId,
   );
   if (!registered) {
     return document;

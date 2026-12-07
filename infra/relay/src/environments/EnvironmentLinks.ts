@@ -12,10 +12,12 @@ import * as Schema from "effect/Schema";
 import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 
 import * as RelayDb from "../db.ts";
+import { buildIrohEndpointInfo } from "../iroh/IrohRegistry.ts";
 import { relayEnvironmentLinks } from "../persistence/schema.ts";
 
 export interface RelayLinkedEnvironmentRecord extends RelayClientEnvironmentRecord {
   readonly environmentPublicKey: string;
+  readonly endpointKey?: string | null;
 }
 
 export interface AgentAwarenessDeliveryUserRecord {
@@ -108,6 +110,7 @@ export class EnvironmentLinks extends Context.Service<
       readonly request: RelayEnvironmentLinkRequest;
       readonly proof: RelayEnvironmentLinkProofPayload;
       readonly endpoint: RelayManagedEndpoint;
+      readonly endpointKey?: string | null;
     }) => Effect.Effect<void, EnvironmentLinkUpsertPersistenceError>;
     readonly listDeliveryUsersForEnvironment: (input: {
       readonly environmentId: string;
@@ -211,6 +214,7 @@ const make = Effect.gen(function* () {
                 endpointHttpBaseUrl: endpoint.httpBaseUrl,
                 endpointWsBaseUrl: endpoint.wsBaseUrl,
                 endpointProviderKind: endpoint.providerKind,
+                endpointKey: input.endpointKey ?? null,
                 notificationsEnabled: request.notificationsEnabled,
                 liveActivitiesEnabled: request.liveActivitiesEnabled,
                 managedTunnelsEnabled: request.managedTunnelsEnabled,
@@ -227,6 +231,7 @@ const make = Effect.gen(function* () {
                   endpointHttpBaseUrl: endpoint.httpBaseUrl,
                   endpointWsBaseUrl: endpoint.wsBaseUrl,
                   endpointProviderKind: endpoint.providerKind,
+                  ...(input.endpointKey !== undefined ? { endpointKey: input.endpointKey } : {}),
                   notificationsEnabled: request.notificationsEnabled,
                   liveActivitiesEnabled: request.liveActivitiesEnabled,
                   managedTunnelsEnabled: request.managedTunnelsEnabled,
@@ -293,6 +298,7 @@ const make = Effect.gen(function* () {
     }),
 
     listForUser: Effect.fn("relay.environment_links.list_for_user")(function* (input) {
+      const nowMillis = DateTime.toEpochMillis(yield* DateTime.now);
       return yield* db
         .select({
           environmentId: relayEnvironmentLinks.environmentId,
@@ -300,6 +306,14 @@ const make = Effect.gen(function* () {
           endpointHttpBaseUrl: relayEnvironmentLinks.endpointHttpBaseUrl,
           endpointWsBaseUrl: relayEnvironmentLinks.endpointWsBaseUrl,
           endpointProviderKind: relayEnvironmentLinks.endpointProviderKind,
+          endpointKey: relayEnvironmentLinks.endpointKey,
+          irohEndpointId: relayEnvironmentLinks.irohEndpointId,
+          preferredRelayUrl: relayEnvironmentLinks.preferredRelayUrl,
+          lanHintsJson: relayEnvironmentLinks.lanHintsJson,
+          gatewayWebhooksEnabled: relayEnvironmentLinks.gatewayWebhooksEnabled,
+          gatewayGuestLinksEnabled: relayEnvironmentLinks.gatewayGuestLinksEnabled,
+          gatewayHostedWebEnabled: relayEnvironmentLinks.gatewayHostedWebEnabled,
+          lastHeartbeatAt: relayEnvironmentLinks.lastHeartbeatAt,
           createdAt: relayEnvironmentLinks.createdAt,
         })
         .from(relayEnvironmentLinks)
@@ -311,18 +325,22 @@ const make = Effect.gen(function* () {
         )
         .pipe(
           Effect.map((rows) =>
-            rows.map((row) => ({
-              environmentId: row.environmentId as RelayClientEnvironmentRecord["environmentId"],
-              label:
-                row.environmentLabel.trim().length > 0 ? row.environmentLabel : row.environmentId,
-              endpoint: {
-                httpBaseUrl: row.endpointHttpBaseUrl,
-                wsBaseUrl: row.endpointWsBaseUrl,
-                providerKind:
-                  row.endpointProviderKind as RelayClientEnvironmentRecord["endpoint"]["providerKind"],
-              },
-              linkedAt: row.createdAt,
-            })),
+            rows.map((row) => {
+              const iroh = buildIrohEndpointInfo(row, nowMillis);
+              return {
+                environmentId: row.environmentId as RelayClientEnvironmentRecord["environmentId"],
+                label:
+                  row.environmentLabel.trim().length > 0 ? row.environmentLabel : row.environmentId,
+                endpoint: {
+                  httpBaseUrl: row.endpointHttpBaseUrl,
+                  wsBaseUrl: row.endpointWsBaseUrl,
+                  providerKind:
+                    row.endpointProviderKind as RelayClientEnvironmentRecord["endpoint"]["providerKind"],
+                },
+                linkedAt: row.createdAt,
+                ...(iroh ? { iroh } : {}),
+              };
+            }),
           ),
           Effect.mapError(
             (cause) =>
@@ -338,6 +356,7 @@ const make = Effect.gen(function* () {
       yield* Effect.annotateCurrentSpan({
         "relay.environment_id": input.environmentId,
       });
+      const nowMillis = DateTime.toEpochMillis(yield* DateTime.now);
       return yield* db
         .select({
           environmentId: relayEnvironmentLinks.environmentId,
@@ -346,6 +365,14 @@ const make = Effect.gen(function* () {
           endpointHttpBaseUrl: relayEnvironmentLinks.endpointHttpBaseUrl,
           endpointWsBaseUrl: relayEnvironmentLinks.endpointWsBaseUrl,
           endpointProviderKind: relayEnvironmentLinks.endpointProviderKind,
+          endpointKey: relayEnvironmentLinks.endpointKey,
+          irohEndpointId: relayEnvironmentLinks.irohEndpointId,
+          preferredRelayUrl: relayEnvironmentLinks.preferredRelayUrl,
+          lanHintsJson: relayEnvironmentLinks.lanHintsJson,
+          gatewayWebhooksEnabled: relayEnvironmentLinks.gatewayWebhooksEnabled,
+          gatewayGuestLinksEnabled: relayEnvironmentLinks.gatewayGuestLinksEnabled,
+          gatewayHostedWebEnabled: relayEnvironmentLinks.gatewayHostedWebEnabled,
+          lastHeartbeatAt: relayEnvironmentLinks.lastHeartbeatAt,
           createdAt: relayEnvironmentLinks.createdAt,
         })
         .from(relayEnvironmentLinks)
@@ -360,23 +387,23 @@ const make = Effect.gen(function* () {
         .pipe(
           Effect.map((rows) => {
             const row = rows[0];
-            return row
-              ? {
-                  environmentId: row.environmentId as RelayClientEnvironmentRecord["environmentId"],
-                  label:
-                    row.environmentLabel.trim().length > 0
-                      ? row.environmentLabel
-                      : row.environmentId,
-                  endpoint: {
-                    httpBaseUrl: row.endpointHttpBaseUrl,
-                    wsBaseUrl: row.endpointWsBaseUrl,
-                    providerKind:
-                      row.endpointProviderKind as RelayClientEnvironmentRecord["endpoint"]["providerKind"],
-                  },
-                  environmentPublicKey: row.environmentPublicKey,
-                  linkedAt: row.createdAt,
-                }
-              : null;
+            if (!row) return null;
+            const iroh = buildIrohEndpointInfo(row, nowMillis);
+            return {
+              environmentId: row.environmentId as RelayClientEnvironmentRecord["environmentId"],
+              label:
+                row.environmentLabel.trim().length > 0 ? row.environmentLabel : row.environmentId,
+              endpoint: {
+                httpBaseUrl: row.endpointHttpBaseUrl,
+                wsBaseUrl: row.endpointWsBaseUrl,
+                providerKind:
+                  row.endpointProviderKind as RelayClientEnvironmentRecord["endpoint"]["providerKind"],
+              },
+              environmentPublicKey: row.environmentPublicKey,
+              endpointKey: row.endpointKey,
+              linkedAt: row.createdAt,
+              ...(iroh ? { iroh } : {}),
+            };
           }),
           Effect.mapError(
             (cause) =>
@@ -402,6 +429,7 @@ const make = Effect.gen(function* () {
           endpointHttpBaseUrl: relayEnvironmentLinks.endpointHttpBaseUrl,
           endpointWsBaseUrl: relayEnvironmentLinks.endpointWsBaseUrl,
           endpointProviderKind: relayEnvironmentLinks.endpointProviderKind,
+          endpointKey: relayEnvironmentLinks.endpointKey,
           createdAt: relayEnvironmentLinks.createdAt,
           holdWebhooksWhileOffline: relayEnvironmentLinks.holdWebhooksWhileOffline,
         })
@@ -410,7 +438,10 @@ const make = Effect.gen(function* () {
           and(
             eq(relayEnvironmentLinks.environmentId, input.environmentId),
             isNull(relayEnvironmentLinks.revokedAt),
-            eq(relayEnvironmentLinks.endpointProviderKind, "cloudflare_tunnel"),
+            or(
+              eq(relayEnvironmentLinks.endpointProviderKind, "cloudflare_tunnel"),
+              eq(relayEnvironmentLinks.endpointProviderKind, "iroh"),
+            ),
             eq(relayEnvironmentLinks.managedTunnelsEnabled, true),
             input.userId === undefined ? undefined : eq(relayEnvironmentLinks.userId, input.userId),
             input.environmentPublicKey === undefined
@@ -432,6 +463,7 @@ const make = Effect.gen(function* () {
                   row.endpointProviderKind as RelayClientEnvironmentRecord["endpoint"]["providerKind"],
               },
               environmentPublicKey: row.environmentPublicKey,
+              endpointKey: row.endpointKey,
               linkedAt: row.createdAt,
               holdWebhooksWhileOffline: row.holdWebhooksWhileOffline,
             })),

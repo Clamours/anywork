@@ -18,6 +18,7 @@ import type { MFunctionType } from "gt-i18n/types";
 
 export type ConnectionRouteKind =
   | "relay"
+  | "p2p"
   | "loopback"
   | "lan"
   | "tailnet"
@@ -26,11 +27,14 @@ export type ConnectionRouteKind =
   | "ssh";
 
 export const RELAY_ROUTE_ID = "relay";
+const P2P_ROUTE_ID = "p2p";
 
 export function connectionRouteId(target: ConnectionTarget): string {
   switch (target._tag) {
     case "PrimaryConnectionTarget":
       return "primary";
+    case "P2pConnectionTarget":
+      return P2P_ROUTE_ID;
     case "RelayConnectionTarget":
       return RELAY_ROUTE_ID;
     case "BearerConnectionTarget":
@@ -92,6 +96,8 @@ function directAddressKind(hostname: string, tailscale = false) {
 
 export function connectionRouteKind(route: ConnectionRoute): ConnectionRouteKind {
   switch (route.target._tag) {
+    case "P2pConnectionTarget":
+      return "p2p";
     case "RelayConnectionTarget":
       return "relay";
     case "SshConnectionTarget":
@@ -110,14 +116,14 @@ export function connectionRouteKind(route: ConnectionRoute): ConnectionRouteKind
 }
 
 /**
- * Whether the route's address reaches the same machine on every network: TLS
- * proves who answers, and loopback cannot move. Any other plain http address,
- * a tailnet one too once Tailscale is down, can belong to another machine after
- * a network change, so an answer from it is not kept.
+ * Whether the route reaches the same machine on every network (TLS, loopback,
+ * or Iroh QUIC pinned by Ed25519 EndpointId). Plain HTTP addresses can change
+ * owners across networks, so answers from them are not cached.
  */
 export function routeKeepsItsHost(route: ConnectionRoute): boolean {
   if (routeHttpBaseUrl(route)?.startsWith("https:") === true) return true;
-  return connectionRouteKind(route) === "loopback";
+  const kind = connectionRouteKind(route);
+  return kind === "loopback" || kind === "p2p";
 }
 
 /** A loopback or LAN host answers within a few seconds or is not there. */
@@ -135,9 +141,10 @@ const ROUTE_KIND_RANK: Record<ConnectionRouteKind, number> = {
   lan: 1,
   tailnet: 2,
   vpn: 2,
-  public: 3,
-  ssh: 4,
-  relay: 5,
+  p2p: 3,
+  public: 4,
+  ssh: 5,
+  relay: 6,
 };
 
 export function insertRoute(
@@ -195,6 +202,8 @@ export function connectionRouteLabel(route: ConnectionRoute): string {
   switch (connectionRouteKind(route)) {
     case "relay":
       return T3_CONNECT_NAME;
+    case "p2p":
+      return "P2P";
     case "loopback":
       return msg("This device");
     case "lan":
@@ -230,6 +239,9 @@ export function connectionRouteLabelText(
 }
 
 export function connectionRouteAddress(route: ConnectionRoute): string | null {
+  if (route.target._tag === "P2pConnectionTarget") {
+    return `iroh://${route.target.irohEndpointId.slice(0, 12)}…`;
+  }
   if (route.target._tag === "SshConnectionTarget") {
     const profile = Option.getOrNull(route.profile);
     return profile?._tag === "SshConnectionProfile" ? profile.target.alias : null;
@@ -259,12 +271,17 @@ export function mergeLearnedRoutes(input: {
   const { entry } = input;
   const active = input.activeRoute.target;
   const saved = connectionRoutes(entry);
-  if (active._tag !== "RelayConnectionTarget" && active._tag !== "BearerConnectionTarget") {
+  if (
+    active._tag !== "RelayConnectionTarget" &&
+    active._tag !== "P2pConnectionTarget" &&
+    active._tag !== "BearerConnectionTarget"
+  ) {
     return null;
   }
   const activeProfile = Option.getOrNull(input.activeRoute.profile);
   const authorization =
     active._tag === "RelayConnectionTarget" ||
+    active._tag === "P2pConnectionTarget" ||
     (activeProfile?._tag === "BearerConnectionProfile" &&
       activeProfile.authorization === "t3-connect")
       ? ("t3-connect" as const)
@@ -462,12 +479,22 @@ export function routesAfterRemoving(
 ): ReadonlyArray<ConnectionRoute> {
   const removed = routes.find((route) => connectionRouteId(route.target) === removedId);
   if (removed === undefined) return routes;
+  const hasRemainingCloudRoute = routes.some(
+    (route) =>
+      route !== removed &&
+      (route.target._tag === "RelayConnectionTarget" ||
+        route.target._tag === "P2pConnectionTarget"),
+  );
   return routes.filter((route) => {
     if (route === removed) return false;
     if (!isLearned(route)) return true;
     const profile = Option.getOrNull(route.profile);
     if (profile?._tag === "BearerConnectionProfile" && profile.authorization === "t3-connect") {
-      return removed.target._tag !== "RelayConnectionTarget";
+      return (
+        (removed.target._tag !== "RelayConnectionTarget" &&
+          removed.target._tag !== "P2pConnectionTarget") ||
+        hasRemainingCloudRoute
+      );
     }
     return credentialConnectionId(connectionRouteId(route.target)) !== removedId;
   });

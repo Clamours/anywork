@@ -215,7 +215,7 @@ describe("releaseManagedTunnelOnShutdown", () => {
                     } satisfies ManagedEndpointRuntime.CloudManagedEndpointRuntimeStatus)
                   : ({
                       status: "running",
-                      providerKind: "cloudflare_tunnel",
+                      providerKind: config.providerKind === "iroh" ? "iroh" : "cloudflare_tunnel",
                       pid: 123,
                     } satisfies ManagedEndpointRuntime.CloudManagedEndpointRuntimeStatus);
               }),
@@ -1302,6 +1302,45 @@ describe("releaseManagedTunnelOnShutdown", () => {
         applyConfigCalls: [],
         requests: [],
         latestReachability: Effect.succeedSome(reachable),
+      }),
+    );
+  });
+
+  it.effect("starts the Iroh sidecar runtime when applyRelayConfig receives an iroh config", () => {
+    const { store } = makeMemorySecretStore();
+    const applyConfigCalls: Array<unknown> = [];
+    const cloudMintPublicKey =
+      "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAMY09Vo5CzEA6aEkhB/0h27t4Qs71SHS1fTSI4K0KvZQ=\n-----END PUBLIC KEY-----\n";
+    const irohRuntime = {
+      providerKind: "iroh" as const,
+      connectorToken: "iroh",
+      endpointKey: "fd860c27802fcf36",
+      tunnelId: "fd860c27802fcf36",
+      tunnelName: "fd860c27802fcf36.connect.anywork.im",
+      relayUrls: ["https://relay-sg.connect.anywork.im"],
+      gatewayPeers: ["6d20c10cbbeec285e595e6965885e093afecdd6501e4b6ad12caec15802f298d"],
+    };
+
+    return Effect.gen(function* () {
+      const link = yield* CloudLink.CloudLink;
+      const result = yield* link.applyRelayConfig({
+        relayUrl: "https://api.connect.anywork.im",
+        cloudUserId: "user-iroh",
+        environmentCredential: "env-cred",
+        cloudMintPublicKey,
+        endpointRuntime: irohRuntime,
+      });
+
+      expect(result).toEqual({
+        ok: true,
+        endpointRuntimeStatus: { status: "running", providerKind: "iroh", pid: 123 },
+      });
+      expect(applyConfigCalls).toContainEqual(irohRuntime);
+    }).pipe(
+      provideReleaseHarness({
+        store,
+        applyConfigCalls,
+        requests: [],
       }),
     );
   });

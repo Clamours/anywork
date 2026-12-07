@@ -7,10 +7,14 @@ import {
   EnvironmentId,
   type ExecutionEnvironmentDescriptor,
 } from "@t3tools/contracts";
-import { RelayEnvironmentConnectScope } from "@t3tools/contracts/relay";
+import {
+  type RelayConnectAssertionResponse,
+  RelayEnvironmentConnectScope,
+} from "@t3tools/contracts/relay";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
 import {
+  exchangeRemoteConnectAssertion,
   exchangeRemoteDpopAccessToken,
   type RemoteEnvironmentAuthError,
   resolveRemoteDpopWebSocketConnectionUrl,
@@ -94,6 +98,17 @@ export class RemoteEnvironmentAuthorization extends Context.Service<
       readonly connectionId: string;
       readonly httpBaseUrl: string;
       readonly wsBaseUrl: string;
+    }) => Effect.Effect<AuthorizedRemoteEnvironment, ConnectionAttemptError>;
+    /**
+     * Authorizes a direct Iroh P2P forward using a short-lived signed connect assertion,
+     * requiring zero reverse HTTP call from the Control Plane to the host.
+     */
+    readonly authorizeP2pDpop?: (input: {
+      readonly expectedEnvironmentId: EnvironmentId;
+      readonly httpBaseUrl: string;
+      readonly wsBaseUrl: string;
+      readonly clientEndpointId: string;
+      readonly prefetchedAssertion?: RelayConnectAssertionResponse;
     }) => Effect.Effect<AuthorizedRemoteEnvironment, ConnectionAttemptError>;
     readonly authorizeDirectDpopHttp: (
       connection: DirectDpopConnection,
@@ -183,6 +198,7 @@ export const make = Effect.gen(function* () {
   const presentation = yield* ClientCapabilities.ClientPresentation;
   const tokenStore = yield* TokenStore.RemoteDpopAccessTokenStore;
   const credentials = yield* ConnectionCredentialStore.ConnectionCredentialStore;
+  const p2pGateway = yield* ClientCapabilities.IrohP2pTunnelGateway;
   const httpClient = yield* HttpClient.HttpClient;
   const tokenLock = yield* Semaphore.make(1);
   const directTokenLocks = yield* KeyedLock.make<string>();
@@ -284,6 +300,7 @@ export const make = Effect.gen(function* () {
       token: TokenStore.RemoteDpopAccessToken,
       timeoutMs?: number,
       endpoint: { readonly httpBaseUrl: string; readonly wsBaseUrl: string } = token.endpoint,
+      connectionMethod: ClientConnectionMethod = "relay",
     ) {
       return yield* resolveRemoteDpopWebSocketConnectionUrl({
         wsBaseUrl: endpoint.wsBaseUrl,
@@ -300,7 +317,7 @@ export const make = Effect.gen(function* () {
             ),
           ),
         clientMetadata: presentation.metadata,
-        connectionMethod: "relay",
+        connectionMethod,
         ...(timeoutMs === undefined ? {} : { timeoutMs }),
       });
     },
@@ -680,10 +697,278 @@ export const make = Effect.gen(function* () {
     },
   });
 
+  const obtainConnectAssertion = Effect.fn("relay.connection.assertion.obtain")(function* (
+    environmentId: EnvironmentId,
+    identity: ClientCapabilities.CloudSessionIdentity,
+    thumbprint: string,
+    clientEndpointId: string,
+  ) {
+    const createConnectAssertion = relay.createConnectAssertion;
+    if (createConnectAssertion === undefined) {
+      return yield* new ConnectionBlockedError({
+        reason: "unsupported",
+        detail: "This relay does not support direct P2P connect assertions.",
+      });
+    }
+    yield* assertSession(identity);
+    const clerkToken = yield* cloudSession.clerkToken.pipe(
+      Effect.withSpan("relay.connection.cloudSessionToken.resolve"),
+    );
+    const deviceId = yield* deviceIdentity.deviceId.pipe(
+      Effect.withSpan("relay.connection.deviceIdentity.resolve"),
+    );
+    yield* assertSession(identity);
+    const issued = yield* createConnectAssertion({
+      clerkToken,
+      scopes: [RelayEnvironmentConnectScope],
+      environmentId,
+      payload: {
+        ...(Option.isSome(deviceId) ? { deviceId: deviceId.value } : {}),
+        clientEndpointId,
+        clientProofKeyThumbprint: thumbprint,
+      },
+    }).pipe(Effect.mapError(mapManagedRelayError));
+    if (issued.environmentId !== environmentId) {
+      return yield* environmentMismatchError({
+        expected: environmentId,
+        actual: issued.environmentId,
+      });
+    }
+    yield* assertSession(identity);
+    return issued;
+  });
+
+  const authorizeP2pDpop = Effect.fn("clientRuntime.connection.remote.authorizeP2pDpop")(
+    function* (input: {
+      readonly expectedEnvironmentId: EnvironmentId;
+      readonly httpBaseUrl: string;
+      readonly wsBaseUrl: string;
+      readonly clientEndpointId: string;
+      readonly prefetchedAssertion?: RelayConnectAssertionResponse;
+    }) {
+      const session = yield* cloudSession.identity;
+      if (Option.isNone(session)) {
+        return yield* sessionPending();
+      }
+      const identity = session.value;
+      const thumbprint = yield* signer.thumbprint.pipe(
+        Effect.mapError(proofError(msg("Could not load the environment authorization key."))),
+        Effect.withSpan("environment.authorization.dpopKey.resolve"),
+      );
+      const descriptor = yield* fetchDescriptor(input.httpBaseUrl, "direct").pipe(
+        Effect.provideService(HttpClient.HttpClient, httpClient),
+        Effect.withSpan("environment.authorization.p2pDescriptor"),
+      );
+      if (descriptor.environmentId !== input.expectedEnvironmentId) {
+        return yield* environmentMismatchError({
+          expected: input.expectedEnvironmentId,
+          actual: descriptor.environmentId,
+        });
+      }
+      const endpoint = { httpBaseUrl: input.httpBaseUrl, wsBaseUrl: input.wsBaseUrl };
+      const now = yield* Clock.currentTimeMillis;
+      const cached = yield* tokenStore
+        .get(input.expectedEnvironmentId)
+        .pipe(Effect.withSpan("environment.authorization.accessToken.cache"));
+      const owner = tokenOwners.get(input.expectedEnvironmentId);
+      if (
+        Option.isSome(cached) &&
+        cached.value.environmentId === input.expectedEnvironmentId &&
+        cached.value.accountId === identity.accountId &&
+        cached.value.dpopThumbprint === thumbprint &&
+        cached.value.expiresAtEpochMs > now + DPOP_ACCESS_TOKEN_REFRESH_SKEW_MS &&
+        (owner?.accessToken !== cached.value.accessToken || owner.identity === identity)
+      ) {
+        const cachedSocket = yield* createDpopSocketUrl(
+          cached.value,
+          CACHED_ENDPOINT_SOCKET_TIMEOUT_MS,
+          endpoint,
+          "direct",
+        ).pipe(Effect.result);
+        if (Result.isSuccess(cachedSocket)) {
+          yield* assertSession(identity);
+          return {
+            ...httpAuthorization(cached.value, input.httpBaseUrl),
+            socketUrl: cachedSocket.success,
+            descriptor,
+          };
+        }
+        if (cachedSocket.failure._tag === "ConnectionBlockedError") {
+          return yield* mapDpopSocketError(cachedSocket.failure);
+        }
+        if (cachedSocket.failure._tag !== "EnvironmentAuthInvalidError") {
+          return yield* mapDpopSocketError(cachedSocket.failure);
+        }
+        yield* tokenLock.withPermits(1)(
+          removeRejectedToken(input.expectedEnvironmentId, cached.value.accessToken),
+        );
+      }
+
+      const assertionResponse =
+        input.prefetchedAssertion ??
+        (yield* obtainConnectAssertion(
+          input.expectedEnvironmentId,
+          identity,
+          thumbprint,
+          input.clientEndpointId,
+        ));
+      const assertionProof = yield* signer
+        .createProof({
+          method: "POST",
+          url: environmentEndpointUrl(input.httpBaseUrl, "/api/connect/exchange-assertion"),
+        })
+        .pipe(
+          Effect.mapError(proofError(msg("Could not create the environment authorization proof."))),
+        );
+      yield* assertSession(identity);
+      const exchanged = yield* exchangeRemoteConnectAssertion({
+        httpBaseUrl: input.httpBaseUrl,
+        assertion: assertionResponse.assertion,
+        clientEndpointId: input.clientEndpointId,
+        dpopProof: assertionProof,
+      }).pipe(
+        Effect.mapError((error) => mapRemoteDpopEnvironmentError(error, "direct")),
+        Effect.provideService(HttpClient.HttpClient, httpClient),
+        Effect.withSpan("environment.authorization.assertion.exchange"),
+      );
+      const tokenProof = yield* signer
+        .createProof({
+          method: "POST",
+          url: environmentEndpointUrl(input.httpBaseUrl, "/oauth/token"),
+        })
+        .pipe(
+          Effect.mapError(proofError(msg("Could not create the environment authorization proof."))),
+        );
+      yield* assertSession(identity);
+      const access = yield* exchangeRemoteDpopAccessToken({
+        httpBaseUrl: input.httpBaseUrl,
+        credential: exchanged.credential,
+        dpopProof: tokenProof,
+        clientMetadata: presentation.metadata,
+      }).pipe(
+        Effect.mapError((error) =>
+          error._tag === "EnvironmentConnectApprovalPendingError"
+            ? approvalPendingError(descriptor.label, thumbprint, error.traceId)
+            : mapRemoteDpopEnvironmentError(error, "direct"),
+        ),
+        Effect.provideService(HttpClient.HttpClient, httpClient),
+        Effect.withSpan("environment.authorization.accessToken.exchange"),
+      );
+      const issuedAt = yield* Clock.currentTimeMillis;
+      const token = new TokenStore.RemoteDpopAccessToken({
+        environmentId: descriptor.environmentId,
+        accountId: identity.accountId,
+        label: descriptor.label,
+        endpoint: assertionResponse.endpoint,
+        accessToken: access.access_token,
+        expiresAtEpochMs: issuedAt + access.expires_in * 1_000,
+        dpopThumbprint: thumbprint,
+      });
+      yield* tokenLock.withPermits(1)(
+        Effect.gen(function* () {
+          yield* assertSession(identity);
+          yield* tokenStore
+            .put(token)
+            .pipe(Effect.withSpan("environment.authorization.accessToken.persist"));
+          tokenOwners.set(input.expectedEnvironmentId, {
+            accessToken: token.accessToken,
+            identity,
+          });
+        }),
+      );
+      const socket = yield* createDpopSocketUrl(token, undefined, endpoint, "direct").pipe(
+        Effect.result,
+      );
+      if (Result.isFailure(socket)) {
+        return yield* mapDpopSocketError(socket.failure);
+      }
+      yield* assertSession(identity);
+      return {
+        ...httpAuthorization(token, input.httpBaseUrl),
+        socketUrl: socket.success,
+        descriptor,
+      };
+    },
+  );
+
+  const tryUpgradeRelayToP2p = Effect.fn("clientRuntime.connection.remote.tryUpgradeRelayToP2p")(
+    function* (environmentId: EnvironmentId) {
+      if (relay.createConnectAssertion === undefined) {
+        return Option.none<AuthorizedRemoteEnvironment>();
+      }
+      if (!(yield* p2pGateway.isAvailable)) {
+        return Option.none<AuthorizedRemoteEnvironment>();
+      }
+      const clientEndpointId = yield* p2pGateway.getClientEndpointId;
+      if (Option.isNone(clientEndpointId)) {
+        return Option.none<AuthorizedRemoteEnvironment>();
+      }
+      const session = yield* cloudSession.identity;
+      if (Option.isNone(session)) {
+        return yield* sessionPending();
+      }
+      const thumbprint = yield* signer.thumbprint.pipe(
+        Effect.mapError(proofError(msg("Could not load the environment authorization key."))),
+      );
+      const attempt = yield* Effect.gen(function* () {
+        const assertion = yield* obtainConnectAssertion(
+          environmentId,
+          session.value,
+          thumbprint,
+          clientEndpointId.value,
+        );
+        if (assertion.iroh === null || assertion.iroh.endpointId === null) {
+          return Option.none<AuthorizedRemoteEnvironment>();
+        }
+        const directAddrs = (assertion.iroh.lanHints ?? []).filter((hint) =>
+          /^(?:\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):\d{1,5}$/.test(hint.trim()),
+        );
+        const forward = yield* p2pGateway.ensureForward({
+          environmentId,
+          irohEndpointId: assertion.iroh.endpointId,
+          relayUrl: assertion.iroh.relayUrl,
+          ...(directAddrs.length > 0 ? { directAddrs } : {}),
+        });
+        const authorized = yield* authorizeP2pDpop({
+          expectedEnvironmentId: environmentId,
+          httpBaseUrl: forward.httpBaseUrl,
+          wsBaseUrl: forward.wsBaseUrl,
+          clientEndpointId: forward.clientEndpointId,
+          prefetchedAssertion: assertion,
+        });
+        return Option.some(authorized);
+      }).pipe(Effect.result);
+
+      if (Result.isSuccess(attempt)) {
+        return attempt.success;
+      }
+      const error = attempt.failure;
+      if (
+        (error._tag === "ConnectionTransientError" &&
+          (error.reason === "approval-pending" || error.reason === "session-pending")) ||
+        (error._tag === "ConnectionBlockedError" && error.reason === "authentication")
+      ) {
+        return yield* error;
+      }
+      yield* Effect.logDebug("Falling back from direct Iroh P2P to Edge Gateway", {
+        environmentId,
+        reason: error.reason,
+        detail: error.detail,
+      });
+      return Option.none<AuthorizedRemoteEnvironment>();
+    },
+  );
+
   const authorizeDpop = Effect.fn("clientRuntime.connection.remote.authorizeDpop")(function* (
     input: Parameters<RemoteEnvironmentAuthorization["Service"]["authorizeDpop"]>[0],
   ) {
     const endpoint = input.directEndpoint;
+    if (endpoint === undefined) {
+      const upgraded = yield* tryUpgradeRelayToP2p(input.expectedEnvironmentId);
+      if (Option.isSome(upgraded)) {
+        return upgraded.value;
+      }
+    }
     const directDescriptor =
       endpoint === undefined
         ? undefined
@@ -767,6 +1052,7 @@ export const make = Effect.gen(function* () {
       return authorizeDpop(input);
     }),
     authorizeDirectDpop,
+    authorizeP2pDpop,
     authorizeDirectDpopHttp: Effect.fn("environment.authorization.directHttp")(
       function* (connection, rejectedAccessToken) {
         const credential = yield* directDpopToken(connection, rejectedAccessToken);

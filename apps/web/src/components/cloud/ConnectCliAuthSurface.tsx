@@ -1,76 +1,86 @@
-import { useAuth, useClerk } from "@clerk/react";
-import { readConnectAuthorizeRequest } from "@t3tools/shared/connectAuth";
-import { msg, T, useGT, useMessages } from "gt-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { T, useGT } from "gt-react";
+import { type FormEvent, useState } from "react";
 
-import {
-  buildConnectCliClerkAuthorizeUrl,
-  connectCliSignInRedirectUrl,
-} from "../../cloud/connectCliAuth";
-import { isElectron } from "../../env";
-import { StandalonePage, StandalonePageHeader } from "../ui/standalone-page";
-import { resolveClerkSignInProps } from "../clerk/authRedirect";
-import { retryClerkLoad, useClerkLoadFailed } from "../clerk/clerkLoadFailure";
+import { useCloudAuth } from "../../cloud/betterAuthClient";
 import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { Label } from "../ui/label";
+import { Spinner } from "../ui/spinner";
+import { StandalonePage, StandalonePageHeader } from "../ui/standalone-page";
 
-const invalidLinkMessage = {
-  context: msg("Authorization request"),
-  title: msg("This connect link is incomplete"),
-  description: msg(
-    "The link is missing its authorization request. Re-run `t3 connect` in your terminal and open the freshly printed URL.",
-  ),
-} as const;
+function initialUserCodeFromLocation(): string {
+  try {
+    const params = new URL(window.location.href).searchParams;
+    return (params.get("user_code") ?? params.get("code") ?? "").trim().toUpperCase();
+  } catch {
+    return "";
+  }
+}
 
 export function ConnectCliAuthorizeSurface() {
-  const [request] = useState(() => readConnectAuthorizeRequest(new URL(window.location.href)));
   const gt = useGT();
-  const m = useMessages();
-  const clerk = useClerk();
-  const { isLoaded, isSignedIn } = useAuth();
-  const loadFailed = useClerkLoadFailed();
-  const signInOpened = useRef(false);
-  const redirecting = useRef(false);
+  const {
+    status,
+    isLoaded,
+    isSignedIn,
+    user,
+    openSignIn,
+    retry,
+    approveDeviceCode,
+    denyDeviceCode,
+  } = useCloudAuth();
+  const [userCode, setUserCode] = useState(initialUserCodeFromLocation);
+  const [pending, setPending] = useState<"approve" | "deny" | null>(null);
+  const [decision, setDecision] = useState<"approved" | "denied" | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
-  const openSignIn = () => {
-    if (!request) {
+  const handleDecision = async (action: "approve" | "deny") => {
+    const trimmed = userCode.trim().toUpperCase();
+    if (!trimmed) {
+      setError(gt("Enter the verification code shown in your terminal."));
       return;
     }
-    clerk.openSignIn(
-      resolveClerkSignInProps(
-        connectCliSignInRedirectUrl(request, window.location.href),
-        isElectron,
-      ),
-    );
+    setError(null);
+    setPending(action);
+    const result =
+      action === "approve" ? await approveDeviceCode(trimmed) : await denyDeviceCode(trimmed);
+    setPending(null);
+    if (!result.ok) {
+      setError(
+        result.error ??
+          (action === "approve"
+            ? gt("Could not approve this terminal session.")
+            : gt("Could not deny this terminal session.")),
+      );
+      return;
+    }
+    setDecision(action === "approve" ? "approved" : "denied");
   };
-  const openSignInOnLoad = useEffectEvent(openSignIn);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens Clerk sign-in or navigates the window to the authorize URL once Clerk has loaded
-  useEffect(() => {
-    if (!request || !isLoaded || redirecting.current) {
-      return;
-    }
-    if (!isSignedIn) {
-      if (!signInOpened.current) {
-        signInOpened.current = true;
-        openSignInOnLoad();
-      }
-      return;
-    }
-    const authorizeUrl = buildConnectCliClerkAuthorizeUrl(request);
-    if (!authorizeUrl) {
-      return;
-    }
-    redirecting.current = true;
-    window.location.assign(authorizeUrl);
-  }, [isLoaded, isSignedIn, request]);
+  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void handleDecision("approve");
+  };
 
-  if (!request) {
+  if (decision === "approved") {
     return (
       <StandalonePage>
         <StandalonePageHeader
-          context={m(invalidLinkMessage.context)}
-          title={m(invalidLinkMessage.title)}
-          description={m(invalidLinkMessage.description)}
+          context={gt("Terminal authorization")}
+          title={gt("Terminal authorized")}
+          description={gt("You can close this tab and return to your terminal.")}
+        />
+      </StandalonePage>
+    );
+  }
+
+  if (decision === "denied") {
+    return (
+      <StandalonePage>
+        <StandalonePageHeader
+          context={gt("Terminal authorization")}
+          title={gt("Authorization denied")}
+          description={gt("The sign-in request was rejected. You can close this tab.")}
         />
       </StandalonePage>
     );
@@ -79,27 +89,75 @@ export function ConnectCliAuthorizeSurface() {
   return (
     <StandalonePage>
       <StandalonePageHeader
-        context={gt("Browser authorization")}
-        title={gt("Connecting your terminal")}
+        context={gt("Terminal authorization")}
+        title={gt("Authorize AnyWork CLI")}
         description={
           isSignedIn
-            ? gt("Redirecting to authorize AnyWork Connect for your CLI…")
-            : gt("Sign in to continue authorizing AnyWork Connect for your CLI.")
+            ? gt("Confirm the code shown in your terminal to link it with your account.")
+            : gt("Sign in to AnyWork Connect to approve your terminal session.")
         }
       />
-      {loadFailed ? (
+      {status === "error" ? (
         <div className="mt-6">
-          <Button type="button" onClick={retryClerkLoad}>
+          <Button type="button" onClick={retry}>
             <T>Retry sign-in</T>
           </Button>
         </div>
-      ) : isLoaded && !isSignedIn ? (
+      ) : !isLoaded ? (
+        <div className="mt-6 flex items-center gap-2 text-sm text-muted-foreground">
+          <Spinner />
+          <T>Checking session…</T>
+        </div>
+      ) : !isSignedIn ? (
         <div className="mt-6">
-          <Button type="button" onClick={openSignIn}>
+          <Button type="button" onClick={() => openSignIn({ returnUrl: window.location.href })}>
             <T>Sign in</T>
           </Button>
         </div>
-      ) : null}
+      ) : (
+        <form className="mt-6 max-w-sm space-y-4" onSubmit={handleSubmit}>
+          {user?.email ? (
+            <p className="text-xs text-muted-foreground">
+              {gt("Signed in as {email}", { email: user.email })}
+            </p>
+          ) : null}
+          <div className="space-y-1.5">
+            <Label htmlFor="anywork-device-code">
+              <T>Device code</T>
+            </Label>
+            <Input
+              id="anywork-device-code"
+              type="text"
+              font="mono"
+              autoComplete="one-time-code"
+              placeholder={gt("XXXX-XXXX")}
+              value={userCode}
+              onChange={(event) => setUserCode(event.target.value.toUpperCase())}
+              disabled={pending !== null}
+            />
+          </div>
+          {error ? (
+            <p role="alert" className="text-xs text-destructive">
+              {error}
+            </p>
+          ) : null}
+          <div className="flex items-center gap-2">
+            <Button type="submit" disabled={pending !== null}>
+              {pending === "approve" ? <Spinner /> : null}
+              <T>Approve device</T>
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={pending !== null}
+              onClick={() => void handleDecision("deny")}
+            >
+              {pending === "deny" ? <Spinner /> : null}
+              <T>Deny</T>
+            </Button>
+          </div>
+        </form>
+      )}
     </StandalonePage>
   );
 }

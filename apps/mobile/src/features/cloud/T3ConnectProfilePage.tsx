@@ -38,7 +38,8 @@ function endpointLabel(
   environment: RelayClientEnvironmentRecord,
   resolve: MessageResolver,
 ): string {
-  return environment.endpoint.providerKind === "cloudflare_tunnel"
+  return environment.endpoint.providerKind === "cloudflare_tunnel" ||
+    environment.endpoint.providerKind === "iroh"
     ? resolve(msg("Managed tunnel"))
     : resolve(msg("Activity publishing only"));
 }

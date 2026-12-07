@@ -196,7 +196,6 @@ import * as ConnectReachability from "./cloud/ConnectReachability.ts";
 import { pendingServiceUpdateExists } from "./cloud/updateHandoff.ts";
 import * as RelayTracing from "./cloud/relayTracing.ts";
 import * as CloudManagedEndpointRuntime from "./cloud/ManagedEndpointRuntime.ts";
-import * as RelayClientLedger from "./cloud/RelayClientLedger.ts";
 import {
   MANAGED_TUNNEL_FIRST_REGISTRATION_JITTER,
   makeManagedTunnelRecovery,
@@ -344,8 +343,8 @@ const layerRelayClient = Layer.unwrap(
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
     const policy = yield* ManagedPolicy.ManagedPolicy;
-    const layerCloudflared = RelayClient.layerCloudflared({ baseDir: config.baseDir });
-    if (ManagedLimits.allowsConnect(policy)) return layerCloudflared;
+    const layerSidecar = RelayClient.layerIrohSidecar({ baseDir: config.baseDir });
+    if (ManagedLimits.allowsConnect(policy)) return layerSidecar;
     // The connector only carries AnyWork Connect, so a policy without Connect never installs one.
     const refused = Effect.fn("RelayClient.installRefusedByPolicy")(function* () {
       return yield* new RelayClient.RelayClientInstallError({
@@ -363,7 +362,7 @@ const layerRelayClient = Layer.unwrap(
           installWithProgress: refused,
         });
       }),
-    ).pipe(Layer.provide(layerCloudflared));
+    ).pipe(Layer.provide(layerSidecar));
   }),
 ).pipe(Layer.provide(ManagedPolicy.layer));
 
@@ -571,18 +570,7 @@ const layerAuth = EnvironmentAuth.layer.pipe(
 
 const layerCloudManagedEndpointRuntime = Layer.mergeAll(
   layerRelayClient,
-  CloudManagedEndpointRuntime.layer.pipe(
-    Layer.provide(ServerSecretStore.layer),
-    Layer.provide(layerRelayClient),
-    Layer.provide(
-      Layer.unwrap(
-        Effect.gen(function* () {
-          const config = yield* ServerConfig.ServerConfig;
-          return RelayClientLedger.layer({ stateDir: config.stateDir });
-        }),
-      ),
-    ),
-  ),
+  CloudManagedEndpointRuntime.layer,
 );
 
 const layerScheduledTaskWebhookOrigin = Layer.effect(
@@ -1231,6 +1219,27 @@ const layerMakeServer = Layer.unwrap(
               );
             yield* endpointRuntime.recoveryRequests.pipe(
               Stream.runForEach(recoverManagedTunnel),
+              Effect.forkScoped,
+            );
+            const runIrohHeartbeat = (
+              cloudLink.sendIrohHeartbeat?.() ?? Effect.succeed(false)
+            ).pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterrupts(cause)
+                  ? Effect.interrupt
+                  : Effect.logDebug("Iroh heartbeat sync skipped", { cause }).pipe(
+                      Effect.as(false),
+                    ),
+              ),
+              Effect.asVoid,
+            );
+            yield* endpointRuntime.tunnelConnected.pipe(
+              Stream.runForEach(() => runIrohHeartbeat),
+              Effect.forkScoped,
+            );
+            yield* Effect.sleep(Duration.seconds(30)).pipe(
+              Effect.andThen(runIrohHeartbeat),
+              Effect.forever,
               Effect.forkScoped,
             );
             yield* watchManagedTunnelOrigin({

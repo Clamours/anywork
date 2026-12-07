@@ -2,6 +2,7 @@ import {
   connectLoopbackRedirectUri,
   CONNECT_OAUTH_SCOPES,
   DEFAULT_HOSTED_APP_URL,
+  DEFAULT_RELAY_URL,
 } from "@t3tools/shared/connectAuth";
 import { clerkFrontendApiUrlFromPublishableKey } from "@t3tools/shared/relayAuth";
 import { isRelayTracingEnabled } from "@t3tools/shared/otelEnvironment";
@@ -53,7 +54,7 @@ function normalizeSecureUrl(value: string): string | null {
 
 const buildTimeRelayUrl =
   typeof __T3CODE_BUILD_RELAY_URL__ === "undefined"
-    ? ""
+    ? DEFAULT_RELAY_URL
     : (normalizeSecureRelayUrl(__T3CODE_BUILD_RELAY_URL__) ?? "");
 const buildTimeClerkPublishableKey = readBuildTimeValue(
   typeof __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__ === "undefined"
@@ -172,54 +173,85 @@ export interface CloudCliOAuthConfig {
   readonly scopes: typeof CLOUD_CLI_OAUTH_SCOPES;
 }
 
+const DEFAULT_CLI_CLIENT_ID = "anywork-cli";
+
 export function makeCloudCliOAuthConfig({
+  relayUrlFallback = buildTimeRelayUrl,
   clerkPublishableKeyFallback = buildTimeClerkPublishableKey,
   clerkCliOAuthClientIdFallback = buildTimeClerkCliOAuthClientId,
 }: {
+  readonly relayUrlFallback?: string;
   readonly clerkPublishableKeyFallback?: string;
   readonly clerkCliOAuthClientIdFallback?: string;
 } = {}) {
   return Config.all({
+    relayUrl: makeRelayUrlConfig(relayUrlFallback).pipe(Config.option),
     clerkPublishableKey: makePublicValueConfig(
       "ANYWORK_CLERK_PUBLISHABLE_KEY",
       clerkPublishableKeyFallback,
-    ),
-    clientId: makePublicValueConfig(
+    ).pipe(Config.option),
+    clientId: makePublicValueConfig("ANYWORK_CLI_OAUTH_CLIENT_ID", "").pipe(Config.option),
+    legacyClerkClientId: makePublicValueConfig(
       "ANYWORK_CLERK_CLI_OAUTH_CLIENT_ID",
       clerkCliOAuthClientIdFallback,
-    ),
+    ).pipe(Config.option),
   }).pipe(
-    Config.mapEffect(({ clerkPublishableKey, clientId }) =>
-      Effect.try({
-        try: () => clerkFrontendApiUrlFromPublishableKey(clerkPublishableKey),
-        catch: (cause) =>
-          new Config.ConfigError(
-            new ConfigProvider.SourceError({
-              message: "Failed to derive Clerk Frontend API URL from the publishable key.",
-              cause,
-            }),
+    Config.mapEffect(({ relayUrl, clerkPublishableKey, clientId, legacyClerkClientId }) => {
+      const resolvedClientId =
+        clientId._tag === "Some"
+          ? clientId.value
+          : legacyClerkClientId._tag === "Some"
+            ? legacyClerkClientId.value
+            : DEFAULT_CLI_CLIENT_ID;
+      // Better Auth mode (default for AnyWork Connect): derive RFC 8628 endpoints directly from relayUrl.
+      if (relayUrl._tag === "Some") {
+        const base = relayUrl.value.replace(/\/+$/u, "");
+        return Effect.succeed({
+          tokenEndpoint: `${base}/api/auth/device/token`,
+          deviceAuthorizationEndpoint: `${base}/api/auth/device/code`,
+          clientId: resolvedClientId,
+          loopbackPort: CLOUD_CLI_OAUTH_LOOPBACK_PORT,
+          redirectUri: connectLoopbackRedirectUri(CLOUD_CLI_OAUTH_LOOPBACK_PORT),
+          scopes: CLOUD_CLI_OAUTH_SCOPES,
+        } satisfies CloudCliOAuthConfig);
+      }
+      if (clerkPublishableKey._tag === "Some") {
+        return Effect.try({
+          try: () => clerkFrontendApiUrlFromPublishableKey(clerkPublishableKey.value),
+          catch: (cause) =>
+            new Config.ConfigError(
+              new ConfigProvider.SourceError({
+                message: "Failed to derive auth API URL from legacy publishable key.",
+                cause,
+              }),
+            ),
+        }).pipe(
+          Effect.map(
+            (frontendApiUrl) =>
+              ({
+                tokenEndpoint: `${frontendApiUrl}/oauth/token`,
+                deviceAuthorizationEndpoint: `${frontendApiUrl}/oauth/device_authorization`,
+                clientId: resolvedClientId,
+                loopbackPort: CLOUD_CLI_OAUTH_LOOPBACK_PORT,
+                redirectUri: connectLoopbackRedirectUri(CLOUD_CLI_OAUTH_LOOPBACK_PORT),
+                scopes: CLOUD_CLI_OAUTH_SCOPES,
+              }) satisfies CloudCliOAuthConfig,
           ),
-      }).pipe(
-        Effect.map(
-          (clerkFrontendApiUrl) =>
-            ({
-              tokenEndpoint: `${clerkFrontendApiUrl}/oauth/token`,
-              deviceAuthorizationEndpoint: `${clerkFrontendApiUrl}/oauth/device_authorization`,
-              clientId,
-              loopbackPort: CLOUD_CLI_OAUTH_LOOPBACK_PORT,
-              redirectUri: connectLoopbackRedirectUri(CLOUD_CLI_OAUTH_LOOPBACK_PORT),
-              scopes: CLOUD_CLI_OAUTH_SCOPES,
-            }) satisfies CloudCliOAuthConfig,
+        );
+      }
+      return Effect.fail(
+        new Config.ConfigError(
+          new ConfigProvider.SourceError({
+            message: "ANYWORK_RELAY_URL must be configured for AnyWork Connect CLI sign-in.",
+          }),
         ),
-      ),
-    ),
+      );
+    }),
   );
 }
 
 export const cloudCliOAuthConfig = makeCloudCliOAuthConfig();
 
 export const hasCloudPublicConfig = Boolean(
-  (normalizeSecureRelayUrl(process.env.ANYWORK_RELAY_URL ?? "") ?? buildTimeRelayUrl) &&
-  (process.env.ANYWORK_CLERK_PUBLISHABLE_KEY?.trim() || buildTimeClerkPublishableKey) &&
-  (process.env.ANYWORK_CLERK_CLI_OAUTH_CLIENT_ID?.trim() || buildTimeClerkCliOAuthClientId),
+  normalizeSecureRelayUrl(process.env.ANYWORK_RELAY_URL ?? "") ?? buildTimeRelayUrl,
 );

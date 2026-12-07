@@ -1,13 +1,19 @@
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync.
 import * as NodeCrypto from "node:crypto";
 import { EnvironmentId } from "@t3tools/contracts";
-import { RELAY_MINT_REQUEST_TYP, signRelayJwt } from "@t3tools/shared/relayJwt";
+import {
+  RELAY_CONNECT_ASSERTION_TYP,
+  RELAY_MINT_REQUEST_TYP,
+  signRelayJwt,
+} from "@t3tools/shared/relayJwt";
+import { computeDpopJwkThumbprint, type DpopPublicJwk } from "@t3tools/shared/dpop";
 import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PlatformError from "effect/PlatformError";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { HttpClient, HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
@@ -57,6 +63,7 @@ const withService = <A, E>(
   body: (input: {
     readonly preferences: { readonly update: CloudLink.CloudLink["Service"]["updatePreferences"] };
     readonly mintCredential: CloudLink.CloudLink["Service"]["mintCredential"];
+    readonly exchangeConnectAssertion: CloudLink.CloudLink["Service"]["exchangeConnectAssertion"];
     readonly stored: Map<string, Uint8Array>;
     readonly relayCalls: Array<boolean>;
     readonly connectCredentialRequests: Array<
@@ -114,7 +121,20 @@ const withService = <A, E>(
                 }),
               )
             : Effect.sync(() => void stored.set(name, value)),
-        create: (name, value) => Effect.sync(() => void stored.set(name, value)),
+        create: (name, value) =>
+          stored.has(name)
+            ? Effect.fail(
+                new ServerSecretStore.SecretStorePersistError({
+                  resource: name,
+                  cause: PlatformError.systemError({
+                    _tag: "AlreadyExists",
+                    module: "FileSystem",
+                    method: "writeFile",
+                    pathOrDescriptor: name,
+                  }),
+                }),
+              )
+            : Effect.sync(() => void stored.set(name, value)),
       }),
       Layer.mock(ServerEnvironment.ServerEnvironment)({
         getEnvironmentId: Effect.succeed(EnvironmentId.make("environment-1")),
@@ -149,6 +169,7 @@ const withService = <A, E>(
       return yield* body({
         preferences: { update: link.updatePreferences },
         mintCredential: link.mintCredential,
+        exchangeConnectAssertion: link.exchangeConnectAssertion,
         stored,
         relayCalls,
         connectCredentialRequests,
@@ -328,6 +349,107 @@ it.effect("mints an AnyWork Connect credential under the host's device approval 
       assert.match(markers[1]!, /^cloud-mint-nonce-[0-9a-f]{64}$/);
     }),
   ),
+);
+
+function createTestDpopKeyPair() {
+  const { publicKey, privateKey } = NodeCrypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const exported = publicKey.export({ format: "jwk" });
+  const jwk: DpopPublicJwk = {
+    kty: "EC",
+    crv: "P-256",
+    x: String(exported.x),
+    y: String(exported.y),
+  };
+  const thumbprint = computeDpopJwkThumbprint(jwk);
+  const signProof = (input: {
+    readonly method: string;
+    readonly url: string;
+    readonly jti: string;
+  }) => {
+    const header = Buffer.from(JSON.stringify({ typ: "dpop+jwt", alg: "ES256", jwk })).toString(
+      "base64url",
+    );
+    const payload = Buffer.from(
+      JSON.stringify({ htm: input.method, htu: input.url, jti: input.jti, iat: 0 }),
+    ).toString("base64url");
+    const signingInput = `${header}.${payload}`;
+    const sig = NodeCrypto.sign("sha256", Buffer.from(signingInput), {
+      key: privateKey,
+      dsaEncoding: "ieee-p1363",
+    }).toString("base64url");
+    return `${signingInput}.${sig}`;
+  };
+  return { thumbprint, signProof };
+}
+
+it.effect(
+  "exchanges an Iroh connect assertion with DPoP binding and rejects replays and mismatches",
+  () =>
+    withService({}, ({ exchangeConnectAssertion, connectCredentialRequests }) =>
+      Effect.gen(function* () {
+        const clientKey = createTestDpopKeyPair();
+        const otherKey = createTestDpopKeyPair();
+        const peerId = "a".repeat(64);
+        const url = "https://0123456789abcdef.connect.anywork.im/api/connect/exchange-assertion";
+        const makeAssertion = (jti: string) =>
+          signRelayJwt({
+            privateKey: cloudMintKeys.privateKey,
+            typ: RELAY_CONNECT_ASSERTION_TYP,
+            payload: {
+              iss: "https://relay.test",
+              aud: "t3-env:environment-1",
+              sub: "cloud-user-1",
+              env: "environment-1",
+              peer: peerId,
+              cnf: { jkt: clientKey.thumbprint },
+              jti,
+              iat: 0,
+              exp: 60,
+              scope: "environment:connect",
+            },
+          }).pipe(Effect.provide(NodePlatformCrypto.layerSignature));
+
+        const assertion = yield* makeAssertion("assertion-jti-1");
+        const exchanged = yield* exchangeConnectAssertion({
+          request: { assertion, clientEndpointId: peerId },
+          dpopProof: clientKey.signProof({ method: "POST", url, jti: "dpop-1" }),
+          method: "POST",
+          url,
+        });
+        assert.equal(exchanged.credential, "pairing-credential");
+        assert.deepEqual(connectCredentialRequests, [
+          { proofKeyThumbprint: clientKey.thumbprint, requireApproval: false },
+        ]);
+
+        // Replaying the same assertion jti is rejected.
+        const replayError = yield* exchangeConnectAssertion({
+          request: { assertion, clientEndpointId: peerId },
+          dpopProof: clientKey.signProof({ method: "POST", url, jti: "dpop-2" }),
+          method: "POST",
+          url,
+        }).pipe(Effect.flip);
+        assert.equal(replayError._tag, "CloudLinkProofReplayedError");
+
+        // Mismatched peer id is rejected.
+        const peerMismatchAssertion = yield* makeAssertion("assertion-jti-2");
+        const peerError = yield* exchangeConnectAssertion({
+          request: { assertion: peerMismatchAssertion, clientEndpointId: "b".repeat(64) },
+          dpopProof: clientKey.signProof({ method: "POST", url, jti: "dpop-3" }),
+          method: "POST",
+          url,
+        }).pipe(Effect.flip);
+        assert.equal(peerError._tag, "CloudLinkProofRejectedError");
+
+        // Mismatched DPoP proof key is rejected.
+        const dpopError = yield* exchangeConnectAssertion({
+          request: { assertion: peerMismatchAssertion, clientEndpointId: peerId },
+          dpopProof: otherKey.signProof({ method: "POST", url, jti: "dpop-4" }),
+          method: "POST",
+          url,
+        }).pipe(Effect.flip);
+        assert.equal(dpopError._tag, "CloudLinkProofRejectedError");
+      }),
+    ),
 );
 
 it.effect("unlinks on startup and refuses to link when the policy turns Connect off", () =>

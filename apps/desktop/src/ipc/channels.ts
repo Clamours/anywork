@@ -154,3 +154,13 @@ export const COMPLETE_LEGACY_LOCAL_STORAGE_CHANNEL = "desktop:complete-legacy-lo
 export const RESTART_AUDIO_SERVICE_CHANNEL = "desktop:restart-audio-service";
 
 export const START_FILE_DRAG_CHANNEL = "desktop:start-file-drag";
+
+export const CLOUD_AUTH_GET_TOKEN_CHANNEL = "desktop:cloud-auth-get-token";
+export const CLOUD_AUTH_SET_TOKEN_CHANNEL = "desktop:cloud-auth-set-token";
+export const CLOUD_AUTH_GET_SCHEME_CHANNEL = "desktop:cloud-auth-get-scheme";
+export const CLOUD_AUTH_CALLBACK_CHANNEL = "desktop:cloud-auth-callback";
+
+export const IROH_DIAL_GET_STATUS_CHANNEL = "desktop:iroh-dial-get-status";
+export const IROH_DIAL_ENSURE_FORWARD_CHANNEL = "desktop:iroh-dial-ensure-forward";
+export const IROH_DIAL_REMOVE_FORWARD_CHANNEL = "desktop:iroh-dial-remove-forward";
+export const IROH_DIAL_NOTIFY_NETWORK_CHANGE_CHANNEL = "desktop:iroh-dial-notify-network-change";

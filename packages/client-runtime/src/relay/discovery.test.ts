@@ -724,4 +724,45 @@ describe("RelayEnvironmentDiscovery", () => {
       }).pipe(Effect.provide(harness.layer), Effect.scoped);
     }),
   );
+
+  it.effect(
+    "derives Iroh availability from heartbeat metadata without reverse status checks and handles opaque session tokens",
+    () =>
+      Effect.gen(function* () {
+        const irohEnv: RelayClientEnvironmentRecord = {
+          environmentId: EnvironmentId.make("env-iroh-1"),
+          label: "Singapore Host",
+          endpoint: {
+            httpBaseUrl: "https://0123456789abcdef.connect.anywork.im/",
+            wsBaseUrl: "wss://0123456789abcdef.connect.anywork.im/",
+            providerKind: "iroh",
+          },
+          linkedAt: "2026-12-06T00:00:00.000Z",
+          iroh: {
+            endpointId: "a".repeat(64),
+            endpointKey: "0123456789abcdef",
+            relayUrl: "https://relay-sg.connect.anywork.im",
+            lanHints: [],
+            capabilities: { webhooks: true, guestLinks: true, hostedWeb: true },
+            lastHeartbeatAt: "2026-12-06T00:01:00.000Z",
+            online: true,
+          },
+        };
+        const harness = yield* makeHarness();
+        yield* Ref.set(harness.clerkToken, "opaque_better_auth_session_token");
+        yield* Ref.set(harness.listedEnvironments, [irohEnv]);
+        yield* Effect.gen(function* () {
+          const discovery = yield* RelayEnvironmentDiscovery.RelayEnvironmentDiscovery;
+          yield* discovery.refresh;
+          const settled = yield* SubscriptionRef.get(discovery.state);
+          expect(settled.listed).toBe(true);
+          expect(settled.refreshing).toBe(false);
+          const entry = settled.environments.get(irohEnv.environmentId);
+          expect(entry?.availability).toBe("online");
+          // No reverse status check was dispatched for the Iroh environment (discovery settled immediately).
+          const statusReqs = yield* Ref.get(harness.statusRequests);
+          expect(statusReqs.has(irohEnv.environmentId)).toBe(false);
+        }).pipe(Effect.provide(harness.layer), Effect.scoped);
+      }),
+  );
 });

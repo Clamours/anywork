@@ -187,7 +187,9 @@ export function useManagedTunnelUsage() {
     environments.accountId === null
       ? null
       : (environments.data?.filter(
-          (environment) => environment.endpoint.providerKind === "cloudflare_tunnel",
+          (environment) =>
+            environment.endpoint.providerKind === "cloudflare_tunnel" ||
+            environment.endpoint.providerKind === "iroh",
         ).length ?? null);
   const cap = t3Chat.accountId !== null && t3Chat.data ? managedTunnelCap(t3Chat.data) : null;
   return {

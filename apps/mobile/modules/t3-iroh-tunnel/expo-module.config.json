@@ -1,0 +1,5 @@
+{
+  "platforms": ["apple", "android"],
+  "apple": { "modules": ["T3IrohTunnelModule"] },
+  "android": { "modules": ["expo.modules.t3irohtunnel.T3IrohTunnelModule"] }
+}

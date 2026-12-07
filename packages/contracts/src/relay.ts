@@ -156,8 +156,27 @@ export const RelayManagedEndpointProviderKind = Schema.Literals([
   "manual",
   "cloudflare_tunnel",
   "t3_relay",
+  "iroh",
 ]);
 export type RelayManagedEndpointProviderKind = typeof RelayManagedEndpointProviderKind.Type;
+
+export const RelayGatewayCapabilities = Schema.Struct({
+  webhooks: Schema.Boolean,
+  guestLinks: Schema.Boolean,
+  hostedWeb: Schema.Boolean,
+});
+export type RelayGatewayCapabilities = typeof RelayGatewayCapabilities.Type;
+
+export const RelayIrohEndpointInfo = Schema.Struct({
+  endpointKey: TrimmedNonEmptyString,
+  endpointId: Schema.NullOr(TrimmedNonEmptyString),
+  relayUrl: Schema.NullOr(TrimmedNonEmptyString),
+  online: Schema.Boolean,
+  lastHeartbeatAt: Schema.NullOr(TrimmedNonEmptyString),
+  lanHints: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  capabilities: RelayGatewayCapabilities,
+});
+export type RelayIrohEndpointInfo = typeof RelayIrohEndpointInfo.Type;
 
 export const RelayManagedEndpoint = Schema.Struct({
   httpBaseUrl: TrimmedNonEmptyString,
@@ -180,6 +199,10 @@ export const RelayManagedEndpointRuntimeConfig = Schema.Struct({
   connectorToken: TrimmedNonEmptyString,
   tunnelId: Schema.optional(TrimmedNonEmptyString),
   tunnelName: Schema.optional(TrimmedNonEmptyString),
+  endpointKey: Schema.optional(TrimmedNonEmptyString),
+  relayUrls: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  relayAuthToken: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  gatewayPeers: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
 });
 export type RelayManagedEndpointRuntimeConfig = typeof RelayManagedEndpointRuntimeConfig.Type;
 
@@ -718,6 +741,7 @@ export const RelayClientEnvironmentRecord = Schema.Struct({
   label: TrimmedNonEmptyString,
   endpoint: RelayManagedEndpoint,
   linkedAt: TrimmedNonEmptyString,
+  iroh: Schema.optional(RelayIrohEndpointInfo),
 });
 export type RelayClientEnvironmentRecord = typeof RelayClientEnvironmentRecord.Type;
 
@@ -725,6 +749,95 @@ export const RelayListEnvironmentsResponse = Schema.Struct({
   environments: Schema.Array(RelayClientEnvironmentRecord),
 });
 export type RelayListEnvironmentsResponse = typeof RelayListEnvironmentsResponse.Type;
+
+export const RelayClientPeerPlatform = Schema.Literals(["web", "desktop", "ios", "android", "cli"]);
+export type RelayClientPeerPlatform = typeof RelayClientPeerPlatform.Type;
+
+export const RelayClientPeerRegistrationRequest = Schema.Struct({
+  irohEndpointId: TrimmedNonEmptyString,
+  dpopThumbprint: Schema.optional(TrimmedNonEmptyString),
+  label: TrimmedNonEmptyString,
+  platform: RelayClientPeerPlatform,
+});
+export type RelayClientPeerRegistrationRequest = typeof RelayClientPeerRegistrationRequest.Type;
+
+export const RelayClientPeerRecord = Schema.Struct({
+  deviceId: TrimmedNonEmptyString,
+  irohEndpointId: TrimmedNonEmptyString,
+  dpopThumbprint: Schema.NullOr(TrimmedNonEmptyString),
+  label: TrimmedNonEmptyString,
+  platform: RelayClientPeerPlatform,
+  lastSeenAt: TrimmedNonEmptyString,
+  updatedAt: TrimmedNonEmptyString,
+});
+export type RelayClientPeerRecord = typeof RelayClientPeerRecord.Type;
+
+export const RelayListClientPeersResponse = Schema.Struct({
+  peers: Schema.Array(RelayClientPeerRecord),
+});
+export type RelayListClientPeersResponse = typeof RelayListClientPeersResponse.Type;
+
+export const RelayEnvironmentHeartbeatRequest = Schema.Struct({
+  irohEndpointId: TrimmedNonEmptyString,
+  preferredRelayUrl: Schema.NullOr(TrimmedNonEmptyString),
+  directAddrs: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  lanHints: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  capabilities: RelayGatewayCapabilities,
+});
+export type RelayEnvironmentHeartbeatRequest = typeof RelayEnvironmentHeartbeatRequest.Type;
+
+export const RelayEnvironmentHeartbeatResponse = Schema.Struct({
+  ok: Schema.Boolean,
+  serverTime: TrimmedNonEmptyString,
+  relayUrls: Schema.Array(TrimmedNonEmptyString),
+  relayAuthToken: Schema.NullOr(TrimmedNonEmptyString),
+  allowedDevicePeers: Schema.Array(TrimmedNonEmptyString),
+  allowedGatewayPeers: Schema.Array(TrimmedNonEmptyString),
+  hasPendingWebhooks: Schema.Boolean,
+});
+export type RelayEnvironmentHeartbeatResponse = typeof RelayEnvironmentHeartbeatResponse.Type;
+
+export const RelayConnectAssertionPayload = Schema.Struct({
+  ...RelaySignedJwtRegisteredClaims,
+  env: EnvironmentId,
+  peer: Schema.optional(TrimmedNonEmptyString),
+  cnf: Schema.Struct({
+    jkt: TrimmedNonEmptyString,
+  }),
+  scope: TrimmedNonEmptyString,
+  deviceId: Schema.optional(TrimmedNonEmptyString),
+});
+export type RelayConnectAssertionPayload = typeof RelayConnectAssertionPayload.Type;
+
+export const RelayConnectAssertionRequest = Schema.Struct({
+  deviceId: Schema.optional(TrimmedNonEmptyString),
+  clientEndpointId: Schema.optional(TrimmedNonEmptyString),
+  clientProofKeyThumbprint: Schema.optional(TrimmedNonEmptyString),
+});
+export type RelayConnectAssertionRequest = typeof RelayConnectAssertionRequest.Type;
+
+export const RelayConnectAssertionResponse = Schema.Struct({
+  assertion: TrimmedNonEmptyString,
+  expiresAt: TrimmedNonEmptyString,
+  environmentId: EnvironmentId,
+  endpoint: RelayManagedEndpoint,
+  iroh: Schema.NullOr(RelayIrohEndpointInfo),
+});
+export type RelayConnectAssertionResponse = typeof RelayConnectAssertionResponse.Type;
+
+export const RelayCloudExchangeAssertionRequest = Schema.Struct({
+  assertion: TrimmedNonEmptyString,
+  clientEndpointId: Schema.optional(TrimmedNonEmptyString),
+});
+export type RelayCloudExchangeAssertionRequest = typeof RelayCloudExchangeAssertionRequest.Type;
+
+export const RelayCloudExchangeAssertionResponse = Schema.Struct({
+  credential: TrimmedNonEmptyString,
+  expiresAt: TrimmedNonEmptyString,
+  approvalPending: Schema.optional(Schema.Boolean),
+  verificationCode: Schema.optional(TrimmedNonEmptyString),
+});
+export type RelayCloudExchangeAssertionResponse = typeof RelayCloudExchangeAssertionResponse.Type;
 
 export const RelayEnvironmentConnectRequest = Schema.Struct({
   deviceId: Schema.optional(
@@ -1099,6 +1212,24 @@ const RelayClientGroup = HttpApiGroup.make("client")
       success: RelayListDevicesResponse,
       error: RelayAuthAndInternalErrors,
     }).annotate(OpenApi.Summary, "List registered mobile devices"),
+    HttpApiEndpoint.get("listClientPeers", "/v1/client/peers", {
+      headers: RelayBearerRequestHeaders,
+      success: RelayListClientPeersResponse,
+      error: RelayAuthAndInternalErrors,
+    }).annotate(OpenApi.Summary, "List registered Iroh client peers"),
+    HttpApiEndpoint.put("registerClientPeer", "/v1/client/peers/:deviceId", {
+      headers: RelayBearerRequestHeaders,
+      params: RelayDeviceUnregistrationParams,
+      payload: RelayClientPeerRegistrationRequest,
+      success: RelayClientPeerRecord,
+      error: RelayAuthAndInternalErrors,
+    }).annotate(OpenApi.Summary, "Register or update an Iroh client peer key"),
+    HttpApiEndpoint.delete("revokeClientPeer", "/v1/client/peers/:deviceId", {
+      headers: RelayBearerRequestHeaders,
+      params: RelayDeviceUnregistrationParams,
+      success: RelayOkResponse,
+      error: RelayAuthAndInternalErrors,
+    }).annotate(OpenApi.Summary, "Revoke an Iroh client peer key"),
     HttpApiEndpoint.post("linkEnvironment", "/v1/client/environment-links", {
       headers: RelayBearerRequestHeaders,
       payload: RelayEnvironmentLinkRequest,
@@ -1202,8 +1333,29 @@ export const RelayGetEnvironmentStatusEndpoint = HttpApiEndpoint.post(
   },
 ).annotate(OpenApi.Summary, "Check environment status");
 
+export const RelayConnectAssertionEndpoint = HttpApiEndpoint.post(
+  "createConnectAssertion",
+  "/v1/environments/:environmentId/connect-assertion",
+  {
+    headers: RelayDpopRequestHeaders,
+    params: Schema.Struct({
+      environmentId: EnvironmentId,
+    }),
+    payload: RelayConnectAssertionRequest,
+    success: RelayConnectAssertionResponse,
+    error: RelayEnvironmentConnectErrors,
+  },
+).annotate(
+  OpenApi.Summary,
+  "Issue a short-lived Ed25519 connect assertion for direct host exchange (zero reverse call)",
+);
+
 const RelayDpopClientGroup = HttpApiGroup.make("dpopClient")
-  .add(RelayConnectEnvironmentEndpoint, RelayGetEnvironmentStatusEndpoint)
+  .add(
+    RelayConnectEnvironmentEndpoint,
+    RelayGetEnvironmentStatusEndpoint,
+    RelayConnectAssertionEndpoint,
+  )
   .annotate(OpenApi.Description, "DPoP-authenticated client access to linked environments.")
   .middleware(RelayDpopClientAuth);
 
@@ -1275,6 +1427,15 @@ const RelayServerGroup = HttpApiGroup.make("server")
         success: RelayOkResponse,
         error: RelayAuthAndInternalErrors,
       },
+    ),
+    HttpApiEndpoint.post("heartbeat", "/v1/environments/:environmentId/heartbeat", {
+      params: Schema.Struct({ environmentId: EnvironmentId }),
+      payload: RelayEnvironmentHeartbeatRequest,
+      success: RelayEnvironmentHeartbeatResponse,
+      error: RelayAuthAndInternalErrors,
+    }).annotate(
+      OpenApi.Summary,
+      "Report host Iroh identity/capabilities and sync allowed peer keys and pending webhooks",
     ),
     HttpApiEndpoint.post("wakeHeldHooks", "/v1/environments/:environmentId/hooks/wake", {
       params: Schema.Struct({ environmentId: EnvironmentId }),

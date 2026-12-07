@@ -8,7 +8,6 @@ import type {
   DesktopPreviewTabState,
   DesktopSnapShotEvent,
 } from "@t3tools/contracts";
-import { exposeClerkBridge } from "@clerk/electron/preload";
 import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
 
 import * as IpcChannels from "./ipc/channels.ts";
@@ -30,8 +29,6 @@ function isSnapShotEvent(value: unknown): value is DesktopSnapShotEvent {
     (id === undefined || typeof id === "string")
   );
 }
-
-exposeClerkBridge({ passkeys: true });
 
 // Runs before any app script reads localStorage. See DesktopLegacyLocalStorage.
 try {
@@ -382,6 +379,40 @@ contextBridge.exposeInMainWorld("desktopBridge", {
         );
       };
     },
+  },
+  cloudAuth: {
+    getToken: async () => {
+      const value = await ipcRenderer.invoke(IpcChannels.CLOUD_AUTH_GET_TOKEN_CHANNEL);
+      return typeof value === "string" && value.length > 0 ? value : null;
+    },
+    setToken: async (token) => {
+      await ipcRenderer.invoke(IpcChannels.CLOUD_AUTH_SET_TOKEN_CHANNEL, token);
+    },
+    getScheme: () => {
+      try {
+        const value = ipcRenderer.sendSync(IpcChannels.CLOUD_AUTH_GET_SCHEME_CHANNEL);
+        return typeof value === "string" && value.length > 0 ? value : "anywork";
+      } catch {
+        return "anywork";
+      }
+    },
+    onCallback: (listener) => {
+      const wrappedListener = (_event: Electron.IpcRendererEvent, url: unknown) => {
+        if (typeof url === "string") listener(url);
+      };
+      ipcRenderer.on(IpcChannels.CLOUD_AUTH_CALLBACK_CHANNEL, wrappedListener);
+      return () =>
+        ipcRenderer.removeListener(IpcChannels.CLOUD_AUTH_CALLBACK_CHANNEL, wrappedListener);
+    },
+  },
+  irohDial: {
+    getStatus: () => ipcRenderer.invoke(IpcChannels.IROH_DIAL_GET_STATUS_CHANNEL),
+    ensureForward: (input) =>
+      ipcRenderer.invoke(IpcChannels.IROH_DIAL_ENSURE_FORWARD_CHANNEL, input),
+    removeForward: (endpointId) =>
+      ipcRenderer.invoke(IpcChannels.IROH_DIAL_REMOVE_FORWARD_CHANNEL, endpointId),
+    notifyNetworkChange: () =>
+      ipcRenderer.invoke(IpcChannels.IROH_DIAL_NOTIFY_NETWORK_CHANGE_CHANNEL),
   },
   preview: {
     setForwardedShortcuts: (shortcuts) =>

@@ -1,20 +1,24 @@
-import { ClerkProvider } from "@clerk/react";
 import type { ReactNode } from "react";
 
+import { CloudAuthProvider } from "../../cloud/betterAuthClient";
 import { ManagedRelayAuthProvider } from "../../cloud/managedAuth";
-import { clerkAppearance } from "./clerkAppearance";
+import { CloudAccountDialog } from "../cloud/CloudAccountDialog";
+import { CloudSignInDialog } from "../cloud/CloudSignInDialog";
 
-/** Lazy-load Clerk so cloudless local mode never downloads it. */
+/** Lazy-loaded Better Auth shell so cloudless local mode stays free of cloud auth UI. */
 export default function BrowserManagedAuthShell({
-  publishableKey,
   children,
 }: {
-  readonly publishableKey: string;
+  readonly publishableKey?: string;
   readonly children: ReactNode;
 }) {
   return (
-    <ClerkProvider appearance={clerkAppearance} publishableKey={publishableKey}>
-      <ManagedRelayAuthProvider>{children}</ManagedRelayAuthProvider>
-    </ClerkProvider>
+    <CloudAuthProvider>
+      <ManagedRelayAuthProvider>
+        {children}
+        <CloudSignInDialog />
+        <CloudAccountDialog />
+      </ManagedRelayAuthProvider>
+    </CloudAuthProvider>
   );
 }

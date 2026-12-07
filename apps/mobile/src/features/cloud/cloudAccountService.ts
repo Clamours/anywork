@@ -1,4 +1,3 @@
-import type { getClerkInstance } from "@clerk/expo";
 import {
   createCloudAccountService,
   ManagedRelay,
@@ -11,8 +10,11 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import * as Effect from "effect/Effect";
+import Constants from "expo-constants";
 
+import { authClientMetadata } from "../../lib/authClientMetadata";
 import { runtime } from "../../lib/runtime";
+import * as MobileStorage from "../../persistence/mobile-storage";
 import { appAtomRegistry } from "../../state/atom-registry";
 import {
   getComposerCloudAccountId,
@@ -23,13 +25,13 @@ import {
   setAgentAwarenessRelayTokenProvider,
   unregisterAgentAwarenessDeviceForCurrentUser,
 } from "../agent-awareness/remoteRegistration";
+import type { MobileCloudAuthSource } from "./betterAuthClient";
 import { removeCloudEnvironments } from "./cloud-drafts";
 import { clearConnectOnboardingRequest, requestConnectOnboarding } from "./connectOnboarding";
-import { resolveRelayClerkTokenOptions } from "./publicConfig";
-
-type ClerkInstance = ReturnType<typeof getClerkInstance>;
+import { registerMobileIrohPeer, resetMobileIrohPeerRegistration } from "./irohTunnel";
 
 export function deactivateCloudRelayAccount(): void {
+  resetMobileIrohPeerRegistration();
   setAgentAwarenessRelayTokenProvider(null);
   setManagedRelaySession(appAtomRegistry, null);
 }
@@ -43,15 +45,29 @@ export function activateCloudRelayAccount(
     accountId,
     readClerkToken: tokenProvider,
   });
+  void runtime
+    .runPromiseExit(
+      Effect.gen(function* () {
+        const storage = yield* MobileStorage.MobileStorage;
+        const deviceId = yield* storage.loadOrCreateAgentAwarenessDeviceId;
+        const label = authClientMetadata(Constants.expoConfig?.version).label;
+        yield* registerMobileIrohPeer({
+          accountId,
+          readSessionToken: tokenProvider,
+          deviceId,
+          ...(label ? { label } : {}),
+        });
+      }).pipe(Effect.ignore),
+    )
+    .catch(() => undefined);
 }
 
-function clerkTokenReader(clerk: ClerkInstance): () => Promise<string | null> {
-  return async () =>
-    clerk.session ? await clerk.session.getToken(resolveRelayClerkTokenOptions()) : null;
+function sourceTokenReader(source: MobileCloudAuthSource): () => Promise<string | null> {
+  return async () => await source.getToken();
 }
 
 const cleanUpCloudAccount = async (
-  clerk: ClerkInstance,
+  source: MobileCloudAuthSource,
   accountId: string | null,
   wasActive: boolean,
 ) => {
@@ -70,7 +86,7 @@ const cleanUpCloudAccount = async (
       ? [
           settleAsyncResult(() =>
             runtime.runPromiseExit(
-              unregisterAgentAwarenessDeviceForCurrentUser(clerkTokenReader(clerk)),
+              unregisterAgentAwarenessDeviceForCurrentUser(sourceTokenReader(source)),
             ),
           ),
         ]
@@ -81,7 +97,7 @@ const cleanUpCloudAccount = async (
   }
 };
 
-export const cloudAccountService = createCloudAccountService<ClerkInstance>({
+export const cloudAccountService = createCloudAccountService<MobileCloudAuthSource>({
   deactivate: deactivateCloudRelayAccount,
   // Detaching is not a sign-out: the user is usually still signed in, so keep
   // lock-screen activities and the persisted registration for the next attach.
@@ -101,7 +117,7 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
     await restoreCloudComposerDrafts(accountId);
   },
   activate: ({ source, accountId, isAccountTransition }) => {
-    activateCloudRelayAccount(accountId, clerkTokenReader(source));
+    activateCloudRelayAccount(accountId, sourceTokenReader(source));
     // Issued after cleanup so the sheet never lists the previous account's environments.
     if (isAccountTransition) requestConnectOnboarding(accountId);
   },
