@@ -16,6 +16,8 @@ import {
   builtinFetchUsesHttp2,
   ignoreMacosTypeOfServiceEinval,
   installHttp1FetchDispatcher,
+  parseHttpProxyUrl,
+  resolveOutboundNoProxy,
 } from "./outboundHttp.ts";
 
 // Non-secret, self-signed 127.0.0.1 certificate, valid until 2126; ALPN h2 requires TLS.
@@ -81,8 +83,30 @@ describe("installHttp1FetchDispatcher", () => {
     expect(await versionViaGlobalDispatcher()).toBe("1.1");
 
     Undici.setGlobalDispatcher(new Undici.EnvHttpProxyAgent());
-    installHttp1FetchDispatcher();
+    installHttp1FetchDispatcher({});
     expect(Undici.getGlobalDispatcher()).toBeInstanceOf(Undici.EnvHttpProxyAgent);
+
+    // Automatically installs EnvHttpProxyAgent when HTTP(S)_PROXY is present while bypassing loopback.
+    Undici.setGlobalDispatcher(new Undici.Agent());
+    installHttp1FetchDispatcher({ HTTPS_PROXY: "http://proxy.invalid:8891" });
+    expect(Undici.getGlobalDispatcher()).toBeInstanceOf(Undici.EnvHttpProxyAgent);
+    expect(await versionViaGlobalDispatcher()).toBe("1.1");
+
+    // Ignores malformed or unsupported proxy schemes without throwing.
+    Undici.setGlobalDispatcher(new Undici.Agent());
+    installHttp1FetchDispatcher({ HTTPS_PROXY: "socks5://proxy.invalid:1080" });
+    expect(Undici.getGlobalDispatcher()).toBeInstanceOf(Undici.Agent);
+
+    expect(parseHttpProxyUrl("proxy.corp:8891")).toBe("http://proxy.corp:8891");
+    expect(parseHttpProxyUrl("https://user:pass@proxy.corp:8443")).toBe(
+      "https://user:pass@proxy.corp:8443",
+    );
+    expect(parseHttpProxyUrl("socks5://proxy.corp:1080")).toBeUndefined();
+    expect(resolveOutboundNoProxy({})).toBe("localhost,127.0.0.1,::1");
+    expect(resolveOutboundNoProxy({ NO_PROXY: ".corp.internal,localhost" })).toBe(
+      ".corp.internal,localhost,127.0.0.1,::1",
+    );
+    expect(resolveOutboundNoProxy({ NO_PROXY: "*" })).toBe("*");
   });
 
   // Only bundled undici 8 (Node 26+) offers fetch h2 and can prove dispatcher replacement.

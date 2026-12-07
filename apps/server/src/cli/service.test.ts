@@ -13,7 +13,7 @@ import { afterEach, vi } from "vite-plus/test";
 import packageJson from "../../package.json" with { type: "json" };
 import * as BootService from "../cloud/bootService.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
-import { serviceCommand } from "./service.ts";
+import { collectMissingShellProxyEnv, serviceCommand } from "./service.ts";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -158,6 +158,27 @@ it.layer(Layer.mergeAll(NodeServices.layer, NetService.layer))("service commands
       );
     }),
   );
+
+  it("captures missing shell proxy variables without overwriting existing entries", () => {
+    expect(collectMissingShellProxyEnv({ NO_PROXY: "localhost" }, {})).toEqual({});
+    expect(
+      collectMissingShellProxyEnv(
+        {
+          HTTPS_PROXY: "",
+          https_proxy: "http://user:p#ss@proxy.corp:8891",
+          HTTP_PROXY: "http://proxy.corp:8891",
+          NO_PROXY: "localhost,127.0.0.1",
+        },
+        { http_proxy: "http://custom:8080" },
+      ),
+    ).toEqual({
+      HTTPS_PROXY: '"http://user:p#ss@proxy.corp:8891"',
+      NO_PROXY: "localhost,127.0.0.1",
+    });
+    expect(collectMissingShellProxyEnv({ HTTPS_PROXY: "http://ok:8080\nINJECTED=1" }, {})).toEqual(
+      {},
+    );
+  });
 
   it.effect("protect refuses root before creating any T3 directories", () =>
     Effect.gen(function* () {

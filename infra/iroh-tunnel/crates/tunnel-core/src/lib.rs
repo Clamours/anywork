@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::Path;
 use std::str::FromStr;
 
@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
+use tracing::{info, warn};
+use url::Url;
 
 /// ALPN for authenticated owner devices (Desktop / Mobile).
 pub const ALPN_DEVICE: &[u8] = b"anywork/http-device/1";
@@ -221,6 +223,173 @@ pub fn parse_relay_mode(
     Ok(RelayMode::Custom(map))
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let bare = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.');
+    if bare.eq_ignore_ascii_case("localhost") || bare.to_ascii_lowercase().ends_with(".localhost") {
+        return true;
+    }
+    IpAddr::from_str(bare).is_ok_and(|ip| ip.is_loopback())
+}
+
+fn split_no_proxy_entry(entry: &str) -> (&str, Option<u16>) {
+    if let Some(rest) = entry.strip_prefix('[')
+        && let Some((host, tail)) = rest.split_once(']')
+    {
+        let port = tail.strip_prefix(':').and_then(|p| p.parse::<u16>().ok());
+        return (host, port);
+    }
+    if entry.matches(':').count() == 1
+        && let Some((host, port_str)) = entry.rsplit_once(':')
+        && let Ok(port) = port_str.parse::<u16>()
+    {
+        return (host, Some(port));
+    }
+    (entry, None)
+}
+
+fn host_matches_no_proxy(host: &str, port: Option<u16>, no_proxy: &str) -> bool {
+    let target_host = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if is_loopback_host(&target_host) {
+        return true;
+    }
+    for raw in no_proxy.split(|c: char| c == ',' || c.is_ascii_whitespace()) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed == "*" {
+            return true;
+        }
+        let (pattern_host, pattern_port) = split_no_proxy_entry(trimmed);
+        if let Some(expected_port) = pattern_port
+            && port != Some(expected_port)
+        {
+            continue;
+        }
+        let pattern = pattern_host
+            .trim_start_matches('.')
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        if pattern.is_empty() {
+            continue;
+        }
+        if target_host == pattern {
+            return true;
+        }
+        if IpAddr::from_str(&pattern).is_err()
+            && target_host.len() > pattern.len()
+            && target_host.ends_with(&pattern)
+            && target_host.as_bytes()[target_host.len() - pattern.len() - 1] == b'.'
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn parse_http_proxy_url(env_var: &str, raw: &str) -> Option<Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = if !trimmed.contains("://")
+        && let Some((host, port)) = trimmed.rsplit_once(':')
+        && !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        && port.parse::<u16>().is_ok()
+    {
+        format!("http://{trimmed}")
+    } else {
+        trimmed.to_owned()
+    };
+    let parsed = match Url::parse(&candidate) {
+        Ok(url) => url,
+        Err(_) => {
+            warn!(env_var, "ignoring invalid proxy URL for iroh relay");
+            return None;
+        }
+    };
+    match parsed.scheme() {
+        "http" | "https" if parsed.host_str().is_some() => Some(parsed),
+        scheme => {
+            warn!(
+                env_var,
+                scheme, "ignoring unsupported proxy URL scheme for iroh relay"
+            );
+            None
+        }
+    }
+}
+
+/// Resolves an HTTP(S) proxy URL for Iroh relay connections while preferring `HTTPS_PROXY` for
+/// HTTPS relays, honoring `NO_PROXY`/`no_proxy`, and always bypassing loopback relay addresses.
+pub fn resolve_relay_proxy_url<F>(relay_urls: &[String], get_env: F) -> Option<Url>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let no_proxy = get_env("no_proxy")
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| get_env("NO_PROXY"))
+        .unwrap_or_default();
+
+    let cleaned: Vec<&str> = relay_urls
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let target_is_https = if cleaned.is_empty() {
+        if no_proxy
+            .split(|c: char| c == ',' || c.is_ascii_whitespace())
+            .any(|entry| entry.trim() == "*")
+        {
+            return None;
+        }
+        true
+    } else {
+        let mut selected_https: Option<bool> = None;
+        for raw in cleaned {
+            let Ok(parsed) = Url::parse(raw) else {
+                selected_https = Some(true);
+                break;
+            };
+            let Some(host) = parsed.host_str() else {
+                continue;
+            };
+            if host_matches_no_proxy(host, parsed.port_or_known_default(), &no_proxy) {
+                continue;
+            }
+            selected_https = Some(matches!(parsed.scheme(), "https" | "wss"));
+            break;
+        }
+        selected_https?
+    };
+
+    let candidates: &[&str] = if target_is_https {
+        &["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
+    } else {
+        &["HTTP_PROXY", "http_proxy"]
+    };
+    for var in candidates {
+        if let Some(raw) = get_env(var)
+            && !raw.trim().is_empty()
+        {
+            return parse_http_proxy_url(var, &raw);
+        }
+    }
+    None
+}
+
 pub async fn bind_endpoint(opts: EndpointOptions) -> Result<Endpoint> {
     let relay_mode = parse_relay_mode(
         &opts.relay_urls,
@@ -232,6 +401,18 @@ pub async fn bind_endpoint(opts: EndpointOptions) -> Result<Endpoint> {
     let mut builder = Endpoint::builder(presets::Minimal)
         .secret_key(opts.secret_key)
         .relay_mode(relay_mode);
+
+    if !opts.disable_relay
+        && let Some(proxy_url) = resolve_relay_proxy_url(&opts.relay_urls, |k| std::env::var(k).ok())
+    {
+        info!(
+            proxy_scheme = proxy_url.scheme(),
+            proxy_host = ?proxy_url.host_str(),
+            proxy_port = ?proxy_url.port_or_known_default(),
+            "using HTTP(S) proxy for iroh relay transport"
+        );
+        builder = builder.proxy_url(proxy_url);
+    }
 
     if !opts.alpns.is_empty() {
         builder = builder.alpns(opts.alpns);
@@ -339,4 +520,91 @@ pub fn ensure_loopback(addr: SocketAddr) -> Result<SocketAddr> {
         bail!("admin address must be a loopback address, got {addr}");
     }
     Ok(addr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_relay_proxy_url;
+    use std::collections::HashMap;
+
+    fn env_map(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        move |key| map.get(key).cloned()
+    }
+
+    #[test]
+    fn prefers_https_proxy_over_http_proxy_for_https_relays() {
+        let relays = vec!["https://relay-sg.connect.anywork.im".to_owned()];
+        let resolved = resolve_relay_proxy_url(
+            &relays,
+            env_map(&[
+                ("HTTP_PROXY", "http://http-only.corp:8080"),
+                ("HTTPS_PROXY", "http://user:pass@https-proxy.corp:8891"),
+            ]),
+        )
+        .expect("expected proxy url");
+        assert_eq!(resolved.as_str(), "http://user:pass@https-proxy.corp:8891/");
+    }
+
+    #[test]
+    fn falls_back_to_http_proxy_and_bare_host_port() {
+        let relays = vec!["https://relay-sg.connect.anywork.im".to_owned()];
+        let resolved =
+            resolve_relay_proxy_url(&relays, env_map(&[("http_proxy", "proxy.corp:8891")]))
+                .expect("expected bare host:port proxy");
+        assert_eq!(resolved.as_str(), "http://proxy.corp:8891/");
+    }
+
+    #[test]
+    fn honors_no_proxy_and_always_bypasses_loopback() {
+        let relays = vec!["https://relay-sg.connect.anywork.im".to_owned()];
+        for no_proxy in [
+            "*",
+            "relay-sg.connect.anywork.im",
+            ".connect.anywork.im",
+            "connect.anywork.im",
+            "connect.anywork.im:443",
+        ] {
+            let resolved = resolve_relay_proxy_url(
+                &relays,
+                env_map(&[
+                    ("HTTPS_PROXY", "http://proxy.corp:8891"),
+                    ("NO_PROXY", no_proxy),
+                ]),
+            );
+            assert!(resolved.is_none(), "expected NO_PROXY={no_proxy} to bypass");
+        }
+
+        // Different port must not bypass.
+        let different_port = resolve_relay_proxy_url(
+            &relays,
+            env_map(&[
+                ("HTTPS_PROXY", "http://proxy.corp:8891"),
+                ("NO_PROXY", "connect.anywork.im:8443"),
+            ]),
+        );
+        assert!(different_port.is_some());
+
+        // Loopback relays bypass even when NO_PROXY is unset.
+        for local in ["http://127.0.0.1:3340", "http://localhost:3340", "http://[::1]:3340"] {
+            let resolved = resolve_relay_proxy_url(
+                &[local.to_owned()],
+                env_map(&[("HTTP_PROXY", "http://proxy.corp:8891")]),
+            );
+            assert!(resolved.is_none(), "expected loopback {local} to bypass");
+        }
+    }
+
+    #[test]
+    fn ignores_unsupported_proxy_schemes() {
+        let relays = vec!["https://relay-sg.connect.anywork.im".to_owned()];
+        let resolved = resolve_relay_proxy_url(
+            &relays,
+            env_map(&[("HTTPS_PROXY", "socks5://proxy.corp:1080")]),
+        );
+        assert!(resolved.is_none());
+    }
 }

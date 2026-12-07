@@ -314,8 +314,8 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           provideTestEnv,
           Effect.forkChild,
         );
-        // 5 s interval, a 10 s request timeout, then the 10 s slowed-down interval.
-        yield* TestClock.adjust(Duration.seconds(25));
+        // 5 s interval, a 25 s request timeout, then the 10 s slowed-down interval.
+        yield* TestClock.adjust(Duration.seconds(40));
 
         assert.lengthOf(tokenRequests(server.requests), 2);
         const { token } = yield* Fiber.join(fiber);

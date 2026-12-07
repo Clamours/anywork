@@ -108,6 +108,43 @@ export const writeServiceEnv = Effect.fn("cli.service.write_env")(function* (
   yield* fs.writeFileString(current.path, next);
 });
 
+const SERVICE_PROXY_ENV_KEYS = [
+  ["HTTP_PROXY", "http_proxy"],
+  ["HTTPS_PROXY", "https_proxy"],
+  ["NO_PROXY", "no_proxy"],
+] as const;
+
+function formatServiceEnvValue(raw: string): string {
+  return /[\s#"'`\\]/u.test(raw) ? JSON.stringify(raw) : raw;
+}
+
+/**
+ * Captures shell proxy settings missing from `service.env` when installing a new background
+ * service (systemd/launchd does not inherit SSH shell variables). Never overwrites existing keys.
+ */
+export function collectMissingShellProxyEnv(
+  shellEnv: Readonly<Record<string, string | undefined>>,
+  existingEntries: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const hasShellProxy = Boolean(
+    shellEnv.HTTPS_PROXY?.trim() ||
+    shellEnv.https_proxy?.trim() ||
+    shellEnv.HTTP_PROXY?.trim() ||
+    shellEnv.http_proxy?.trim(),
+  );
+  if (!hasShellProxy) return {};
+  const updates: Record<string, string> = {};
+  for (const [upper, lower] of SERVICE_PROXY_ENV_KEYS) {
+    if (existingEntries[upper] !== undefined || existingEntries[lower] !== undefined) {
+      continue;
+    }
+    const value = shellEnv[upper]?.trim() || shellEnv[lower]?.trim() || "";
+    if (!value || /[\r\n]/u.test(value)) continue;
+    updates[upper] = formatServiceEnvValue(value);
+  }
+  return updates;
+}
+
 export const reconcileService = Effect.fn("cli.service.reconcile")(function* (options?: {
   readonly allowDowngrade?: boolean;
   readonly start?: boolean;
@@ -128,8 +165,15 @@ export const reconcileService = Effect.fn("cli.service.reconcile")(function* (op
   if (status.supported && !status.installed) {
     // A new service listens on this machine only, until `t3 up` opens the local network.
     const { entries } = yield* readServiceEnv(baseDir);
-    if (entries.ANYWORK_LAN === undefined && entries.ANYWORK_HOST === undefined) {
-      yield* writeServiceEnv(baseDir, { ANYWORK_LAN: "false" });
+    const shellEnv = yield* HostProcess.Environment;
+    const initialEntries: Record<string, string> = {
+      ...(entries.ANYWORK_LAN === undefined && entries.ANYWORK_HOST === undefined
+        ? { ANYWORK_LAN: "false" }
+        : {}),
+      ...collectMissingShellProxyEnv(shellEnv, entries),
+    };
+    if (Object.keys(initialEntries).length > 0) {
+      yield* writeServiceEnv(baseDir, initialEntries);
     }
   }
   if (
