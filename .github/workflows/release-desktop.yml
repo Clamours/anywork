@@ -216,9 +216,9 @@ jobs:
           path: native/resource-monitor/target/${{ inputs.rust_target }}/release/t3-resource-monitor${{ inputs.platform == 'win' && '.exe' || '' }}
           key: resource-monitor-${{ inputs.rust_target }}-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/src/**') }}
 
-      - name: Cache iroh tunnel sidecar
+      - name: Restore iroh tunnel sidecar cache
         id: iroh_tunnel_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: infra/iroh-tunnel/target/${{ inputs.rust_target }}/release/anywork-tunnel${{ inputs.platform == 'win' && '.exe' || '' }}
           key: iroh-tunnel-${{ inputs.rust_target }}-${{ hashFiles('.cargo/config.toml', 'infra/iroh-tunnel/Cargo.lock', 'infra/iroh-tunnel/Cargo.toml', 'infra/iroh-tunnel/crates/**') }}
@@ -288,13 +288,13 @@ jobs:
         with:
           tool: cargo-xwin@0.23.1
 
-      - name: Ensure clang-cl and lld for Windows cross-builds
+      - name: Ensure clang-cl, lld, and llvm-lib for Windows cross-builds
         if: inputs.platform == 'win' && steps.iroh_tunnel_cache.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
-          if ! command -v clang-cl >/dev/null 2>&1 || ! command -v lld-link >/dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y clang lld
+          if ! command -v clang-cl >/dev/null 2>&1 || ! command -v lld-link >/dev/null 2>&1 || ! command -v llvm-lib >/dev/null 2>&1 || ! command -v llvm-ar >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y clang lld llvm
           fi
 
       # Built here rather than inside the desktop build so the CLI archive,
@@ -307,7 +307,40 @@ jobs:
       - name: Build iroh tunnel sidecar
         if: steps.iroh_tunnel_cache.outputs.cache-hit != 'true'
         shell: bash
-        run: cargo ${{ inputs.platform == 'win' && 'xwin build' || 'build' }} --locked --release --manifest-path infra/iroh-tunnel/Cargo.toml --package anywork-tunnel --target "${{ inputs.rust_target }}"
+        run: |
+          set -euo pipefail
+          # ring 0.17 forces GNU `clang` on Windows AArch64 while cargo-xwin passes MSVC `/imsvc`
+          # include flags in CFLAGS_aarch64_pc_windows_msvc. Translate only `/imsvc` -> `-isystem`.
+          if [[ "${{ inputs.platform }}" == "win" && "${{ inputs.rust_target }}" == "aarch64-pc-windows-msvc" ]]; then
+            real_clang="$(command -v clang)"
+            shim_dir="$(mktemp -d "$RUNNER_TEMP/xwin-clang.XXXXXXXX")"
+            trap 'rm -rf "$shim_dir"' EXIT
+            cat > "$shim_dir/clang" <<EOF
+          #!/usr/bin/env bash
+          args=()
+          for arg in "\$@"; do
+            if [[ "\$arg" == "/imsvc" ]]; then
+              args+=("-isystem")
+            elif [[ "\$arg" == /imsvc* ]]; then
+              args+=("-isystem" "\${arg#/imsvc}")
+            else
+              args+=("\$arg")
+            fi
+          done
+          exec "$real_clang" "\${args[@]}"
+          EOF
+            chmod +x "$shim_dir/clang"
+            export PATH="$shim_dir:$PATH"
+          fi
+          cargo ${{ inputs.platform == 'win' && 'xwin build' || 'build' }} --locked --release --manifest-path infra/iroh-tunnel/Cargo.toml --package anywork-tunnel --target "${{ inputs.rust_target }}"
+
+      # Save immediately so an unrelated later packaging error never throws away the Rust build.
+      - name: Save iroh tunnel sidecar cache
+        if: steps.iroh_tunnel_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: infra/iroh-tunnel/target/${{ inputs.rust_target }}/release/anywork-tunnel${{ inputs.platform == 'win' && '.exe' || '' }}
+          key: ${{ steps.iroh_tunnel_cache.outputs.cache-primary-key }}
 
       # Off Windows, scripts/lib/windows-jsign.ts signs through jsign instead of
       # the TrustedSigning PowerShell module. Only needed when Azure signing is set.
