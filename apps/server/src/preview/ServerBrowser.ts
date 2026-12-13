@@ -45,6 +45,7 @@ import {
   type PreviewNavStatus,
   type PreviewSessionSnapshot,
   type PreviewViewportSetting,
+  type SecretRef,
   ThreadId,
   SERVER_BROWSER_AUTOMATION_CLIENT_ID,
   type PreviewAppearancePreference,
@@ -88,6 +89,7 @@ import * as ServerConfig from "../config.ts";
 import { resolveRootCliCommand } from "../cli/invocation.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as DesktopBrowserChannel from "./DesktopBrowserChannel.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
 import * as PreviewManager from "./Manager.ts";
@@ -353,6 +355,8 @@ interface ServerTab {
   readonly consoleEntries: Array<PreviewAutomationConsoleEntry>;
   readonly networkEntries: Array<PreviewAutomationNetworkEntry>;
   readonly actionTimeline: Array<PreviewAutomationActionEvent>;
+  /** Secret values filled via `secretRef` in this tab; masked from snapshots, evaluate, status, and errors. */
+  readonly filledSecrets: Set<string>;
   readonly control: SessionControl;
   agentOperating: boolean;
   fileChooserIntercepted: boolean;
@@ -578,6 +582,7 @@ const make = Effect.gen(function* () {
   const host = { platform: yield* HostProcess.Platform, arch: yield* HostProcess.Architecture };
   const manager = yield* PreviewManager.PreviewManager;
   const broker = yield* PreviewAutomationBroker.PreviewAutomationBroker;
+  const secretRequests = yield* SecretRequests.SecretRequests;
   const environment = yield* ServerEnvironment.ServerEnvironment;
   const previewBrowser = yield* PreviewBrowser.PreviewBrowser;
   const desktopChannel = yield* DesktopBrowserChannel.DesktopBrowserChannel;
@@ -1014,6 +1019,7 @@ const make = Effect.gen(function* () {
     if (tabs.get(key) !== tab) return;
     tabs.delete(key);
     tab.closing = true;
+    tab.filledSecrets.clear();
     tab.viewerAttached?.resolve();
     clearAbortedNavigation(tab);
     // A desktop page outlives the connection unless its session closed with it.
@@ -1166,6 +1172,7 @@ const make = Effect.gen(function* () {
       consoleEntries: [],
       networkEntries: [],
       actionTimeline: [],
+      filledSecrets: new Set(),
       control,
       agentOperating: false,
       fileChooserIntercepted: false,
@@ -2096,6 +2103,18 @@ const make = Effect.gen(function* () {
     return Promise.race([read, deadline]).finally(() => clearTimeout(timer));
   };
 
+  const redactLoadError = (
+    loadError: PreviewAutomationLoadError | undefined,
+    secrets: ReadonlySet<string>,
+  ): PreviewAutomationLoadError | undefined =>
+    loadError === undefined || secrets.size === 0
+      ? loadError
+      : {
+          ...loadError,
+          url: ServerBrowserPage.redactTextWithSecrets(loadError.url, secrets),
+          description: ServerBrowserPage.redactTextWithSecrets(loadError.description, secrets),
+        };
+
   const statusWithTitle = async (
     tab: ServerTab | undefined,
     agentSessionId?: string,
@@ -2112,9 +2131,13 @@ const make = Effect.gen(function* () {
       };
     }
     const url = ServerBrowserPage.withoutDataPayload(tab.page.url());
-    const loadError = loadErrorOf(tab);
-    const statusUrl = loadError?.url ?? (url === "about:blank" ? null : url);
-    const [viewport, title] = await Promise.all([
+    const loadError = redactLoadError(loadErrorOf(tab), tab.filledSecrets);
+    const rawStatusUrl = loadError?.url ?? (url === "about:blank" ? null : url);
+    const statusUrl =
+      rawStatusUrl === null
+        ? null
+        : ServerBrowserPage.redactTextWithSecrets(rawStatusUrl, tab.filledSecrets);
+    const [viewport, rawTitle] = await Promise.all([
       // A late measurement still lands in desktopViewport for the next status.
       tab.desktop
         ? withinStatusDeadline(desktopStatusViewport(tab), () => tab.desktopViewport)
@@ -2126,6 +2149,22 @@ const make = Effect.gen(function* () {
             () => "",
           ).then((title) => title || null),
     ]);
+    const title =
+      rawTitle === null
+        ? null
+        : ServerBrowserPage.redactTextWithSecrets(rawTitle, tab.filledSecrets);
+    const rawDialog = dialogStatus(tab);
+    const dialog =
+      rawDialog === null || tab.filledSecrets.size === 0
+        ? rawDialog
+        : {
+            ...rawDialog,
+            message: ServerBrowserPage.redactTextWithSecrets(rawDialog.message, tab.filledSecrets),
+            defaultValue: ServerBrowserPage.redactTextWithSecrets(
+              rawDialog.defaultValue,
+              tab.filledSecrets,
+            ),
+          };
     return {
       available: true,
       visible: isVisible(tab),
@@ -2139,7 +2178,7 @@ const make = Effect.gen(function* () {
         ownedByCaller: tab.control.agentId === agentSessionId,
         generation: tab.control.generation,
       },
-      dialog: dialogStatus(tab),
+      dialog,
       fileChooser: tab.fileChooser
         ? { multiple: tab.fileChooser.chooser.isMultiple(), accept: tab.fileChooser.accept }
         : null,
@@ -2147,25 +2186,31 @@ const make = Effect.gen(function* () {
       ...(viewport ? { viewport } : {}),
       tabs: [...tabs.values()]
         .filter((candidate) => candidate.threadId === tab.threadId)
-        .map((candidate) => ({
-          tabId: candidate.tabId,
-          url:
+        .map((candidate) => {
+          const candidateUrl =
             candidate.page.url() === "about:blank"
               ? null
               : (loadErrorOf(candidate)?.url ??
-                ServerBrowserPage.withoutDataPayload(candidate.page.url())),
-          ...(candidate.openerTabId === undefined ? {} : { openerTabId: candidate.openerTabId }),
-          owner: tabOwner(candidate),
-          ownedByCaller: candidate.control.agentId === agentSessionId,
-          visible: isVisible(candidate),
-          ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
-        })),
+                ServerBrowserPage.withoutDataPayload(candidate.page.url()));
+          return {
+            tabId: candidate.tabId,
+            url:
+              candidateUrl === null
+                ? null
+                : ServerBrowserPage.redactTextWithSecrets(candidateUrl, candidate.filledSecrets),
+            ...(candidate.openerTabId === undefined ? {} : { openerTabId: candidate.openerTabId }),
+            owner: tabOwner(candidate),
+            ownedByCaller: candidate.control.agentId === agentSessionId,
+            visible: isVisible(candidate),
+            ...(candidate.profileId === undefined ? {} : { profileId: candidate.profileId }),
+          };
+        }),
       ...profileStatus(),
       downloads: tab.downloads.map(({ fileName, path, sizeBytes, url, completedAt }) => ({
-        fileName,
+        fileName: ServerBrowserPage.redactTextWithSecrets(fileName, tab.filledSecrets),
         path,
         sizeBytes,
-        url,
+        url: ServerBrowserPage.redactTextWithSecrets(url, tab.filledSecrets),
         completedAt,
       })),
     };
@@ -2485,7 +2530,11 @@ const make = Effect.gen(function* () {
       (cause: unknown) => {
         event.status = "failed";
         event.completedAt = new Date().toISOString();
-        event.error = cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
+        const rawError = cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
+        event.error =
+          rawError === undefined
+            ? rawError
+            : ServerBrowserPage.redactTextWithSecrets(rawError, tab.filledSecrets);
         throw cause;
       },
     );
@@ -2872,13 +2921,14 @@ const make = Effect.gen(function* () {
           ...tab,
           renderScale: tab.desktop ? "display" : RENDER_SCALE,
           fullScreenshot: snapshotInput?.fullScreenshot,
+          maskedValues: tab.filledSecrets,
         } as const;
         const snapshot = await withScreencastsPaused(tab, () =>
           snapshotInput?.pixelsRequired === false
             ? ServerBrowserPage.snapshotMetadata(rendering)
             : ServerBrowserPage.snapshot(rendering),
         );
-        const loadError = loadErrorOf(tab);
+        const loadError = redactLoadError(loadErrorOf(tab), tab.filledSecrets);
         return loadError ? { ...snapshot, url: loadError.url, loadError } : snapshot;
       }
       case "click": {
@@ -2908,10 +2958,39 @@ const make = Effect.gen(function* () {
         return recordAction(tab, "upload", () =>
           uploadFiles(tab, input as PreviewAutomationUploadInput),
         );
-      case "type":
+      case "type": {
+        const typeInput = input as PreviewAutomationTypeInput;
+        const resolveSecret =
+          typeInput.secretRef === undefined
+            ? undefined
+            : async (ref: SecretRef) => {
+                if (request.projectId === undefined) {
+                  throw new ServerBrowserPage.ServerBrowserOperationError({
+                    tag: "PreviewAutomationExecutionError",
+                    message: "Could not resolve the thread project for this secretRef.",
+                  });
+                }
+                const outcome = await runPromise(
+                  secretRequests.consume({ ref, projectId: request.projectId }).pipe(
+                    Effect.match({
+                      onFailure: (error) => ({ ok: false as const, message: error.message }),
+                      onSuccess: (value) => ({ ok: true as const, value }),
+                    }),
+                  ),
+                );
+                if (!outcome.ok) {
+                  throw new ServerBrowserPage.ServerBrowserOperationError({
+                    tag: "PreviewAutomationExecutionError",
+                    message: outcome.message,
+                  });
+                }
+                if (outcome.value.trim().length > 0) tab.filledSecrets.add(outcome.value);
+                return outcome.value;
+              };
         return recordAction(tab, "type", () =>
-          ServerBrowserPage.type(tab.page, input as PreviewAutomationTypeInput),
+          ServerBrowserPage.type(tab.page, typeInput, resolveSecret),
         );
+      }
       case "press":
         return recordAction(tab, "press", () =>
           ServerBrowserPage.press(tab.page, input as PreviewAutomationPressInput),
@@ -2925,6 +3004,7 @@ const make = Effect.gen(function* () {
           tab.cdp,
           input as PreviewAutomationEvaluateInput,
           request.timeoutMs,
+          tab.filledSecrets,
         );
       case "waitFor":
         return ServerBrowserPage.waitFor(tab.page, input as PreviewAutomationWaitForInput);

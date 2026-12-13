@@ -316,6 +316,8 @@ export const ScheduledTaskId = makeEntityId("ScheduledTaskId");
 export const ScheduledTaskRunId = makeEntityId("ScheduledTaskRunId");
 export type ScheduledTaskRunId = typeof ScheduledTaskRunId.Type;
 /** A one-use handle to a secret the user entered for an agent; the agent never sees the value. */
+export const SECRET_REF_PREFIX = "secret-ref:";
+export const SECRET_REF_PATTERN = /^secret-ref:[0-9a-f]{32}$/;
 export const SecretRef = makeEntityId("SecretRef");
 export type SecretRef = typeof SecretRef.Type;
 export type ScheduledTaskId = typeof ScheduledTaskId.Type;

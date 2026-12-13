@@ -19,6 +19,7 @@ import {
   type PreviewAutomationTypeInput,
   type PreviewAutomationUploadInput,
   type PreviewAutomationWaitForInput,
+  type SecretRef,
 } from "@t3tools/contracts";
 import { constVoid } from "effect/Function";
 import * as Schema from "effect/Schema";
@@ -458,6 +459,70 @@ const dottedPattern = (values: ReadonlyArray<string>) => {
   return pattern;
 };
 
+const normalizeMaskedValue = (value: string) =>
+  value
+    .replace(/[\u200b\u00ad]/g, "")
+    .trim()
+    .replace(/\s+/g, " ");
+
+const expandedMaskedValues = (values: Iterable<string> | undefined): Array<string> => {
+  if (values === undefined) return [];
+  const expanded: Array<string> = [];
+  for (const value of values) {
+    if (value.trim() === "") continue;
+    expanded.push(value);
+    const normalized = normalizeMaskedValue(value);
+    if (normalized !== value && normalized !== "") expanded.push(normalized);
+    if (value.length >= 4) {
+      try {
+        const urlEncoded = encodeURIComponent(value);
+        if (urlEncoded !== value) expanded.push(urlEncoded);
+      } catch {
+        // Ignore lone surrogates that cannot be URI-encoded.
+      }
+    }
+  }
+  return [...new Set(expanded)];
+};
+
+export const redactTextWithSecrets = (
+  text: string,
+  secrets: ReadonlySet<string> | undefined,
+): string => {
+  if (secrets === undefined || secrets.size === 0 || text.length === 0) return text;
+  const values = expandedMaskedValues(secrets);
+  if (values.length === 0) return text;
+  try {
+    const pattern = dottedPattern(values);
+    return pattern ? text.replace(pattern, MASKED_VALUE) : text;
+  } catch {
+    let redacted = text;
+    for (const value of values.toSorted((a, b) => b.length - a.length)) {
+      if (value.length >= 4 || redacted === value) {
+        redacted = redacted.replaceAll(value, MASKED_VALUE);
+      }
+    }
+    return redacted;
+  }
+};
+
+const redactUnknownWithSecrets = (
+  value: unknown,
+  secrets: ReadonlySet<string> | undefined,
+): unknown => {
+  if (secrets === undefined || secrets.size === 0) return value;
+  if (typeof value === "string") return redactTextWithSecrets(value, secrets);
+  if (Array.isArray(value)) return value.map((item) => redactUnknownWithSecrets(item, secrets));
+  if (typeof value === "object" && value !== null) {
+    const output: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      output[redactTextWithSecrets(key, secrets)] = redactUnknownWithSecrets(entry, secrets);
+    }
+    return output;
+  }
+  return value;
+};
+
 // Playwright single-quotes keys containing ': ' and leaves /.../ names unquoted. Recognize only its attributes so name text cannot spoof them.
 const TREE_LINE =
   /^(\s*- '?[^\s"':]+)( "(?:[^"\\]|\\.)*"| \/(?:.*?\/)?)?((?: \[(?:active|checked(?:=mixed)?|disabled|expanded|level=\d+|pressed(?:=mixed)?|selected|ref=(?:f\d+)?e\d+|cursor=pointer|box=-?\d+,-?\d+,\d+,\d+)\])*'?)(:.*)?$/;
@@ -643,6 +708,8 @@ type SnapshotInput = {
   readonly consoleEntries: ReadonlyArray<PreviewAutomationConsoleEntry>;
   readonly networkEntries: ReadonlyArray<PreviewAutomationNetworkEntry>;
   readonly actionTimeline: PreviewAutomationSnapshot["actionTimeline"];
+  /** Secret values filled via `secretRef` in this tab; masked alongside password fields. */
+  readonly maskedValues?: ReadonlySet<string> | undefined;
 };
 
 /** The scale a page renders at and its viewport in device-independent pixels. */
@@ -735,7 +802,10 @@ const capture = async (
   // A value that changed meanwhile may be in the tree under neither reading.
   if (after.some((values, i) => values && JSON.stringify(values) !== JSON.stringify(before[i])))
     throw pageChanged();
-  const dotted = dottedPattern(after.flatMap((values) => values ?? []));
+  const dotted = dottedPattern([
+    ...after.flatMap((values) => values ?? []),
+    ...expandedMaskedValues(input.maskedValues),
+  ]);
   // Unread frames can expose values only if their content appears in the tree.
   const unread = readers.flatMap((reader, i) => (after[i] ? [] : reader.frames));
   const filled = /^\s*- iframe (?:\[active\] )?\[ref=(\S+?)\].*:$/gm;
@@ -763,13 +833,31 @@ const capture = async (
     });
   return {
     ...page,
-    url: withoutDataPayload(page.url),
+    url: mask(withoutDataPayload(page.url)),
+    title: mask(page.title),
     // Mask text before truncating so a value crossing the cut cannot leak its prefix.
     visibleText: mask(page.visibleText).slice(0, MAX_VISIBLE_TEXT_LENGTH),
     accessibilityTree,
-    consoleEntries: [...input.consoleEntries],
-    networkEntries: [...input.networkEntries],
-    actionTimeline: [...input.actionTimeline],
+    consoleEntries: dotted
+      ? input.consoleEntries.map((entry) => ({
+          ...entry,
+          text: mask(entry.text),
+          ...(entry.source === undefined ? {} : { source: mask(entry.source) }),
+        }))
+      : [...input.consoleEntries],
+    networkEntries: dotted
+      ? input.networkEntries.map((entry) => ({
+          ...entry,
+          url: mask(entry.url),
+          ...(entry.errorText === undefined ? {} : { errorText: mask(entry.errorText) }),
+        }))
+      : [...input.networkEntries],
+    actionTimeline: dotted
+      ? input.actionTimeline.map((entry) => ({
+          ...entry,
+          ...(entry.error === undefined ? {} : { error: mask(entry.error) }),
+        }))
+      : [...input.actionTimeline],
     // Reports the size the PNG path would have shrunk to.
     screenshot: metadataOnly
       ? scaledSize(jpegSize(data), scale)
@@ -966,28 +1054,77 @@ const focusedTextField = async (page: Page, timeout: number) => {
   );
 };
 
-export const type = async (page: Page, input: PreviewAutomationTypeInput) => {
+export const type = async (
+  page: Page,
+  input: PreviewAutomationTypeInput,
+  resolveSecret?: (ref: SecretRef) => Promise<string>,
+) => {
   const timeout = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const deadline = Date.now() + timeout;
+  const remaining = () => Math.max(1, deadline - Date.now());
   const locator = targetLocator(page, input);
-  if (locator !== null && input.clear) {
-    await locator.fill(input.text, { timeout });
+  if (input.secretRef === undefined) {
+    const text = input.text ?? "";
+    if (locator !== null && input.clear) {
+      await locator.fill(text, { timeout });
+      return;
+    }
+    const focused =
+      locator === null
+        ? await focusedTextField(page, timeout)
+        : await locator.evaluate(focusTextTarget, undefined, { timeout });
+    if (focused !== true) {
+      throw new ServerBrowserOperationError({
+        tag: "PreviewAutomationTargetNotEditableError",
+        message: "The target is not an enabled text field, so no text was typed.",
+      });
+    }
+    if (input.clear) {
+      await page.keyboard.press("ControlOrMeta+A");
+      await page.keyboard.press("Delete");
+    }
+    await page.keyboard.insertText(text);
     return;
   }
+
+  if (resolveSecret === undefined) {
+    throw new ServerBrowserOperationError({
+      tag: "PreviewAutomationExecutionError",
+      message: "This browser host does not support typing a secretRef.",
+    });
+  }
+  // Validate and focus the target before consuming the one-use secretRef so a bad locator or
+  // non-editable element never burns the user's secret.
   const focused =
     locator === null
-      ? await focusedTextField(page, timeout)
-      : await locator.evaluate(focusTextTarget, undefined, { timeout });
+      ? await focusedTextField(page, remaining())
+      : await locator.evaluate(focusTextTarget, undefined, { timeout: remaining() });
   if (focused !== true) {
     throw new ServerBrowserOperationError({
       tag: "PreviewAutomationTargetNotEditableError",
       message: "The target is not an enabled text field, so no text was typed.",
     });
   }
-  if (input.clear) {
-    await page.keyboard.press("ControlOrMeta+A");
-    await page.keyboard.press("Delete");
+  const secret = await resolveSecret(input.secretRef);
+  const secretSet = new Set([secret]);
+  try {
+    if (locator !== null && input.clear) {
+      await locator.fill(secret, { timeout: remaining() });
+      return;
+    }
+    if (input.clear) {
+      await page.keyboard.press("ControlOrMeta+A");
+      await page.keyboard.press("Delete");
+    }
+    await page.keyboard.insertText(secret);
+  } catch (cause) {
+    const error = toOperationError(cause, timeout);
+    throw new ServerBrowserOperationError({
+      tag: error.tag,
+      message: redactTextWithSecrets(error.message, secretSet),
+      ...(error.detail === undefined ? {} : { detail: error.detail }),
+    });
   }
-  await page.keyboard.insertText(input.text);
 };
 
 export const hover = async (
@@ -1110,6 +1247,7 @@ export const evaluate = async (
   cdp: CDPSession,
   input: PreviewAutomationEvaluateInput,
   timeoutMs: number,
+  maskedValues?: ReadonlySet<string>,
 ) => {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
@@ -1147,13 +1285,15 @@ export const evaluate = async (
   void evaluation.catch(constVoid);
   const result = await Promise.race([evaluation, expired]).finally(() => clearTimeout(timer));
   if (result.exceptionDetails) {
+    const message = result.exceptionDetails.exception?.description ?? result.exceptionDetails.text;
     throw new ServerBrowserOperationError({
       tag: "PreviewAutomationExecutionError",
-      message: result.exceptionDetails.exception?.description ?? result.exceptionDetails.text,
+      message: redactTextWithSecrets(message, maskedValues),
     });
   }
-  const value =
+  const rawValue =
     "value" in result.result ? result.result.value : (result.result.description ?? null);
+  const value = redactUnknownWithSecrets(rawValue, maskedValues);
   const actualBytes = Buffer.byteLength(JSON.stringify(value ?? null), "utf8");
   if (actualBytes > MAX_EVALUATION_BYTES) {
     throw new ServerBrowserOperationError({

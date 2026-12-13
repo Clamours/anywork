@@ -22,6 +22,7 @@ import {
   type PreviewAutomationSnapshotMetadata,
   type PreviewAutomationStatus,
   type PreviewTabId,
+  type ProjectId,
 } from "@t3tools/contracts";
 
 import {
@@ -33,6 +34,7 @@ import {
 import { resolveAttachmentRelativePath } from "../../../attachmentPaths.ts";
 import * as BotStore from "../../../bots/BotStore.ts";
 import * as ServerConfig from "../../../config.ts";
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
@@ -57,6 +59,7 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
   input: unknown,
   timeoutMs?: number,
   tabId?: PreviewTabId,
+  projectId?: ProjectId,
 ): Effect.fn.Return<
   { result: A; toolIcon?: ToolActivityIcon },
   import("@t3tools/contracts").PreviewAutomationError,
@@ -70,6 +73,7 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
       targetTabId = resolvedTabId;
     },
     scope,
+    ...(projectId === undefined ? {} : { projectId }),
     operation,
     input,
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
@@ -105,15 +109,37 @@ const invokeTargeted = <A extends object>(
     readonly [key: string]: unknown;
   },
   timeoutMs?: number,
+  projectId?: ProjectId,
 ) => {
   const { tabId, ...operationInput } = input;
-  return invoke<A>(operation, operationInput, timeoutMs, tabId).pipe(
+  return invoke<A>(operation, operationInput, timeoutMs, tabId, projectId).pipe(
     Effect.map(({ result, toolIcon }) => ({
       ...result,
       ...(toolIcon ? { toolIcon } : {}),
     })),
   );
 };
+
+const resolveThreadProjectId = Effect.fn("PreviewToolkit.resolveThreadProjectId")(function* () {
+  const scope = yield* McpInvocationContext.requireThreadMcpCapability("preview");
+  const threadManagement = yield* ThreadManagementService.ThreadManagementService;
+  const shell = yield* threadManagement.getThreadShell(scope.thread.threadId).pipe(
+    Effect.mapError(
+      (cause) =>
+        new OrchestratorMcpFailure({
+          code: "orchestration_error",
+          message: `Unable to resolve thread project for secretRef: ${cause.message}`,
+        }),
+    ),
+  );
+  if (shell === null) {
+    return yield* new OrchestratorMcpFailure({
+      code: "thread_not_found",
+      message: "Unable to resolve thread project for secretRef: thread not found.",
+    });
+  }
+  return shell.projectId;
+});
 
 const decodeActInput = Record.map(PreviewAutomationActInputs, (schema) =>
   Schema.decodeUnknownEffect(schema),
@@ -257,11 +283,18 @@ const handlers = {
         (cause) => new OrchestratorMcpFailure({ code: "invalid_request", message: cause.message }),
       ),
       Effect.flatMap((decoded) =>
-        invokeTargeted<object>(
-          action,
-          decoded,
-          "timeoutMs" in decoded ? decoded.timeoutMs : undefined,
-        ),
+        Effect.gen(function* () {
+          const projectId =
+            action === "type" && "secretRef" in decoded && decoded.secretRef !== undefined
+              ? yield* resolveThreadProjectId()
+              : undefined;
+          return yield* invokeTargeted<object>(
+            action,
+            decoded,
+            "timeoutMs" in decoded ? decoded.timeoutMs : undefined,
+            projectId,
+          );
+        }),
       ),
     ),
   ),

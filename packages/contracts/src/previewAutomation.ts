@@ -1,6 +1,13 @@
 import { Schema } from "effect";
 
-import { EnvironmentId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import {
+  EnvironmentId,
+  ProjectId,
+  SECRET_REF_PATTERN,
+  SecretRef,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
 import {
   PREVIEW_VIEWPORT_MAX_AREA,
   PreviewRenderedViewportSize,
@@ -384,7 +391,8 @@ export type PreviewAutomationUploadInput = typeof PreviewAutomationUploadInput.T
 
 export const PreviewAutomationTypeInput = Schema.Struct({
   ...PreviewAutomationTabTargetFields,
-  text: Schema.String,
+  text: Schema.optional(Schema.String),
+  secretRef: Schema.optional(SecretRef),
   selector: Schema.optional(LegacySelector),
   locator: Schema.optional(Locator),
   clear: Schema.optional(
@@ -394,11 +402,23 @@ export const PreviewAutomationTypeInput = Schema.Struct({
   ),
   timeoutMs: OptionalTimeoutMs,
 }).check(
-  Schema.makeFilter(
-    (input) =>
-      !(input.selector !== undefined && input.locator !== undefined) ||
-      "Provide at most one of selector or locator.",
-  ),
+  Schema.makeFilter((input) => {
+    if (input.selector !== undefined && input.locator !== undefined) {
+      return "Provide at most one of selector or locator.";
+    }
+    const hasText = input.text !== undefined;
+    const hasSecretRef = input.secretRef !== undefined;
+    if (Number(hasText) + Number(hasSecretRef) !== 1) {
+      return "Provide exactly one of text or secretRef.";
+    }
+    if (input.text !== undefined && SECRET_REF_PATTERN.test(input.text.trim())) {
+      return "`text` is a secretRef, not the secret's value. Pass it in `secretRef` instead of `text`.";
+    }
+    if (input.secretRef !== undefined && !SECRET_REF_PATTERN.test(input.secretRef)) {
+      return "That secretRef is not valid.";
+    }
+    return true;
+  }),
 );
 export type PreviewAutomationTypeInput = typeof PreviewAutomationTypeInput.Type;
 
@@ -458,6 +478,7 @@ export const PreviewAutomationActInput = Schema.Struct({
   button: Schema.optional(Schema.Literals(["left", "right", "middle"])),
   clickCount: Schema.optional(Schema.Int),
   text: Schema.optional(Schema.String),
+  secretRef: Schema.optional(SecretRef),
   clear: Schema.optional(Schema.Boolean),
   values: Schema.optional(Schema.Array(Schema.String)),
   source: Schema.optional(Locator),
@@ -638,6 +659,8 @@ export type PreviewAutomationHostFocus = typeof PreviewAutomationHostFocus.Type;
 export const PreviewAutomationRequest = Schema.Struct({
   requestId: TrimmedNonEmptyString,
   threadId: ThreadId,
+  /** Supplied by the broker from authenticated thread scope, never from tool input. */
+  projectId: Schema.optional(ProjectId),
   tabId: Schema.optional(PreviewTabId),
   tabIdExplicit: Schema.optional(Schema.Boolean),
   /** Supplied by the broker from authenticated scope, never from tool input. */

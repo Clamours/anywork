@@ -1,4 +1,4 @@
-import { PreviewAutomationEvaluateInput } from "@t3tools/contracts";
+import { PreviewAutomationEvaluateInput, SecretRef } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import {
   chromium,
@@ -480,6 +480,115 @@ describe("server browser element refs", () => {
     const tree = String((await takeSnapshot()).accessibilityTree);
     expect(tree).toContain("/url: ••••••••:text/plain,…");
     expect(tree).not.toContain("PAYLOAD");
+  });
+
+  it("types a secretRef into text and password fields, validates target before consuming, and masks filled secrets", async () => {
+    await page.setContent(`
+      <title>Login Portal</title>
+      <input id="user" type="text" aria-label="Username" value="old-user">
+      <input id="pass" type="password" aria-label="Password">
+      <button id="submit">Submit</button>`);
+    const userRef = SecretRef.make("secret-ref:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    const passRef = SecretRef.make("secret-ref:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    const resolveSecret = vi.fn(async (ref: SecretRef) =>
+      ref === userRef ? "ada@example.test" : "s3cr3t-pass!",
+    );
+
+    // Non-editable target must reject before resolving the one-use secretRef.
+    await expect(
+      ServerBrowserPage.type(page, { selector: "#submit", secretRef: passRef }, resolveSecret),
+    ).rejects.toMatchObject({ tag: "PreviewAutomationTargetNotEditableError" });
+    expect(resolveSecret).not.toHaveBeenCalled();
+
+    // Stale aria-ref must also reject before resolving the secretRef.
+    await expect(
+      ServerBrowserPage.type(
+        page,
+        { locator: "aria-ref=stale-ref", secretRef: passRef },
+        resolveSecret,
+      ),
+    ).rejects.toMatchObject({ tag: "PreviewAutomationInvalidSelectorError" });
+    expect(resolveSecret).not.toHaveBeenCalled();
+
+    // Filling both text (username) and password fields works with clear and without clear.
+    await ServerBrowserPage.type(
+      page,
+      { selector: "#user", clear: true, secretRef: userRef },
+      resolveSecret,
+    );
+    await ServerBrowserPage.type(page, { selector: "#pass", secretRef: passRef }, resolveSecret);
+    expect(resolveSecret).toHaveBeenCalledTimes(2);
+    expect(await page.locator("#user").inputValue()).toBe("ada@example.test");
+    expect(await page.locator("#pass").inputValue()).toBe("s3cr3t-pass!");
+
+    // Filled secrets are masked across snapshots (tree, visibleText, diagnostics) and evaluate.
+    const maskedValues = new Set(["ada@example.test", "s3cr3t-pass!"]);
+    await page.evaluate(`
+      document.title = "Welcome ada@example.test";
+      const p = document.createElement("p");
+      p.textContent = "Signed in as ada@example.test";
+      document.body.append(p);
+    `);
+    const snap = await ServerBrowserPage.snapshot({
+      page,
+      cdp,
+      renderScale: 1,
+      consoleEntries: [
+        { level: "log", text: "login ada@example.test s3cr3t-pass!", timestamp: "2026-01-01" },
+      ],
+      networkEntries: [
+        {
+          url: "https://example.test/login?user=ada%40example.test",
+          method: "POST",
+          status: 200,
+          failed: false,
+          timestamp: "2026-01-01",
+        },
+      ],
+      actionTimeline: [
+        {
+          id: "1",
+          action: "type",
+          status: "failed",
+          startedAt: "2026-01-01",
+          error: "failed near s3cr3t-pass!",
+        },
+      ],
+      maskedValues,
+    });
+    expect(snap.title).toBe("Welcome ••••••••");
+    expect(snap.visibleText).toContain("Signed in as ••••••••");
+    expect(snap.visibleText).not.toContain("ada@example.test");
+    expect(String(snap.accessibilityTree)).not.toContain("ada@example.test");
+    expect(String(snap.accessibilityTree)).not.toContain("s3cr3t-pass!");
+    expect(snap.consoleEntries[0]?.text).toBe("login •••••••• ••••••••");
+    expect(snap.networkEntries[0]?.url).toBe("https://example.test/login?user=••••••••");
+    expect(snap.actionTimeline[0]?.error).toBe("failed near ••••••••");
+
+    const evaluated = await ServerBrowserPage.evaluate(
+      cdp,
+      decodeEvaluateInput({
+        expression:
+          "({ user: document.querySelector('#user').value, pass: document.querySelector('#pass').value })",
+      }),
+      5_000,
+      maskedValues,
+    );
+    expect(evaluated).toEqual({ user: "••••••••", pass: "••••••••" });
+
+    await expect(
+      ServerBrowserPage.evaluate(
+        cdp,
+        decodeEvaluateInput({
+          expression:
+            "(() => { throw new Error('leaked ' + document.querySelector('#pass').value); })()",
+        }),
+        5_000,
+        maskedValues,
+      ),
+    ).rejects.toMatchObject({
+      message: expect.not.stringContaining("s3cr3t-pass!"),
+    });
   });
 
   it("shows a data: page's own URL by media type only", async () => {
@@ -997,6 +1106,32 @@ describe("server browser type", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("redacts the resolved secret if Playwright fails while filling it", async () => {
+    const page = {
+      locator: () => ({
+        evaluate: async () => true,
+        fill: async (value: string) => {
+          throw new Error(`locator.fill: failed to fill "${value}" into #pw`);
+        },
+      }),
+    } as unknown as Page;
+
+    await expect(
+      ServerBrowserPage.type(
+        page,
+        {
+          selector: "#pw",
+          clear: true,
+          secretRef: SecretRef.make("secret-ref:cccccccccccccccccccccccccccccccc"),
+        },
+        async () => "top-secret-password",
+      ),
+    ).rejects.toMatchObject({
+      tag: "PreviewAutomationExecutionError",
+      message: 'locator.fill: failed to fill "••••••••" into #pw',
+    });
   });
 });
 

@@ -4,7 +4,9 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   EnvironmentId,
   PreviewTabId,
+  ProjectId,
   ProviderInstanceId,
+  SecretRef,
   ThreadId,
   type PreviewAutomationRequest,
 } from "@t3tools/contracts";
@@ -81,6 +83,18 @@ it.effect("preview_open navigates the opened tab to a dev server in one tool cal
     ]);
     expect(requests[1]?.tabId).toBe(tabId);
     expect(requests[1]?.tabIdExplicit).toBe(true);
+
+    const secretRef = SecretRef.make("secret-ref:0123456789abcdef0123456789abcdef");
+    yield* toolkit
+      .handle("preview_act", { action: "type", selector: "#password", secretRef, clear: true })
+      .pipe(Stream.unwrap, Stream.runCollect);
+    const secretTypeRequest = requests.find((request) => request.operation === "type");
+    expect(secretTypeRequest?.projectId).toBe(ProjectId.make("project:mcp-test"));
+    expect(secretTypeRequest?.input).toEqual({
+      selector: "#password",
+      secretRef,
+      clear: true,
+    });
   }).pipe(
     Effect.provideService(McpInvocationContext.McpInvocationContext, {
       environmentId: EnvironmentId.make("environment-1"),

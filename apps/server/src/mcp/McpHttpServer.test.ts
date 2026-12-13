@@ -537,6 +537,67 @@ it.effect("checks each preview_act action against that action's own input", () =
 
       yield* callTool("preview_act", { action: "type", selector: "#name", text: "Ada" });
       expect(inputs.at(-2)).toEqual({ selector: "#name", text: "Ada" });
+
+      const sampleRef = "secret-ref:0123456789abcdef0123456789abcdef";
+      const beforeRejections = inputs.length;
+      const literalRefInText = yield* callTool("preview_act", {
+        action: "type",
+        selector: "#password",
+        text: `  ${sampleRef}  `,
+      });
+      expect(literalRefInText.isError).toBe(true);
+      expect(literalRefInText.content).toEqual([
+        {
+          type: "text",
+          text: expect.stringContaining("Pass it in `secretRef` instead of `text`"),
+        },
+      ]);
+
+      const bothTextAndRef = yield* callTool("preview_act", {
+        action: "type",
+        selector: "#password",
+        text: "Ada",
+        secretRef: sampleRef,
+      });
+      expect(bothTextAndRef.isError).toBe(true);
+      expect(bothTextAndRef.content).toEqual([
+        {
+          type: "text",
+          text: expect.stringContaining("Provide exactly one of text or secretRef."),
+        },
+      ]);
+
+      const badRef = yield* callTool("preview_act", {
+        action: "type",
+        selector: "#password",
+        secretRef: "secret-ref:not-hex",
+      });
+      expect(badRef.isError).toBe(true);
+      expect(badRef.content).toEqual([
+        { type: "text", text: expect.stringContaining("That secretRef is not valid.") },
+      ]);
+      expect(inputs.length).toBe(beforeRejections);
+
+      const refInsideSentence = yield* callTool("preview_act", {
+        action: "type",
+        selector: "#note",
+        text: `See ${sampleRef} in logs`,
+      });
+      expect(refInsideSentence.isError).toBe(false);
+      expect(inputs.at(-2)).toEqual({ selector: "#note", text: `See ${sampleRef} in logs` });
+
+      const secretType = yield* callTool("preview_act", {
+        action: "type",
+        selector: "#password",
+        secretRef: sampleRef,
+        clear: true,
+      });
+      expect(secretType.isError).toBe(false);
+      expect(inputs.at(-2)).toEqual({
+        selector: "#password",
+        secretRef: sampleRef,
+        clear: true,
+      });
     }),
   ).pipe(Effect.provide(layerTest)),
 );

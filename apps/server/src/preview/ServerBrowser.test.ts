@@ -11,7 +11,10 @@ import {
   type BrowserRecordingFrameRate,
   EnvironmentId,
   PreviewTabId,
+  ProjectId,
   ProviderInstanceId,
+  SecretRef,
+  SecretRequestError,
   ThreadId,
   type PreviewAutomationLoadError,
   type PreviewAutomationResizeResult,
@@ -38,6 +41,7 @@ import { beforeEach, expect, vi } from "vite-plus/test";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as Broker from "../mcp/PreviewAutomationBroker.ts";
+import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as DesktopChannel from "./DesktopBrowserChannel.ts";
 import * as Manager from "./Manager.ts";
 import * as PreviewAgentActivity from "./PreviewAgentActivity.ts";
@@ -430,6 +434,7 @@ const shownDesktopTabs = new (class extends Set<string> {
 })();
 const releasedDesktopTabs: Array<string> = [];
 const desktopLoadFailures = new Map<string, PreviewAutomationLoadError>();
+const storedSecrets = new Map<string, { readonly projectId: ProjectId; readonly value: string }>();
 const desktopTurns = new NodeEvents.EventEmitter();
 const desktopConnections: Array<{
   endpoint: string;
@@ -456,6 +461,17 @@ const asSession = (providerSessionId: string) => ({
 const dependencies = Layer.mergeAll(
   Broker.layer,
   Manager.layer,
+  Layer.mock(SecretRequests.SecretRequests)({
+    consume: ({ ref, projectId }) =>
+      Effect.suspend(() => {
+        const entry = storedSecrets.get(ref);
+        if (entry === undefined || entry.projectId !== projectId) {
+          return Effect.fail(new SecretRequestError({ reason: "ref_unavailable" }));
+        }
+        storedSecrets.delete(ref);
+        return Effect.succeed(entry.value);
+      }),
+  }),
   Layer.succeed(ServerEnvironment.ServerEnvironment, {
     getEnvironmentId: Effect.succeed(scope.environmentId),
     getDescriptor: Effect.die("unused descriptor"),
@@ -609,6 +625,7 @@ beforeEach(() => {
   desktopTabs.clear();
   shownDesktopTabs.clear();
   desktopLoadFailures.clear();
+  storedSecrets.clear();
   desktopRendersNext = false;
   desktopAttachesLate = false;
   desktopAttachWaiting = Promise.withResolvers<void>();
@@ -4307,4 +4324,155 @@ it.live("a page's title change without navigation reaches its session", () =>
       });
     }).pipe(Effect.provide(layer));
   }).pipe(Effect.scoped),
+);
+
+it.live(
+  "preview_act type consumes one-use project-scoped secretRefs, skips consumption on invalid targets, and masks filled secrets",
+  () =>
+    Effect.gen(function* () {
+      const browser = yield* Effect.acquireRelease(
+        Effect.promise(() => chromium.launch()),
+        (launched) => Effect.promise(() => launched.close()),
+      );
+      const context = yield* Effect.acquireRelease(
+        Effect.promise(() => browser.newContext({ viewport: { width: 1280, height: 800 } })),
+        (created) => Effect.promise(() => created.close()),
+      );
+      yield* Effect.promise(() =>
+        context.route("https://login.test/**", (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: `<!doctype html>
+              <title>Sign in</title>
+              <form id="login-form">
+                <input id="username" type="text" aria-label="Username">
+                <input id="password" type="password" aria-label="Password">
+                <button id="submit" type="submit">Submit</button>
+              </form>
+              <div id="result"></div>
+              <script>
+                document.querySelector('#login-form').addEventListener('submit', (e) => {
+                  e.preventDefault();
+                  const u = document.querySelector('#username').value;
+                  const p = document.querySelector('#password').value;
+                  const ok = u === 'ada@arxiv.test' && p === 'hunter2-secret';
+                  document.querySelector('#result').textContent = ok ? 'LOGIN_OK:' + u : 'LOGIN_FAIL:' + u;
+                  document.title = ok ? 'Signed in as ' + u : 'Sign in failed';
+                });
+              </script>`,
+          }),
+        ),
+      );
+      realContextOverride = context;
+
+      const projectId = ProjectId.make("project-login-test");
+      const otherProjectId = ProjectId.make("project-other");
+      const userRef = SecretRef.make("secret-ref:11111111111111111111111111111111");
+      const passRef = SecretRef.make("secret-ref:22222222222222222222222222222222");
+      storedSecrets.set(userRef, { projectId, value: "ada@arxiv.test" });
+      storedSecrets.set(passRef, { projectId, value: "hunter2-secret" });
+
+      return yield* Effect.gen(function* () {
+        yield* ServerBrowser.ServerBrowser;
+        const broker = yield* Broker.PreviewAutomationBroker;
+        yield* Effect.yieldNow;
+        const opened = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          operation: "open",
+          input: { url: "https://login.test/", reuseExistingTab: false, open: false },
+        });
+        const tabId = PreviewTabId.make(opened.tabId!);
+
+        // Wrong project must fail and must not consume the secretRef.
+        const wrongProject = yield* broker
+          .invoke<void>({
+            scope,
+            projectId: otherProjectId,
+            tabId,
+            operation: "type",
+            input: { selector: "#username", secretRef: userRef },
+          })
+          .pipe(Effect.flip);
+        expect(wrongProject.message).toContain("already used or does not exist");
+        expect(storedSecrets.has(userRef)).toBe(true);
+
+        // Non-editable target must fail before consuming the secretRef.
+        const nonEditable = yield* broker
+          .invoke<void>({
+            scope,
+            projectId,
+            tabId,
+            operation: "type",
+            input: { selector: "#submit", secretRef: userRef },
+          })
+          .pipe(Effect.flip);
+        expect(nonEditable._tag).toBe("PreviewAutomationTargetNotEditableError");
+        expect(storedSecrets.has(userRef)).toBe(true);
+
+        // Fill username and password using secretRefs and submit the form.
+        yield* broker.invoke<void>({
+          scope,
+          projectId,
+          tabId,
+          operation: "type",
+          input: { selector: "#username", clear: true, secretRef: userRef },
+        });
+        yield* broker.invoke<void>({
+          scope,
+          projectId,
+          tabId,
+          operation: "type",
+          input: { selector: "#password", clear: true, secretRef: passRef },
+        });
+
+        // One-use: reusing a consumed secretRef fails cleanly.
+        const reused = yield* broker
+          .invoke<void>({
+            scope,
+            projectId,
+            tabId,
+            operation: "type",
+            input: { selector: "#password", secretRef: passRef },
+          })
+          .pipe(Effect.flip);
+        expect(reused.message).toContain("already used or does not exist");
+
+        // Submit and verify the page received the real values while snapshots/status/evaluate mask them.
+        yield* broker.invoke({
+          scope,
+          tabId,
+          operation: "click",
+          input: { selector: "#submit" },
+        });
+        const snap = yield* broker.invoke<PreviewAutomationSnapshot>({
+          scope,
+          tabId,
+          operation: "snapshot",
+          input: { pixelsRequired: false },
+        });
+        expect(snap.visibleText).toContain("LOGIN_OK:••••••••");
+        expect(snap.visibleText).not.toContain("ada@arxiv.test");
+        expect(snap.visibleText).not.toContain("hunter2-secret");
+        expect(snap.title).toBe("Signed in as ••••••••");
+
+        const status = yield* broker.invoke<PreviewAutomationStatus>({
+          scope,
+          tabId,
+          operation: "status",
+          input: {},
+        });
+        expect(status.title).toBe("Signed in as ••••••••");
+
+        const evaluated = yield* broker.invoke<unknown>({
+          scope,
+          tabId,
+          operation: "evaluate",
+          input: {
+            expression:
+              "({ u: document.querySelector('#username').value, p: document.querySelector('#password').value })",
+          },
+        });
+        expect(evaluated).toEqual({ u: "••••••••", p: "••••••••" });
+      }).pipe(Effect.provide(layer));
+    }).pipe(Effect.scoped),
 );
