@@ -3,6 +3,7 @@ import {
   countMarkdownTextChars,
   markdownToCanvasHtml,
   normalizeEditableLinkHref,
+  renderMarkdownForPrintPdf,
   splitMarkdownFrontmatter,
   summarizeMarkdownDocument,
   tiptapJsonToMarkdown,
@@ -251,5 +252,175 @@ describe("markdownCanvas.logic", () => {
     expect(normalizeEditableLinkHref("docs/spec.md")).toBe("docs/spec.md");
     expect(normalizeEditableLinkHref("javascript:alert(1)")).toBeNull();
     expect(normalizeEditableLinkHref("//evil.example")).toBeNull();
+  });
+
+  it("parses and round-trips inline and display math only when math rendering is enabled", () => {
+    const sample = [
+      "每一个合成的职业工作单元定义为：",
+      "$$\\mathcal{W} = (q, \\mathcal{F}, \\mathcal{R}), \\qquad \\mathcal{F} = \\mathcal{F}^{\\mathrm{real}}",
+      "\\cup \\mathcal{F}^{\\mathrm{syn}}$$",
+      "每次构造由四元组合成请求 $c = (\\iota, \\omega, \\mathcal{T}, \\mathcal{M})$ 驱动，以及 \\(y_1\\)、$$a+b$$、\\[d\\]。",
+      "",
+      "$$",
+      "\\frac{a}{b}",
+      "$$",
+      "",
+      "```math",
+      "E = mc^2",
+      "```",
+      "",
+      "Budget $5-$10 and $HOME stay literal.",
+      "",
+      "| Formula |",
+      "| --- |",
+      "| $|x|$ |",
+    ].join("\n");
+
+    const disabledHtml = markdownToCanvasHtml(sample);
+    expect(disabledHtml).not.toContain('data-type="inlineMath"');
+    expect(disabledHtml).not.toContain('data-type="mathBlock"');
+    expect(disabledHtml).toContain('<code class="language-math">E = mc^2</code>');
+
+    const enabledHtml = markdownToCanvasHtml(sample, { math: true });
+    expect(enabledHtml).toContain('data-type="mathBlock"');
+    expect(enabledHtml).toContain(
+      'data-tex="\\mathcal{W} = (q, \\mathcal{F}, \\mathcal{R}), \\qquad \\mathcal{F} = \\mathcal{F}^{\\mathrm{real}}&#10;\\cup \\mathcal{F}^{\\mathrm{syn}}"',
+    );
+    expect(enabledHtml).toContain('data-delimiter="double-dollar"');
+    expect(enabledHtml).toContain('data-delimiter="double-dollar-multiline"');
+    expect(enabledHtml).toContain('data-delimiter="fence"');
+    expect(enabledHtml).toContain('data-type="inlineMath"');
+    expect(enabledHtml).toContain('data-tex="c = (\\iota, \\omega, \\mathcal{T}, \\mathcal{M})"');
+    expect(enabledHtml).toContain('data-tex="y_1" data-display="false" data-delimiter="paren"');
+    expect(enabledHtml).toContain(
+      'data-tex="a+b" data-display="true" data-delimiter="double-dollar"',
+    );
+    expect(enabledHtml).toContain('data-tex="d" data-display="true" data-delimiter="bracket"');
+    expect(enabledHtml).toContain("Budget $5-$10 and $HOME stay literal.");
+
+    const doc: TiptapJsonNode = {
+      type: "doc",
+      content: [
+        {
+          type: "mathBlock",
+          attrs: {
+            tex: "\\mathcal{W} = (q, \\mathcal{F}, \\mathcal{R})\n\\cup \\mathcal{F}^{\\mathrm{syn}}",
+            delimiter: "double-dollar",
+          },
+        },
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "Inline " },
+            {
+              type: "inlineMath",
+              attrs: { tex: "c = (\\iota, \\omega)", display: false, delimiter: "dollar" },
+            },
+            { type: "text", text: ", " },
+            {
+              type: "inlineMath",
+              attrs: { tex: "y_1", display: false, delimiter: "paren" },
+            },
+            { type: "text", text: ", " },
+            {
+              type: "inlineMath",
+              attrs: { tex: "a+b", display: true, delimiter: "double-dollar" },
+            },
+            { type: "text", text: ", " },
+            {
+              type: "inlineMath",
+              attrs: { tex: "d", display: true, delimiter: "bracket" },
+            },
+          ],
+        },
+        {
+          type: "mathBlock",
+          attrs: { tex: "\\frac{a}{b}", delimiter: "double-dollar-multiline" },
+        },
+        {
+          type: "mathBlock",
+          attrs: { tex: "x = 1", delimiter: "bracket-multiline" },
+        },
+        {
+          type: "mathBlock",
+          attrs: { tex: "E = mc^2", delimiter: "fence" },
+        },
+        {
+          type: "table",
+          content: [
+            {
+              type: "tableRow",
+              content: [
+                {
+                  type: "tableHeader",
+                  content: [{ type: "paragraph", content: [{ type: "text", text: "Formula" }] }],
+                },
+              ],
+            },
+            {
+              type: "tableRow",
+              content: [
+                {
+                  type: "tableCell",
+                  content: [
+                    {
+                      type: "paragraph",
+                      content: [
+                        {
+                          type: "inlineMath",
+                          attrs: { tex: "|x|", display: false, delimiter: "dollar" },
+                        },
+                        { type: "text", text: " a|b" },
+                      ],
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+
+    expect(tiptapJsonToMarkdown(doc)).toBe(
+      [
+        "$$\\mathcal{W} = (q, \\mathcal{F}, \\mathcal{R})",
+        "\\cup \\mathcal{F}^{\\mathrm{syn}}$$",
+        "",
+        "Inline $c = (\\iota, \\omega)$, \\(y_1\\), $$a+b$$, \\[d\\]",
+        "",
+        "$$",
+        "\\frac{a}{b}",
+        "$$",
+        "",
+        "\\[",
+        "x = 1",
+        "\\]",
+        "",
+        "```math",
+        "E = mc^2",
+        "```",
+        "",
+        "| Formula |",
+        "| --- |",
+        "| $|x|$ a\\|b |",
+        "",
+      ].join("\n"),
+    );
+
+    expect(summarizeMarkdownDocument("\\[\na\n=\nb\n\\]\n", { math: true }).headings).toEqual([]);
+  });
+
+  it("renders MathML for print PDF only when math rendering is enabled", async () => {
+    const md = "Inline $x^2$ and block:\n\n$$\n\\frac{a}{b}\n$$\n";
+    const plain = await renderMarkdownForPrintPdf(md, { math: false });
+    expect(plain).not.toContain("<math");
+    expect(plain).toContain("$x^2$");
+
+    const rendered = await renderMarkdownForPrintPdf(md, { math: true });
+    expect(rendered).toContain("<math");
+    expect(rendered).toContain('display="block"');
+    expect(rendered).not.toContain('data-type="inlineMath"');
+    expect(rendered).not.toContain('data-type="mathBlock"');
   });
 });

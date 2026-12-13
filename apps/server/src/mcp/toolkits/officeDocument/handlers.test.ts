@@ -146,18 +146,23 @@ it.effect(
 );
 
 it.effect(
-  "office_document_check maps OfficeRuntimeError install hints to structured MCP failures",
+  "office_document_check forwards originalPath and maps OfficeRuntimeError install hints to structured MCP failures",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const workspace = yield* fs.realPath(
         yield* fs.makeTempDirectoryScoped({ prefix: "t3-office-doc-err-" }),
       );
+      const seen: Array<{
+        readonly documentPath: string;
+        readonly originalPath: string | undefined;
+      }> = [];
 
       const outcome = yield* Effect.gen(function* () {
         const toolkit = yield* OfficeDocumentToolkit;
         const result = yield* toolkit.handle(OFFICE_DOCUMENT_CHECK_TOOL_NAME, {
           path: "model.xlsx",
+          originalPath: "source.xlsx",
         });
         return Stream.isStream(result)
           ? Option.getOrThrow(yield* Stream.run(result, Sink.last()))
@@ -165,18 +170,24 @@ it.effect(
       }).pipe(
         Effect.provide(
           makeLayer(workspace, {
-            checkDocument: () =>
-              Effect.fail(
+            checkDocument: (input) => {
+              seen.push({
+                documentPath: input.documentPath,
+                originalPath: input.originalPath,
+              });
+              return Effect.fail(
                 new OfficeRuntimeError({
                   code: "uv_not_found",
                   message: "Could not find uv.",
                   installHint: "brew install uv",
                 }),
-              ),
+              );
+            },
           }),
         ),
       );
 
+      expect(seen).toEqual([{ documentPath: "model.xlsx", originalPath: "source.xlsx" }]);
       expect(outcome).toMatchObject({
         isFailure: true,
         result: {

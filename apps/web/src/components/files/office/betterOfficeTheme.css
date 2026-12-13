@@ -98,6 +98,9 @@
   --doc-review-author: var(--bo-host-foreground);
   --doc-review-active-ink: var(--bo-host-primary-foreground);
   --doc-review-focus: var(--bo-host-primary);
+  /* Crisp high-contrast blue caret against white `.canvas-page` paper in both light and dark modes. */
+  --bo-docx-caret: #2563eb;
+  --doc-caret: var(--bo-docx-caret);
 }
 
 [data-bo-editor="docx"] .oox-root [data-testid="editor-toolbar"] {
@@ -129,6 +132,41 @@
 
 [data-bo-editor="docx"] .oox-root .oox-toolbar-rail .oox-toolbar-toggle {
   border-radius: var(--radius-sm);
+}
+
+[data-bo-editor="docx"] .oox-root .oox-toolbar-rail [data-bo-zoom-trigger="true"] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.25rem;
+  height: 1.75rem;
+  min-width: 3.75rem;
+  padding: 0 0.5rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--doc-toolbar-ink);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 150ms ease;
+}
+
+[data-bo-editor="docx"]
+  .oox-root
+  .oox-toolbar-rail
+  [data-bo-zoom-trigger="true"]:hover:not(:disabled),
+[data-bo-editor="docx"] .oox-root .oox-toolbar-rail [data-bo-zoom-trigger="true"][data-popup-open] {
+  background: var(--doc-bg-hover);
+}
+
+[data-bo-editor="docx"] .oox-root .oox-toolbar-rail [data-bo-zoom-trigger="true"]:focus-visible {
+  outline: 2px solid var(--doc-focus-ring);
+  outline-offset: -2px;
+}
+
+[data-bo-editor="docx"] .oox-root .oox-toolbar-rail [data-bo-zoom-trigger="true"]:disabled {
+  cursor: not-allowed;
+  opacity: 0.38;
 }
 
 [data-bo-editor="docx"] .oox-root .oox-toolbar-rail svg[width="18"],
@@ -163,21 +201,68 @@
   background-color: color-mix(in srgb, var(--bo-host-border) 70%, transparent);
 }
 
+[data-bo-editor="docx"] .oox-root .docx-editor__scroll-container {
+  --doc-scrollbar-size: 10px;
+  scrollbar-gutter: auto;
+}
+
+/* Upstream PeerlessDocxEditor hardcodes 48px top/bottom padding on pagedArea;
+ * tighten to 16px so fit-width previews keep compact framing around the page. */
+[data-bo-editor="docx"]
+  .oox-root
+  .docx-editor__scroll-container
+  > div
+  > div
+  > div:not([data-docx-pages-host]) {
+  padding-top: 16px !important;
+  padding-bottom: 16px !important;
+}
+
+/* Non-inheriting layout custom properties for DOCX comment sidebar containment.
+ * Keeping `inherits: false` prevents Chromium from recalculating styles across
+ * thousands of `.canvas-page-mirror` descendant nodes whenever comment geometry updates. */
+@property --bo-doc-min-width {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --bo-doc-padding-right {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --bo-sidebar-width {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 268px;
+}
+
+@property --bo-sidebar-left {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+@property --bo-add-comment-left {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
 /* DOCX comment / review sidebar containment & native T3 styling.
  * Upstream sets inline minWidth, paddingRight, left, width, and Google Sans font
  * on the scroll wrapper, pagedArea, and .docx-unified-sidebar, assuming a wide canvas.
  * `!important` is kept only on those upstream inline-styled layout/trigger properties. */
-[data-bo-editor="docx"][data-bo-sidebar-layout="ready"]
+[data-bo-editor="docx"]
   .oox-root
   .docx-editor__scroll-container
-  > div:has(.docx-unified-sidebar) {
+  > div[data-bo-sidebar-scroll="ready"] {
   min-width: var(--bo-doc-min-width) !important;
 }
 
-[data-bo-editor="docx"][data-bo-sidebar-layout="ready"]
-  .oox-root
-  .docx-editor__scroll-container
-  div:has(> .docx-unified-sidebar) {
+[data-bo-editor="docx"] .oox-root .docx-editor__scroll-container div[data-bo-sidebar-area="ready"] {
   padding-right: var(--bo-doc-padding-right, 0px) !important;
   padding-bottom: 160px !important;
 }
@@ -187,7 +272,7 @@
   font-family: var(--font-sans) !important;
 }
 
-[data-bo-editor="docx"][data-bo-sidebar-layout="ready"] .oox-root .docx-unified-sidebar {
+[data-bo-editor="docx"] .oox-root .docx-unified-sidebar[data-bo-sidebar-positioned="true"] {
   left: var(--bo-sidebar-left) !important;
 }
 
@@ -333,11 +418,11 @@
   color: var(--bo-host-foreground) !important;
 }
 
-[data-bo-editor="docx"][data-bo-trigger-clamped="true"]
+[data-bo-editor="docx"]
   .oox-root
   .docx-editor__scroll-container
   div:has(> .docx-review-layer)
-  > button[type="button"] {
+  > button[type="button"][data-bo-trigger-clamped="true"] {
   left: var(--bo-add-comment-left) !important;
 }
 
@@ -355,10 +440,35 @@
 /* Promote the scaled DOCX pages host to a dedicated transform compositor layer.
  * Without `will-change: transform`, Chromium toggles an intermediate integer-scale RenderSurface
  * (`k2DScaleTransformWithCompositedDescendants`) on every 530ms caret opacity blink whenever
- * zoom != 1 (e.g. initialZoom={0.75}), making the physical-pixel page <canvas> flicker between
+ * zoom != 1 (e.g. fit-width zoom), making the physical-pixel page <canvas> flicker between
  * crisp 1:1 composition (caret visible) and double-resampled blur (caret hidden). */
 [data-bo-editor="docx"] .oox-root [data-docx-pages-host] {
   will-change: transform;
+}
+
+/* BetterOffice's worker-canvas caret paints `width: 1px; background: currentColor`, which inherits
+ * light-gray foreground ink in dark mode against pure-white Word pages. Pin a crisp hairline blue
+ * caret matching the selection highlight family in both themes (and align header/footer `part-caret`). */
+[data-bo-editor="docx"]
+  .oox-root
+  [data-docx-pages-host]
+  > div[aria-hidden="true"][style*="currentcolor" i] {
+  background: var(--bo-docx-caret) !important;
+}
+
+[data-bo-editor="docx"] .oox-root [data-testid="part-caret"] {
+  width: 1px !important;
+  background: var(--bo-docx-caret) !important;
+}
+
+/* Dark floating selection toolbar surface floating over white Word paper in both themes. */
+[data-bo-selection-surface="true"] {
+  background: rgb(28 29 31 / 97%);
+  border: 1px solid rgb(255 255 255 / 12%);
+  color: rgb(255 255 255);
+  box-shadow:
+    0 12px 28px -6px rgb(0 0 0 / 42%),
+    0 2px 6px rgb(0 0 0 / 22%);
 }
 
 /* ---------------- PPTX & XLSX shared toolbar typography ---------------- */

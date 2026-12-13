@@ -93,6 +93,7 @@ const handlers = {
         .checkDocument({
           workspaceRoot,
           documentPath: input.path,
+          ...(input.originalPath !== undefined ? { originalPath: input.originalPath } : {}),
           ...(input.recalculateFormulas !== undefined
             ? { recalculateFormulas: input.recalculateFormulas }
             : {}),

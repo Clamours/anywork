@@ -41,7 +41,7 @@ export async function cropCanvasRegionToBlob(
 }
 
 /**
- * Reusable Free Region Select overlay for visual documents (PPT, PDF).
+ * Reusable Free Region Select overlay for visual documents (PPT).
  * Dragging draws a marquee over the page; releasing reveals the floating AI edit bar above it.
  */
 export function RegionSelectOverlay(props: {

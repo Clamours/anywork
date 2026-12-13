@@ -50,6 +50,8 @@ export default function OfficeViewer(
     readonly filePath?: string | undefined;
     readonly kind: Extract<OfficePreviewKind, "docx" | "xlsx" | "pptx">;
     readonly sizeBytes?: number;
+    readonly documentKey?: string | undefined;
+    readonly active?: boolean | undefined;
   } & OfficeEditorCallbacks,
 ) {
   const gt = useGT();
@@ -224,6 +226,8 @@ export default function OfficeViewer(
             bytes={activeBytes}
             name={props.name}
             filePath={props.filePath}
+            documentKey={props.documentKey}
+            active={props.active}
             readOnly={isReadOnly}
             systemFonts={systemFonts}
             onError={fail}

@@ -9,6 +9,7 @@ import { formatInlineContextReference } from "~/lib/composerContextReferences";
 import {
   buildDocxGroundingContext,
   buildOfficeBatchPayload,
+  buildPdfGroundingContext,
   buildPptxGroundingContext,
   buildXlsxGroundingContext,
   describeDocxStory,
@@ -68,6 +69,35 @@ describe("buildDocxGroundingContext", () => {
     expect(result.rangeLabel).toBe("Page 3 · Body");
     expect(result.groundingContext).toBe(
       "1.选题有关的国内外研究综述\n本课题研究面向Office文档编辑智能体。",
+    );
+  });
+});
+
+describe("buildPdfGroundingContext", () => {
+  it("marks the exact selected span inside surrounding PDF text on a single page", () => {
+    const result = buildPdfGroundingContext({
+      page: 2,
+      selectedText: "verifiable rewards",
+      before: "We train document agents with ",
+      after: " across Word and PDF benchmarks.",
+    });
+
+    expect(result.rangeLabel).toBe("Page 2");
+    expect(result.groundingContext).toBe(
+      "Selected: «verifiable rewards»\nContext: We train document agents with «verifiable rewards» across Word and PDF benchmarks.",
+    );
+  });
+
+  it("formats multi-page PDF selections with a page range and direct passage excerpt", () => {
+    const result = buildPdfGroundingContext({
+      page: 4,
+      endPage: 5,
+      selectedText: "Section 3 describes the rollout.\nSection 4 evaluates accuracy.",
+    });
+
+    expect(result.rangeLabel).toBe("Pages 4-5");
+    expect(result.groundingContext).toBe(
+      "Section 3 describes the rollout.\nSection 4 evaluates accuracy.",
     );
   });
 });
@@ -184,5 +214,52 @@ describe("buildOfficeBatchPayload", () => {
     expect(projected).toContain("Context: «复旦大学»研究生学位论文开题报告记录表");
     expect(projected).toContain("请改为孵蛋大学");
     expect(projected).toContain("请适当精简");
+  });
+
+  it("packages staged PDF text edit requests with Word-consistent review comments", () => {
+    const grounding = buildPdfGroundingContext({
+      page: 1,
+      selectedText: "Quarterly outlook",
+      before: "FY26 ",
+      after: " summary",
+    });
+    const payload = buildOfficeBatchPayload([
+      {
+        id: "office_pdf_1",
+        kind: "pdf",
+        filePath: ".anywork/inputs/main.pdf",
+        fileName: "main.pdf",
+        sectionTitle: "Document edit request",
+        locationBadge: "第 1 页",
+        rangeLabel: grounding.rangeLabel,
+        excerptPreview: "Quarterly outlook",
+        instruction: "Tighten the executive summary phrasing",
+        groundingContext: grounding.groundingContext,
+        startIndex: 5,
+        endIndex: 22,
+        anchor: {
+          kind: "pdf",
+          page: 1,
+          pageFragments: [
+            { pageIndex: 0, rects: [{ left: 0.1, top: 0.2, width: 0.3, height: 0.04 }] },
+          ],
+        },
+      },
+    ]);
+
+    expect(payload).not.toBeNull();
+    expect(payload!.label).toBe("main.pdf · Page 1");
+    expect(payload!.autoSend).toBe(true);
+    expect(payload!.reviewComments).toEqual([
+      expect.objectContaining({
+        sectionId: "office:pdf:.anywork/inputs/main.pdf",
+        sectionTitle: "Document edit request",
+        filePath: ".anywork/inputs/main.pdf",
+        rangeLabel: "Page 1",
+        text: "Tighten the executive summary phrasing",
+        diff: "Selected: «Quarterly outlook»\nContext: FY26 «Quarterly outlook» summary",
+        fenceLanguage: "text",
+      }),
+    ]);
   });
 });

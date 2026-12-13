@@ -402,7 +402,7 @@ describe("OfficeAutomationBroker", () => {
         // Unbound thread receives no injected Office context.
         assert.isNull(yield* broker.promptContextForThread(ThreadId.make("thread-unrelated")));
 
-        // Update selection on bound Word host and verify <office_context> reflects table metadata and selection guidance.
+        // Update selection on bound Word host and verify <office_context> carries dynamic state without static boilerplate.
         yield* broker.updateState({
           clientId: OfficeAutomationClientId.make("word-client-1"),
           connectionId: wordHost!.connectionId,
@@ -430,10 +430,10 @@ describe("OfficeAutomationBroker", () => {
         assert.include(ctxWithSelection!, "Q4 Memo.docx");
         assert.include(ctxWithSelection!, "inside table (5×1; rows 2-4, col 1; 3 empty row(s)");
         assert.include(ctxWithSelection!, "记录关键词、材料出处和组内分歧：");
-        assert.include(ctxWithSelection!, "Table editing rule: read the table with word_read");
-        assert.include(ctxWithSelection!, "NOT a reading boundary");
-        assert.include(ctxWithSelection!, "Track Changes preference: ON");
-        assert.include(ctxWithSelection!, "office_status / word_*");
+        assert.include(ctxWithSelection!, "Track Changes preference: ON\n");
+        assert.notInclude(ctxWithSelection!, "Table editing rule:");
+        assert.notInclude(ctxWithSelection!, "NOT a reading boundary");
+        assert.notInclude(ctxWithSelection!, "Use T3's live");
 
         // Disabling trackChangesDefault updates host summary and <office_context>.
         yield* broker.updateState({
@@ -451,7 +451,8 @@ describe("OfficeAutomationBroker", () => {
         assert.equal(updatedWordHost?.trackChangesDefault, false);
         const ctxTrackOff = yield* broker.promptContextForThread(ThreadId.make("thread-word"));
         assert.isNotNull(ctxTrackOff);
-        assert.include(ctxTrackOff!, "Track Changes preference: OFF");
+        assert.include(ctxTrackOff!, "Track Changes preference: OFF\n");
+        assert.notInclude(ctxTrackOff!, "user disabled Track Changes");
 
         // Pausing shareSelection omits active selection while retaining host context.
         yield* broker.updateState({
@@ -548,7 +549,7 @@ describe("OfficeAutomationBroker", () => {
         assert.include(excelCtx!, "has merged cells");
         assert.include(excelCtx!, "Column headers: Metric | Q1 | Q2");
         // Cross-host awareness: Excel thread sees sibling PowerPoint & Word hosts in the same environment.
-        assert.include(excelCtx!, "Other connected Office hosts in this environment");
+        assert.include(excelCtx!, "Other connected Office hosts in this environment:\n");
         assert.include(
           excelCtx!,
           'Microsoft PowerPoint (clientId: ppt-client-1): "Board Deck.pptx"',

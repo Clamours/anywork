@@ -12,6 +12,7 @@ export interface OfficeEditBarPositionInput {
   readonly barHeight: number;
   readonly gap?: number;
   readonly edgeInset?: number;
+  readonly align?: "start" | "center";
 }
 
 export interface OfficeEditBarPosition {
@@ -128,7 +129,13 @@ export function computeOfficeEditBarPosition(
     minLeft,
     viewportRect.left + viewportRect.width - edgeInset - effectiveWidth,
   );
-  const left = Math.round(clamp(minLeft, selectionRect.left, maxLeft));
+  const visibleSelectionLeft = Math.max(selectionRect.left, viewportRect.left);
+  const visibleSelectionRight = Math.min(selectionRight, viewportRight);
+  const preferredLeft =
+    input.align === "center"
+      ? (visibleSelectionLeft + visibleSelectionRight) / 2 - effectiveWidth / 2
+      : selectionRect.left;
+  const left = Math.round(clamp(minLeft, preferredLeft, maxLeft));
 
   const minTop = viewportRect.top + edgeInset;
   const maxTop = Math.max(minTop, viewportRect.top + viewportRect.height - edgeInset - barHeight);

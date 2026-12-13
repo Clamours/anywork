@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
 import { render } from "../../../test/render";
+import type { OfficeSelectionPayload } from "./office/officeEditBridge";
 import "~/index.css";
 
 // Vite serves the worker module through its transform with an inline source map (6.8 MB for
@@ -254,6 +256,173 @@ it("restores page, within-page offset and zoom after a remount", async () => {
     await expect.element(screen.getByText("1 / 2 pages")).toBeVisible();
     await expect.element(screen.getByText("Fit width")).toBeVisible();
   } finally {
+    URL.revokeObjectURL(url);
+  }
+});
+
+it("uses Word-style text selection edit requests with staged review queue instead of free region select", async () => {
+  const onSendSelectionToChat = vi.fn<(payload: OfficeSelectionPayload) => void>();
+  const url = URL.createObjectURL(testPdf());
+  try {
+    const container = document.createElement("div");
+    container.style.cssText = "display:flex;width:640px;height:600px";
+    await using screen = await render(
+      <PdfViewer
+        src={url}
+        title="docs/planning.pdf"
+        filePath="docs/planning.pdf"
+        onSendSelectionToChat={onSendSelectionToChat}
+      />,
+      { container },
+    );
+
+    await expect.element(screen.getByText("1 / 2 pages"), { timeout: 10_000 }).toBeVisible();
+    // Free region select toolbar toggle is removed in favor of direct text selection.
+    expect(screen.container.textContent).not.toContain("Free region select");
+
+    const region = screen.container.querySelector<HTMLElement>('[role="region"]')!;
+    const [firstSpan, secondSpan] = await vi.waitFor(() => {
+      const spans = Array.from(region.querySelectorAll<HTMLElement>("[data-pdf-text-layer] span"));
+      const quarter = spans.find((node) => node.textContent === "Quarter");
+      const outlook = spans.find((node) => node.textContent === "ly outlook");
+      expect(quarter).toBeDefined();
+      expect(outlook).toBeDefined();
+      return [quarter!, outlook!] as const;
+    });
+
+    const selectRange = (startEl: Node, endEl: Node) => {
+      const range = document.createRange();
+      range.setStart(startEl, 0);
+      range.setEnd(endEl, endEl.childNodes.length);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event("selectionchange"));
+    };
+
+    // Select across split spans on Page 1 -> floating "Request changes" pill appears.
+    selectRange(firstSpan, secondSpan);
+    const trigger = screen.getByTestId("office-selection-edit-trigger");
+    await expect.element(trigger).toBeVisible();
+
+    // Expanding into the input preserves the selection highlight even when native focus moves.
+    await userEvent.click(trigger);
+    const input = screen.getByTestId("office-selection-edit-input");
+    await expect.element(input).toBeVisible();
+    await vi.waitFor(() => {
+      expect(
+        screen.container.querySelectorAll('[data-testid="pdf-active-selection-highlight"]'),
+      ).toHaveLength(1);
+    });
+
+    // Pressing Enter stages the request into the bottom queue dock and pins a dashed highlight.
+    await userEvent.type(input, "Clarify Q3 target metrics{Enter}");
+    expect(onSendSelectionToChat).not.toHaveBeenCalled();
+    await expect.element(screen.getByTestId("office-edit-queue-dock")).toBeVisible();
+    await expect
+      .element(screen.getByTestId("office-edit-queue-toggle"))
+      .toHaveTextContent("1 change request");
+    await vi.waitFor(() => {
+      expect(
+        screen.container.querySelectorAll('[data-testid="pdf-staged-highlight"]'),
+      ).toHaveLength(1);
+      expect(screen.container.querySelector('[data-testid="pdf-staged-badge"]')?.textContent).toBe(
+        "1",
+      );
+    });
+
+    // Navigate to rotated Page 2, select text, and stage a second edit request.
+    await screen.getByRole("button", { name: "Next page", exact: true }).click();
+    await expect.element(screen.getByText("2 / 2 pages")).toBeVisible();
+    const rotatedSpan = await vi.waitFor(() => {
+      const span = Array.from(
+        region.querySelectorAll<HTMLElement>("[data-pdf-text-layer] span"),
+      ).find((node) => node.textContent === "Budget and risks");
+      expect(span).toBeDefined();
+      return span!;
+    });
+    selectRange(rotatedSpan, rotatedSpan);
+    await expect.element(screen.getByTestId("office-selection-edit-trigger")).toBeVisible();
+    await userEvent.click(screen.getByTestId("office-selection-edit-trigger"));
+    await userEvent.type(
+      screen.getByTestId("office-selection-edit-input"),
+      "Add contingency reserve breakdown{Enter}",
+    );
+
+    await expect
+      .element(screen.getByTestId("office-edit-queue-toggle"))
+      .toHaveTextContent("2 change requests");
+
+    // Clicking the first staged item in the queue popover navigates back to Page 1.
+    await userEvent.click(screen.getByTestId("office-edit-queue-toggle"));
+    await expect.element(screen.getByTestId("office-edit-queue-popover")).toBeVisible();
+    const firstQueueItem = screen.container.querySelector<HTMLButtonElement>(
+      '[data-testid="office-edit-queue-item"] button',
+    )!;
+    await userEvent.click(firstQueueItem);
+    await expect.element(screen.getByText("1 / 2 pages")).toBeVisible();
+
+    // Sending dispatches both structured review comments with autoSend: true and clears the queue.
+    await userEvent.click(screen.getByTestId("office-edit-queue-send"));
+    expect(onSendSelectionToChat).toHaveBeenCalledTimes(1);
+    const payload = onSendSelectionToChat.mock.calls[0]![0];
+    expect(payload.autoSend).toBe(true);
+    expect(payload.reviewComments).toHaveLength(2);
+    expect(payload.reviewComments![0]).toEqual(
+      expect.objectContaining({
+        sectionId: "office:pdf:docs/planning.pdf",
+        sectionTitle: "Document edit request",
+        filePath: "docs/planning.pdf",
+        rangeLabel: "Page 1",
+        text: "Clarify Q3 target metrics",
+        diff: "Quarterly outlook",
+        fenceLanguage: "text",
+      }),
+    );
+    expect(payload.reviewComments![1]).toEqual(
+      expect.objectContaining({
+        sectionId: "office:pdf:docs/planning.pdf",
+        sectionTitle: "Document edit request",
+        filePath: "docs/planning.pdf",
+        rangeLabel: "Page 2",
+        text: "Add contingency reserve breakdown",
+        diff: "Budget and risks",
+        fenceLanguage: "text",
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(screen.container.querySelector('[data-testid="office-edit-queue-dock"]')).toBeNull();
+      expect(screen.container.querySelector('[data-testid="pdf-staged-highlight"]')).toBeNull();
+    });
+
+    // Cmd/Ctrl+Enter inside the floating input sends immediately without staging.
+    selectRange(firstSpan, secondSpan);
+    await userEvent.click(screen.getByTestId("office-selection-edit-trigger"));
+    const immediateInput = screen.getByTestId("office-selection-edit-input");
+    await userEvent.type(immediateInput, "Rewrite heading");
+    (immediateInput.element() as HTMLInputElement).dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    await vi.waitFor(() => expect(onSendSelectionToChat).toHaveBeenCalledTimes(2));
+    expect(onSendSelectionToChat.mock.calls[1]![0]).toEqual(
+      expect.objectContaining({
+        autoSend: true,
+        reviewComments: [
+          expect.objectContaining({
+            filePath: "docs/planning.pdf",
+            rangeLabel: "Page 1",
+            text: "Rewrite heading",
+          }),
+        ],
+      }),
+    );
+  } finally {
+    window.getSelection()?.removeAllRanges();
     URL.revokeObjectURL(url);
   }
 });

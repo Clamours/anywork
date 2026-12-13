@@ -58,7 +58,7 @@ function stopSurfaceEvent(
   event.stopPropagation();
 }
 
-/** Floating selection pill that expands into a single-row AI edit input above Word, PPT, or Excel selections. */
+/** Floating selection pill that expands into a single-row AI edit input above Word, PDF, PPT, or Excel selections. */
 export function OfficeSelectionEditBar(props: OfficeSelectionEditBarProps) {
   const gt = useGT();
   const submitMode = props.submitMode ?? "stage";

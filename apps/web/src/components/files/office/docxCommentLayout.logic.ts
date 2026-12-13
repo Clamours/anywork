@@ -6,6 +6,8 @@ const DOCX_ADD_COMMENT_TRIGGER_SIDEBAR_GAP = 8;
 export const DOCX_ADD_COMMENT_TRIGGER_HALF_WIDTH = 14;
 export const DOCX_OUTLINE_OPEN_CLEARANCE = 268;
 export const DOCX_OUTLINE_BUTTON_CLEARANCE = 64;
+/** Flush left-edge outline tab width (26px) plus comfortable breathing gutter beside the page. */
+export const DOCX_OUTLINE_EDGE_TAB_CLEARANCE = 36;
 export const DOCX_DEFAULT_LEFT_CLEARANCE = 20;
 
 interface DocxCommentViewportMetrics {

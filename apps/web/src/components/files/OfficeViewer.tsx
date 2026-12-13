@@ -63,6 +63,8 @@ export default function OfficeViewer(
     readonly filePath?: string | undefined;
     readonly kind: OfficePreviewKind;
     readonly sizeBytes?: number;
+    readonly documentKey?: string | undefined;
+    readonly active?: boolean | undefined;
   } & OfficeEditorCallbacks,
 ) {
   if (props.kind === "docx" || props.kind === "xlsx" || props.kind === "pptx")

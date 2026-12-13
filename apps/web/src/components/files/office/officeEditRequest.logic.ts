@@ -4,7 +4,7 @@ import type { ReviewCommentContext } from "~/reviewCommentContext";
 import type { OfficeOverlayRect } from "./officeSelectionAnchor.logic";
 import type { NormalizedRegionBox } from "./RegionSelectOverlay";
 
-export type OfficeEditDocumentKind = "docx" | "pptx" | "xlsx";
+export type OfficeEditDocumentKind = "docx" | "pptx" | "xlsx" | "pdf";
 
 export type OfficeEditSectionTitle =
   | "Document edit request"
@@ -15,6 +15,7 @@ export const OFFICE_EDIT_SECTION_TITLE: Record<OfficeEditDocumentKind, OfficeEdi
   docx: "Document edit request",
   pptx: "Slide edit request",
   xlsx: "Spreadsheet edit request",
+  pdf: "Document edit request",
 };
 
 export type DocxStoryKind =
@@ -26,6 +27,12 @@ export type DocxStoryKind =
   | "endnote"
   | "other";
 
+export interface PdfPageAnchorFragmentGroup {
+  readonly pageIndex: number;
+  /** Normalized (0..1) page-relative rectangles so highlights survive zoom and resize. */
+  readonly rects: ReadonlyArray<OfficeOverlayRect>;
+}
+
 export type OfficeEditAnchor =
   | {
       readonly kind: "docx";
@@ -34,6 +41,14 @@ export type OfficeEditAnchor =
       readonly story: string | null;
       /** Unscaled page-host coordinates (`[data-docx-pages-host]` units divided by zoom). */
       readonly fragmentRects: ReadonlyArray<OfficeOverlayRect>;
+    }
+  | {
+      readonly kind: "pdf";
+      /** 1-based starting page number. */
+      readonly page: number;
+      /** 1-based ending page number when the selection spans multiple pages. */
+      readonly endPage?: number | undefined;
+      readonly pageFragments: ReadonlyArray<PdfPageAnchorFragmentGroup>;
     }
   | {
       readonly kind: "pptx";
@@ -193,6 +208,42 @@ export function buildDocxGroundingContext(input: {
         ? paragraph.replace(selected, `«${selected}»`)
         : clampPassage(paragraph, MAX_PASSAGE_CHARS);
 
+  return {
+    rangeLabel,
+    groundingContext: `Selected: «${selected}»\nContext: ${marked}`,
+  };
+}
+
+export function buildPdfGroundingContext(input: {
+  readonly page: number;
+  readonly endPage?: number | undefined;
+  readonly selectedText: string;
+  readonly before?: string | undefined;
+  readonly after?: string | undefined;
+}): { readonly rangeLabel: string; readonly groundingContext: string } {
+  const startPage = Math.max(1, Math.round(input.page));
+  const endPage =
+    input.endPage !== undefined ? Math.max(startPage, Math.round(input.endPage)) : startPage;
+  const rangeLabel = endPage > startPage ? `Pages ${startPage}-${endPage}` : `Page ${startPage}`;
+
+  const selected = input.selectedText;
+  const trimmedSelected = selected.trim();
+  if (!trimmedSelected) {
+    return { rangeLabel, groundingContext: "" };
+  }
+
+  const before = input.before ?? "";
+  const after = input.after ?? "";
+  const isMultiLine = endPage > startPage || selected.includes("\n") || selected.includes("\r");
+
+  if (isMultiLine || (before.length === 0 && after.length === 0)) {
+    return {
+      rangeLabel,
+      groundingContext: clampPassage(trimmedSelected, MAX_PASSAGE_CHARS),
+    };
+  }
+
+  const marked = `${clampEnd(before, MAX_BOUNDARY_CONTEXT_CHARS)}«${selected}»${clampStart(after, MAX_BOUNDARY_CONTEXT_CHARS)}`;
   return {
     rangeLabel,
     groundingContext: `Selected: «${selected}»\nContext: ${marked}`,

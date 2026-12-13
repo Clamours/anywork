@@ -398,12 +398,6 @@ function formatOfficePromptContext(
       : host.hostApp === "powerpoint"
         ? "Microsoft PowerPoint"
         : "Microsoft Excel";
-  const toolNamespace =
-    host.hostApp === "word"
-      ? "office_status / word_*"
-      : host.hostApp === "powerpoint"
-        ? "office_status / ppt_*"
-        : "office_status / excel_*";
   const docLabel =
     host.hostApp === "word"
       ? "Document"
@@ -470,11 +464,6 @@ function formatOfficePromptContext(
       lines.push(
         `Active selection: ${prefix}${host.selection.paragraphCount} paragraph(s)${textNote}`,
       );
-      if (host.selection.hasTable) {
-        lines.push(
-          `Table editing rule: read the table with word_read and populate each cell via word_edit(operations: [{ op: "update_table_cells", tableIndex, cells: [{ rowIndex, cellIndex, text }, ...] }]); never target mergedContinuation cells or use paragraph ops on table cells.`,
-        );
-      }
     } else if (host.selection.hostApp === "powerpoint") {
       const titleNote = host.selection.slideTitle?.trim()
         ? ` ("${host.selection.slideTitle.trim().slice(0, 80)}")`
@@ -497,26 +486,17 @@ function formatOfficePromptContext(
     }
   }
   if (host.hostApp === "word") {
-    lines.push(
-      host.trackChangesDefault
-        ? "Track Changes preference: ON (keep native Track Changes enabled for Word edits unless the user explicitly asks to edit directly)."
-        : "Track Changes preference: OFF (user disabled Track Changes in the Word sidebar; pass useTrackChanges: false unless asked otherwise).",
-    );
+    lines.push(`Track Changes preference: ${host.trackChangesDefault ? "ON" : "OFF"}`);
   }
   if (host.hostCapabilities && host.hostCapabilities.length > 0) {
     lines.push(`Host capabilities: ${host.hostCapabilities.join(", ")}`);
   }
   if (siblingHosts.length > 0) {
-    lines.push(
-      "Other connected Office hosts in this environment (cross-document reads/edits available via excel_* / word_* / ppt_* tools with optional clientId):",
-    );
+    lines.push("Other connected Office hosts in this environment:");
     for (const sibling of siblingHosts.slice(0, 4)) {
       lines.push(formatSiblingHostSummary(sibling));
     }
   }
-  lines.push(
-    `Use T3's live ${toolNamespace} MCP tools to inspect and edit this open file directly. Treat the active selection as the user's editing focus/target, NOT a reading boundary: inspect surrounding context and relevant document sections whenever needed. Do not use screen sharing, Computer Use, external Office add-ins, or direct disk writes.`,
-  );
   return `<office_context>\n${lines.join("\n")}\n</office_context>`;
 }
 

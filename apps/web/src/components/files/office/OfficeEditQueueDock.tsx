@@ -46,7 +46,7 @@ function stopSurfaceEvent(
   event.stopPropagation();
 }
 
-/** Bottom floating batch-review dock & stacked annotation list shared across Word, PPT, and Excel. */
+/** Bottom floating batch-review dock & stacked annotation list shared across Word, PDF, PPT, and Excel. */
 export function OfficeEditQueueDock(props: OfficeEditQueueDockProps) {
   const gt = useGT();
   const [editingId, setEditingId] = useState<string | null>(null);

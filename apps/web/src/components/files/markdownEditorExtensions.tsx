@@ -11,12 +11,22 @@ import {
 } from "@tiptap/react";
 import { useGT } from "gt-react";
 import { CheckIcon, CopyIcon, ImageIcon, WrapTextIcon } from "lucide-react";
-import { createContext, use, useState } from "react";
+import {
+  createContext,
+  use,
+  useRef,
+  useState,
+  type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 
 import { useAssetUrlState } from "~/assets/assetUrls";
+import { MarkdownMath } from "~/components/chat/MarkdownMath";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
-import { cn } from "~/lib/utils";
+import { cn, isMacPlatform } from "~/lib/utils";
 import { workspaceAssetResource } from "./filePreviewMode";
+import { serializeBlockMathMarkdown, serializeInlineMathMarkdown } from "./markdownCanvas.logic";
 
 export interface MarkdownDocumentAssetInfo {
   readonly environmentId: EnvironmentId;
@@ -28,6 +38,7 @@ export interface MarkdownDocumentAssetInfo {
 }
 
 export const MarkdownDocumentAssetContext = createContext<MarkdownDocumentAssetInfo | null>(null);
+export const MarkdownReadOnlyContext = createContext<boolean>(false);
 
 const PLAIN_WRAP_LANGUAGES = new Set(["", "text", "txt", "plain", "plaintext"]);
 
@@ -387,5 +398,466 @@ export const MarkdownImage = Node.create({
   },
   addNodeView() {
     return ReactNodeViewRenderer(MarkdownImageView);
+  },
+});
+
+function isMathEditorControlEvent({ event }: { readonly event: Event }): boolean {
+  return (
+    event.target instanceof Element && event.target.closest("[data-math-editor-control]") !== null
+  );
+}
+
+function focusMathInputOnMount(element: HTMLInputElement | HTMLTextAreaElement | null): void {
+  if (!element) return;
+  element.focus();
+  const end = element.value.length;
+  element.setSelectionRange(end, end);
+}
+
+function MathBlockDraftEditor(props: {
+  readonly draft: string;
+  readonly label: string;
+  readonly onDraftChange: (next: string) => void;
+  readonly onCommit: (restoreFocus: boolean) => void;
+  readonly onCancel: () => void;
+}) {
+  const gt = useGT();
+  const rows = Math.min(12, Math.max(2, props.draft.split("\n").length));
+  const mac = isMacPlatform(navigator.platform);
+  const commitHint = mac ? "⌘↵" : "Ctrl+↵";
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      props.onCancel();
+      return;
+    }
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      event.stopPropagation();
+      props.onCommit(true);
+      return;
+    }
+    if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "s") {
+      props.onCommit(true);
+    }
+  };
+
+  const handleBlur = (event: ReactFocusEvent<HTMLTextAreaElement>) => {
+    const container = event.currentTarget.closest("[data-math-editor-control]");
+    if (event.relatedTarget instanceof Node && container?.contains(event.relatedTarget)) return;
+    props.onCommit(false);
+  };
+
+  return (
+    <span
+      data-math-editor-control="true"
+      className="block overflow-hidden rounded-xl border border-border/80 bg-background"
+    >
+      {props.draft.trim() ? (
+        <span className="block border-b border-border/60 px-4 py-3">
+          <MarkdownMath tex={props.draft} display focusable={false} />
+        </span>
+      ) : null}
+      <textarea
+        ref={focusMathInputOnMount}
+        value={props.draft}
+        rows={rows}
+        spellCheck={false}
+        placeholder="x^2 + y^2 = z^2"
+        aria-label={props.label}
+        onChange={(event) => props.onDraftChange(event.target.value)}
+        onKeyDown={handleKeyDown}
+        onBlur={handleBlur}
+        className="block w-full resize-none bg-transparent px-4 py-2.5 font-mono text-xs leading-relaxed text-foreground placeholder:text-muted-foreground focus:outline-none"
+      />
+      <span className="flex items-center justify-between gap-2 border-t border-border/60 bg-muted/25 px-3 py-1.5">
+        <span className="font-mono text-2xs text-muted-foreground">
+          {`${props.label} · ${commitHint}`}
+        </span>
+        <span className="flex items-center gap-1">
+          <button
+            type="button"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={props.onCancel}
+            className="inline-flex h-6 cursor-pointer items-center rounded-sm px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            {gt("Cancel")}
+          </button>
+          <button
+            type="button"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => props.onCommit(true)}
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm bg-accent px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent/80"
+          >
+            <CheckIcon className="size-3" />
+            <span>{gt("Done")}</span>
+          </button>
+        </span>
+      </span>
+    </span>
+  );
+}
+
+function MarkdownInlineMathView({
+  node,
+  selected,
+  editor,
+  getPos,
+  updateAttributes,
+  deleteNode,
+}: NodeViewProps) {
+  const gt = useGT();
+  const readOnly = use(MarkdownReadOnlyContext);
+  const isEditable = !readOnly && editor.isEditable;
+  const tex = typeof node.attrs.tex === "string" ? node.attrs.tex : "";
+  const display = node.attrs.display === true;
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(tex);
+  const closedRef = useRef(false);
+  const isEditing = editing && isEditable;
+
+  const focusAfterNode = () => {
+    const pos = typeof getPos === "function" ? getPos() : undefined;
+    if (typeof pos === "number") {
+      editor.commands.focus(pos + node.nodeSize);
+    } else {
+      editor.commands.focus();
+    }
+  };
+
+  const startEditing = (event: ReactMouseEvent<HTMLElement>) => {
+    if (!isEditable) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closedRef.current = false;
+    setDraft(tex);
+    setEditing(true);
+  };
+
+  const cancelEditing = () => {
+    if (closedRef.current) return;
+    closedRef.current = true;
+    setEditing(false);
+    focusAfterNode();
+  };
+
+  const commitEditing = (restoreFocus: boolean) => {
+    if (closedRef.current) return;
+    closedRef.current = true;
+    setEditing(false);
+    const normalized = display ? draft.replace(/^\n+|\n+$/g, "") : draft.trim();
+    if (!normalized.trim()) {
+      deleteNode();
+      if (restoreFocus) editor.commands.focus();
+      return;
+    }
+    if (normalized !== tex) {
+      updateAttributes({ tex: normalized });
+    }
+    if (restoreFocus) focusAfterNode();
+  };
+
+  const useMultilineEditor = display || draft.includes("\n");
+
+  if (isEditing && useMultilineEditor) {
+    return (
+      <NodeViewWrapper
+        as="span"
+        className="markdown-doc-math-inline-display"
+        contentEditable={false}
+      >
+        <MathBlockDraftEditor
+          draft={draft}
+          label={gt("Display equation")}
+          onDraftChange={setDraft}
+          onCommit={commitEditing}
+          onCancel={cancelEditing}
+        />
+      </NodeViewWrapper>
+    );
+  }
+
+  if (isEditing) {
+    return (
+      <NodeViewWrapper
+        as="span"
+        data-math-editor-control="true"
+        className="inline-flex items-center gap-0.5 rounded-md border border-border/80 bg-background px-1 py-0.5 align-middle"
+        contentEditable={false}
+      >
+        <input
+          ref={focusMathInputOnMount}
+          type="text"
+          value={draft}
+          size={Math.min(60, Math.max(draft.length + 1, 6))}
+          spellCheck={false}
+          placeholder="x^2"
+          aria-label={gt("Inline equation")}
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            const mac = isMacPlatform(navigator.platform);
+            const mod = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              cancelEditing();
+              return;
+            }
+            if (event.key === "Enter") {
+              event.preventDefault();
+              event.stopPropagation();
+              commitEditing(true);
+              return;
+            }
+            if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "s") {
+              commitEditing(true);
+            }
+          }}
+          onBlur={(event) => {
+            const container = event.currentTarget.closest("[data-math-editor-control]");
+            if (event.relatedTarget instanceof Node && container?.contains(event.relatedTarget)) {
+              return;
+            }
+            commitEditing(false);
+          }}
+          className="h-5 min-w-12 bg-transparent px-1 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+        />
+        <button
+          type="button"
+          aria-label={gt("Done")}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => commitEditing(true)}
+          className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm bg-accent text-foreground transition-colors hover:bg-accent/80"
+        >
+          <CheckIcon className="size-3" />
+        </button>
+      </NodeViewWrapper>
+    );
+  }
+
+  return (
+    <NodeViewWrapper
+      as="span"
+      className={display ? "markdown-doc-math-inline-display" : "markdown-doc-math-inline"}
+      data-editable={isEditable ? "true" : undefined}
+      data-selected={selected ? "true" : undefined}
+      contentEditable={false}
+      onClick={startEditing}
+    >
+      <MarkdownMath tex={tex} display={display} focusable={false} />
+    </NodeViewWrapper>
+  );
+}
+
+function MarkdownMathBlockView({
+  node,
+  selected,
+  editor,
+  getPos,
+  updateAttributes,
+  deleteNode,
+}: NodeViewProps) {
+  const gt = useGT();
+  const readOnly = use(MarkdownReadOnlyContext);
+  const isEditable = !readOnly && editor.isEditable;
+  const tex = typeof node.attrs.tex === "string" ? node.attrs.tex : "";
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(tex);
+  const closedRef = useRef(false);
+  const isEditing = editing && isEditable;
+
+  const focusAfterNode = () => {
+    const pos = typeof getPos === "function" ? getPos() : undefined;
+    if (typeof pos === "number") {
+      editor.commands.focus(pos + node.nodeSize);
+    } else {
+      editor.commands.focus();
+    }
+  };
+
+  const startEditing = (event: ReactMouseEvent<HTMLElement>) => {
+    if (!isEditable) return;
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closedRef.current = false;
+    setDraft(tex);
+    setEditing(true);
+  };
+
+  const cancelEditing = () => {
+    if (closedRef.current) return;
+    closedRef.current = true;
+    setEditing(false);
+    focusAfterNode();
+  };
+
+  const commitEditing = (restoreFocus: boolean) => {
+    if (closedRef.current) return;
+    closedRef.current = true;
+    setEditing(false);
+    const normalized = draft.replace(/^\n+|\n+$/g, "");
+    if (!normalized.trim()) {
+      deleteNode();
+      if (restoreFocus) editor.commands.focus();
+      return;
+    }
+    if (normalized !== tex) {
+      updateAttributes({ tex: normalized });
+    }
+    if (restoreFocus) focusAfterNode();
+  };
+
+  if (isEditing) {
+    return (
+      <NodeViewWrapper as="div" className="my-3" contentEditable={false}>
+        <MathBlockDraftEditor
+          draft={draft}
+          label={gt("Display equation")}
+          onDraftChange={setDraft}
+          onCommit={commitEditing}
+          onCancel={cancelEditing}
+        />
+      </NodeViewWrapper>
+    );
+  }
+
+  return (
+    <NodeViewWrapper
+      as="div"
+      className="markdown-doc-math-block"
+      data-editable={isEditable ? "true" : undefined}
+      data-selected={selected ? "true" : undefined}
+      contentEditable={false}
+      onClick={startEditing}
+    >
+      <MarkdownMath tex={tex} display focusable={false} />
+    </NodeViewWrapper>
+  );
+}
+
+export const MarkdownInlineMath = Node.create({
+  name: "inlineMath",
+  inline: true,
+  group: "inline",
+  atom: true,
+  selectable: true,
+  draggable: false,
+  addAttributes() {
+    return {
+      tex: {
+        default: "",
+        parseHTML: (element) => element.getAttribute("data-tex") ?? "",
+        renderHTML: (attributes) => ({
+          "data-tex": typeof attributes.tex === "string" ? attributes.tex : "",
+        }),
+      },
+      display: {
+        default: false,
+        parseHTML: (element) => element.getAttribute("data-display") === "true",
+        renderHTML: (attributes) => ({
+          "data-display": attributes.display === true ? "true" : "false",
+        }),
+      },
+      delimiter: {
+        default: "dollar",
+        parseHTML: (element) => element.getAttribute("data-delimiter") ?? "dollar",
+        renderHTML: (attributes) => ({
+          "data-delimiter":
+            typeof attributes.delimiter === "string" ? attributes.delimiter : "dollar",
+        }),
+      },
+    };
+  },
+  parseHTML() {
+    return [{ tag: 'span[data-type="inlineMath"]' }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["span", mergeAttributes({ "data-type": "inlineMath" }, HTMLAttributes)];
+  },
+  renderText({ node }) {
+    return serializeInlineMathMarkdown(
+      typeof node.attrs.tex === "string" ? node.attrs.tex : "",
+      node.attrs.delimiter,
+      node.attrs.display,
+    );
+  },
+  extendNodeSchema(extension) {
+    if (extension.name !== this.name) return {};
+    return {
+      leafText: (node: { readonly attrs: Record<string, unknown> }) =>
+        serializeInlineMathMarkdown(
+          typeof node.attrs.tex === "string" ? node.attrs.tex : "",
+          node.attrs.delimiter,
+          node.attrs.display,
+        ),
+    };
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(MarkdownInlineMathView, {
+      stopEvent: isMathEditorControlEvent,
+      ignoreMutation: () => true,
+    });
+  },
+});
+
+export const MarkdownMathBlock = Node.create({
+  name: "mathBlock",
+  group: "block",
+  atom: true,
+  selectable: true,
+  draggable: false,
+  addAttributes() {
+    return {
+      tex: {
+        default: "",
+        parseHTML: (element) => element.getAttribute("data-tex") ?? "",
+        renderHTML: (attributes) => ({
+          "data-tex": typeof attributes.tex === "string" ? attributes.tex : "",
+        }),
+      },
+      delimiter: {
+        default: "double-dollar-multiline",
+        parseHTML: (element) => element.getAttribute("data-delimiter") ?? "double-dollar-multiline",
+        renderHTML: (attributes) => ({
+          "data-delimiter":
+            typeof attributes.delimiter === "string"
+              ? attributes.delimiter
+              : "double-dollar-multiline",
+        }),
+      },
+    };
+  },
+  parseHTML() {
+    return [{ tag: 'div[data-type="mathBlock"]' }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ["div", mergeAttributes({ "data-type": "mathBlock" }, HTMLAttributes)];
+  },
+  renderText({ node }) {
+    return serializeBlockMathMarkdown(
+      typeof node.attrs.tex === "string" ? node.attrs.tex : "",
+      node.attrs.delimiter,
+    );
+  },
+  extendNodeSchema(extension) {
+    if (extension.name !== this.name) return {};
+    return {
+      leafText: (node: { readonly attrs: Record<string, unknown> }) =>
+        serializeBlockMathMarkdown(
+          typeof node.attrs.tex === "string" ? node.attrs.tex : "",
+          node.attrs.delimiter,
+        ),
+    };
+  },
+  addNodeView() {
+    return ReactNodeViewRenderer(MarkdownMathBlockView, {
+      stopEvent: isMathEditorControlEvent,
+      ignoreMutation: () => true,
+    });
   },
 });

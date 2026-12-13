@@ -31,6 +31,7 @@ import {
   isWorkspaceFontPreviewPath,
   isWorkspaceVideoPreviewPath,
   officePreviewKind,
+  type OfficePreviewKind,
   binaryPreviewKind,
 } from "@t3tools/shared/filePreview";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -106,7 +107,12 @@ import {
   type OfficeSelectionPayload,
 } from "./office/officeEditBridge";
 import { MarkdownCanvasEditor } from "./MarkdownCanvasEditor";
-import { exportHtmlToPrintPdf, markdownToCanvasHtml } from "./markdownCanvas.logic";
+import { exportHtmlToPrintPdf, renderMarkdownForPrintPdf } from "./markdownCanvas.logic";
+import {
+  createEmptyKeptAliveOfficePool,
+  MAX_KEPT_ALIVE_OFFICE_DOCS,
+  reconcileKeptAliveOfficePool,
+} from "./office/officeKeepAlive.logic";
 import { WorkspaceOfficeDocument } from "./office/WorkspaceOfficeDocument";
 import { AudioPreview } from "./AudioPreview";
 import { BrowserDocumentFrame, isPdfPreviewFile } from "./BrowserDocumentFrame";
@@ -185,8 +191,32 @@ interface FilePreviewPanelProps {
   selectedFilePending: boolean;
   workspaceMutationId: string | null;
   onSendOfficeSelection?: ((payload: OfficeSelectionPayload) => void) | undefined;
+  /** Open workspace file tab paths used to bound and evict kept-alive Office document editors. */
+  openFilePaths?: ReadonlySet<string> | undefined;
+  /** Whether this FilePreviewPanel instance is the currently visible right-panel surface. */
+  surfaceActive?: boolean | undefined;
   hideExplorer?: boolean | undefined;
   onClose?: (() => void) | undefined;
+}
+
+type OpenXmlOfficeKind = Extract<OfficePreviewKind, "docx" | "xlsx" | "pptx">;
+
+interface KeptAliveOfficeItem {
+  readonly kind: OpenXmlOfficeKind;
+  readonly absolutePath: string;
+  readonly relativePath: string;
+  readonly isHostFile: boolean;
+  readonly name: string;
+}
+
+function sameKeptAliveOfficeItem(left: KeptAliveOfficeItem, right: KeptAliveOfficeItem): boolean {
+  return (
+    left.kind === right.kind &&
+    left.absolutePath === right.absolutePath &&
+    left.relativePath === right.relativePath &&
+    left.isHostFile === right.isHostFile &&
+    left.name === right.name
+  );
 }
 
 const MermaidFilePreview = lazy(() =>
@@ -267,6 +297,7 @@ export function WorkspaceBrowserPreview(props: {
   readonly workspaceRoot: string;
   readonly title: string;
   readonly workspaceMutationId: string | null;
+  readonly onSendOfficeSelection?: ((payload: OfficeSelectionPayload) => void) | undefined;
 }) {
   const pdf = isPdfPreviewFile(props.absolutePath);
   const resource = workspaceAssetResource({
@@ -319,11 +350,15 @@ export function WorkspaceBrowserPreview(props: {
       documentKey={`${props.environmentId}:${resource._tag}:${scopeKey}:${props.absolutePath}:${revision}`}
       documentId={`${props.environmentId}:${resource._tag}:${scopeKey}:${props.absolutePath}`}
       title={props.title}
+      filePath={props.title}
       pdf={pdf}
       onSendSelectionToChat={
-        pdf && props.threadRef
-          ? (payload: OfficeSelectionPayload) =>
-              sendOfficeSelectionToComposer(props.threadRef!, payload)
+        pdf
+          ? (props.onSendOfficeSelection ??
+            (props.threadRef
+              ? (payload: OfficeSelectionPayload) =>
+                  sendOfficeSelectionToComposer(props.threadRef!, payload)
+              : undefined))
           : undefined
       }
       pdfActions={
@@ -1155,6 +1190,7 @@ function EditableFileSurface({
 
 function MarkdownMoreActionsMenu(props: { readonly fileName: string; readonly contents: string }) {
   const gt = useGT();
+  const mathEnabled = useClientSettings((settings) => settings.mathRenderingEnabled);
   const { copyToClipboard, isCopied } = useCopyToClipboard({
     target: namedClipboardTarget(props.fileName),
   });
@@ -1187,7 +1223,13 @@ function MarkdownMoreActionsMenu(props: { readonly fileName: string; readonly co
           <span>{isCopied ? gt("Copied") : gt("Copy Markdown")}</span>
         </MenuItem>
         <MenuItem
-          onClick={() => exportHtmlToPrintPdf(props.fileName, markdownToCanvasHtml(props.contents))}
+          onClick={() => {
+            void renderMarkdownForPrintPdf(props.contents, { math: mathEnabled })
+              .then((html) => {
+                exportHtmlToPrintPdf(props.fileName, html);
+              })
+              .catch(() => undefined);
+          }}
         >
           <PrinterIcon className="size-3.5" />
           <span>
@@ -1300,6 +1342,8 @@ export default function FilePreviewPanel({
   selectedFilePending,
   workspaceMutationId,
   onSendOfficeSelection,
+  openFilePaths,
+  surfaceActive = true,
   hideExplorer = false,
   onClose,
 }: FilePreviewPanelProps) {
@@ -1615,6 +1659,79 @@ export default function FilePreviewPanel({
       : null;
   const isOpenXmlDocument = openXmlOfficeKind !== null;
   const [officeHeaderSlot, setOfficeHeaderSlot] = useState<HTMLDivElement | null>(null);
+  const [officeDirtyKeys, setOfficeDirtyKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [officeRefreshRevisions, setOfficeRefreshRevisions] = useState<
+    Readonly<Record<string, number>>
+  >({});
+  const handleOfficePendingChange = useStableCallback(
+    (docKey: string, docRelativePath: string, pending: boolean) => {
+      setOfficeDirtyKeys((prev) => {
+        const has = prev.has(docKey);
+        if (has === pending) return prev;
+        const next = new Set(prev);
+        if (pending) {
+          next.add(docKey);
+        } else {
+          next.delete(docKey);
+        }
+        return next;
+      });
+      onPendingChange(docRelativePath, pending);
+    },
+  );
+  const activeOfficeKey =
+    relativePath !== null && absolutePath !== null && openXmlOfficeKind !== null
+      ? `${environmentId}:${absolutePath}`
+      : null;
+  const activeOfficeItem: KeptAliveOfficeItem | null =
+    activeOfficeKey !== null &&
+    relativePath !== null &&
+    absolutePath !== null &&
+    openXmlOfficeKind !== null
+      ? {
+          kind: openXmlOfficeKind,
+          absolutePath,
+          relativePath,
+          isHostFile,
+          name: relativePath.split(/[\\/]/).at(-1) || relativePath,
+        }
+      : null;
+  const [officePool, setOfficePool] = useState(() =>
+    createEmptyKeptAliveOfficePool<KeptAliveOfficeItem>(),
+  );
+  const resolvedOpenOfficeKeys = (() => {
+    if (openFilePaths === undefined) {
+      return activeOfficeKey !== null && surfaceActive
+        ? new Set([activeOfficeKey])
+        : new Set<string>();
+    }
+    const resolvedPaths = new Set<string>();
+    for (const rawPath of openFilePaths) {
+      resolvedPaths.add(resolveFilePreviewPath(rawPath, cwd) ?? rawPath);
+    }
+    const openKeys = new Set<string>();
+    for (const entry of officePool.entries) {
+      if (resolvedPaths.has(entry.item.relativePath)) {
+        openKeys.add(entry.key);
+      }
+    }
+    if (activeOfficeKey !== null && relativePath !== null && resolvedPaths.has(relativePath)) {
+      openKeys.add(activeOfficeKey);
+    }
+    return openKeys;
+  })();
+  const reconciledOfficePool = reconcileKeptAliveOfficePool({
+    pool: officePool,
+    activeKey: surfaceActive ? activeOfficeKey : null,
+    activeItem: surfaceActive ? activeOfficeItem : null,
+    sameItem: sameKeptAliveOfficeItem,
+    openKeys: resolvedOpenOfficeKeys,
+    dirtyKeys: officeDirtyKeys,
+    maxEntries: openFilePaths === undefined ? 1 : MAX_KEPT_ALIVE_OFFICE_DOCS,
+  });
+  if (reconciledOfficePool !== officePool) {
+    setOfficePool(reconciledOfficePool);
+  }
 
   const handleOpenInBrowser = () => {
     if (
@@ -1879,6 +1996,7 @@ export default function FilePreviewPanel({
               workspaceRoot={cwd}
               title={relativePath}
               workspaceMutationId={workspaceMutationId}
+              onSendOfficeSelection={onSendOfficeSelection}
             />
           ) : relativePath &&
             absolutePath &&
@@ -1901,26 +2019,7 @@ export default function FilePreviewPanel({
               revealRequestId={revealRequestId}
               wordWrap={wordWrap}
             />
-          ) : relativePath && absolutePath && openXmlOfficeKind !== null ? (
-            <WorkspaceOfficeDocument
-              key={`${environmentId}:${absolutePath}`}
-              environmentId={environmentId}
-              threadRef={threadRef}
-              draft={draft}
-              kind={openXmlOfficeKind}
-              absolutePath={absolutePath}
-              relativePath={relativePath}
-              workspaceRoot={cwd}
-              isHostFile={isHostFile}
-              name={relativePath.split(/[\\/]/).at(-1) || relativePath}
-              canWriteFiles={canWriteFiles}
-              workspaceMutationId={workspaceMutationId}
-              refreshRevision={fileRefreshRevision}
-              headerSlot={officeHeaderSlot}
-              onPendingChange={onPendingChange}
-              onSendOfficeSelection={onSendOfficeSelection}
-            />
-          ) : relativePath &&
+          ) : relativePath && absolutePath && openXmlOfficeKind !== null ? null : relativePath &&
             absolutePath &&
             (isDocument || file.readError?.failure === "binary_file") ? (
             <WorkspaceDocumentPreview
@@ -2026,6 +2125,40 @@ export default function FilePreviewPanel({
               </DiffWorkerPoolProvider>
             )
           ) : null}
+          {reconciledOfficePool.entries.map((entry) => {
+            const isActiveEntry = activeOfficeKey !== null && entry.key === activeOfficeKey;
+            const isDocActive = surfaceActive && isActiveEntry;
+            return (
+              <div
+                key={entry.key}
+                className={
+                  isActiveEntry ? "flex min-h-0 flex-1 flex-col overflow-hidden" : "hidden"
+                }
+                aria-hidden={!isActiveEntry || undefined}
+              >
+                <WorkspaceOfficeDocument
+                  environmentId={environmentId}
+                  threadRef={threadRef}
+                  draft={draft}
+                  kind={entry.item.kind}
+                  absolutePath={entry.item.absolutePath}
+                  relativePath={entry.item.relativePath}
+                  workspaceRoot={cwd}
+                  isHostFile={entry.item.isHostFile}
+                  name={entry.item.name}
+                  canWriteFiles={canWriteFiles}
+                  workspaceMutationId={workspaceMutationId}
+                  refreshRevision={officeRefreshRevisions[entry.key] ?? 0}
+                  headerSlot={isActiveEntry ? officeHeaderSlot : null}
+                  active={isDocActive}
+                  onPendingChange={(docRelativePath, pending) =>
+                    handleOfficePendingChange(entry.key, docRelativePath, pending)
+                  }
+                  onSendOfficeSelection={onSendOfficeSelection}
+                />
+              </div>
+            );
+          })}
         </div>
         {!hideExplorer && showExplorer ? (
           <FileExplorerPane resizable={Boolean(previewPath)}>
@@ -2055,6 +2188,12 @@ export default function FilePreviewPanel({
                   ? {
                       onRefreshSelectedFile: () => {
                         if (!isDocument) file.refresh();
+                        if (activeOfficeKey !== null) {
+                          setOfficeRefreshRevisions((prev) => ({
+                            ...prev,
+                            [activeOfficeKey]: (prev[activeOfficeKey] ?? 0) + 1,
+                          }));
+                        }
                         setFileRefreshRevision((value) => value + 1);
                       },
                     }

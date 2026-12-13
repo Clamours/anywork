@@ -6,15 +6,15 @@ GlobalWorkerOptions.workerSrc = workerUrl;
 
 const standardFonts = import.meta.glob<string>(
   "../../../node_modules/pdfjs-dist/standard_fonts/*",
-  { query: "?url", import: "default", eager: true },
+  { query: "?url&no-inline", import: "default", eager: true },
 );
 const cMaps = import.meta.glob<string>("../../../node_modules/pdfjs-dist/cmaps/*.bcmap", {
-  query: "?url",
+  query: "?url&no-inline",
   import: "default",
   eager: true,
 });
 const wasm = import.meta.glob<string>("../../../node_modules/pdfjs-dist/wasm/*.{wasm,js}", {
-  query: "?url",
+  query: "?url&no-inline",
   import: "default",
   eager: true,
 });

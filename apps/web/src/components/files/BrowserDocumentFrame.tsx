@@ -90,6 +90,7 @@ const PdfViewer = lazy(() => import("./PdfViewer"));
 function PdfDocument(props: {
   src: string;
   title: string;
+  filePath?: string | undefined;
   documentKey: string;
   actions?: ReactNode;
   onSendSelectionToChat?: ((payload: OfficeSelectionPayload) => void) | undefined;
@@ -100,6 +101,7 @@ function PdfDocument(props: {
       key={props.documentKey}
       src={props.src}
       title={props.title}
+      filePath={props.filePath}
       positionKey={props.documentKey}
       initialView={view}
       onViewChange={setView}
@@ -113,6 +115,7 @@ function PdfDocument(props: {
 function PdfDocumentRevision(props: {
   src: string;
   title: string;
+  filePath?: string | undefined;
   positionKey: string;
   initialView: PdfViewState;
   onViewChange: (view: PdfViewState) => void;
@@ -120,8 +123,9 @@ function PdfDocumentRevision(props: {
   onSendSelectionToChat?: ((payload: OfficeSelectionPayload) => void) | undefined;
 }) {
   const [src] = useState(props.src);
-  // Use the in-app PDF.js viewer whenever region selection to chat is enabled so Free Region Select
-  // works identically on both Web and Desktop; otherwise fall back to Chromium's native plugin.
+  // Use the in-app PDF.js viewer whenever selection edit requests to chat are enabled so
+  // selecting text to request changes works identically on both Web and Desktop; otherwise
+  // fall back to Chromium's native plugin.
   const native =
     !props.onSendSelectionToChat &&
     !isElectron &&
@@ -140,6 +144,7 @@ function PdfDocumentRevision(props: {
       <PdfViewer
         src={src}
         title={props.title}
+        filePath={props.filePath}
         positionKey={props.positionKey}
         initialView={props.initialView}
         onViewChange={props.onViewChange}
@@ -157,6 +162,7 @@ function PdfDocumentRevision(props: {
 export function BrowserDocumentFrame(props: {
   readonly src: string;
   readonly title: string;
+  readonly filePath?: string | undefined;
   readonly pdf: boolean;
   readonly htmlRender?: boolean;
   readonly threadRef?: ScopedThreadRef | undefined;
@@ -166,7 +172,7 @@ export function BrowserDocumentFrame(props: {
   readonly documentId?: string | undefined;
   /** Toolbar actions for the in-app PDF viewer; Chromium's own viewer brings its own. */
   readonly pdfActions?: ReactNode;
-  /** Enables Free Region Select inside the PDF viewer to send cropped regions into chat. */
+  /** Enables Word-style text selection edit requests inside the PDF viewer to send into chat. */
   readonly onSendSelectionToChat?: ((payload: OfficeSelectionPayload) => void) | undefined;
 }) {
   const key = props.documentKey ?? props.src;
@@ -176,6 +182,7 @@ export function BrowserDocumentFrame(props: {
       documentKey={key}
       src={props.src}
       title={props.title}
+      filePath={props.filePath}
       actions={props.pdfActions}
       onSendSelectionToChat={props.onSendSelectionToChat}
     />

@@ -169,4 +169,59 @@ describe("OfficeSaveController", () => {
       vi.useRealTimers();
     }
   });
+
+  it("flushAndDispose flushes pending auto-save edits without emitting post-dispose UI updates and skips clean/manual-only docs", async () => {
+    const persisted: number[] = [];
+    const onStateChange = vi.fn();
+    const onSaved = vi.fn();
+    let releaseExport!: (bytes: Uint8Array) => void;
+
+    const inFlightController = new OfficeSaveController({
+      debounceMs: 1_500,
+      isAutoSaveEnabled: () => true,
+      canSave: () => true,
+      exportBytes: () =>
+        new Promise<Uint8Array>((resolve) => {
+          releaseExport = resolve;
+        }),
+      persistBytes: async (bytes) => {
+        persisted.push(bytes[0]!);
+        return { fileRevision: "rev-flushed" };
+      },
+      onStateChange,
+      onSaved,
+    });
+
+    // Clean StrictMode unmount does not trigger a write.
+    inFlightController.activate();
+    expect(await inFlightController.flushAndDispose()).toBe(false);
+    expect(persisted).toEqual([]);
+    inFlightController.activate();
+
+    // Pending dirty auto-save flushes on unmount even after dispose.
+    inFlightController.markDirty();
+    const statesBeforeDispose = onStateChange.mock.calls.length;
+    const flushPromise = inFlightController.flushAndDispose();
+    releaseExport(new Uint8Array([7]));
+    expect(await flushPromise).toBe(true);
+    expect(persisted).toEqual([7]);
+    expect(onStateChange.mock.calls.length).toBe(statesBeforeDispose);
+    expect(onSaved).not.toHaveBeenCalled();
+
+    // Manual-only documents do not auto-flush on dispose.
+    const manualController = new OfficeSaveController({
+      debounceMs: 1_500,
+      isAutoSaveEnabled: () => false,
+      canSave: () => true,
+      exportBytes: async () => new Uint8Array([8]),
+      persistBytes: async (bytes) => {
+        persisted.push(bytes[0]!);
+        return { fileRevision: "rev-manual" };
+      },
+      onStateChange: () => undefined,
+    });
+    manualController.markDirty();
+    expect(await manualController.flushAndDispose()).toBe(false);
+    expect(persisted).toEqual([7]);
+  });
 });

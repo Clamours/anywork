@@ -53,7 +53,6 @@ const makeLayer = (workspaceRoot: string, serverBaseDir?: string) => {
     lineage: { parentThreadId: null, relationshipToParent: null },
   } as unknown as OrchestrationV2ThreadShell;
   return Layer.mergeAll(
-    NodeServices.layer,
     serverBaseDir
       ? ServerConfig.layerTest(workspaceRoot, serverBaseDir)
       : ServerConfig.layerTest(workspaceRoot, { prefix: "t3-present-files-cfg-" }),
@@ -76,7 +75,7 @@ const makeLayer = (workspaceRoot: string, serverBaseDir?: string) => {
         ],
       } as unknown as Effect.Success<ProjectService.ProjectService["Service"]["snapshot"]>),
     }),
-  );
+  ).pipe(Layer.provideMerge(NodeServices.layer));
 };
 
 const invokePresentFiles = (

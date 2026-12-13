@@ -108,11 +108,13 @@ export interface WorkspaceOfficeDocumentProps {
   readonly workspaceMutationId: string | null;
   readonly refreshRevision: number;
   readonly headerSlot: HTMLDivElement | null;
+  readonly active?: boolean | undefined;
   readonly onPendingChange?: ((relativePath: string, pending: boolean) => void) | undefined;
   readonly onSendOfficeSelection?: ((payload: OfficeSelectionPayload) => void) | undefined;
 }
 
 export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
+  const active = props.active ?? true;
   const gt = useGT();
   const messages = useMessages();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -248,13 +250,29 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
     controller.syncPolicy(isEditable, autoSaveEnabled);
   }, [controller, isEditable, autoSaveEnabled]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Activate on mount and dispose save timers on unmount (React StrictMode safe).
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Activate on mount and flush/dispose pending auto-saves on unmount (React StrictMode safe).
   useEffect(() => {
     controller.activate();
     return () => {
-      controller.dispose();
+      void controller.flushAndDispose();
     };
   }, [controller]);
+
+  const wasActiveRef = useRef(active);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Flush debounced edits when a kept-alive tab hides and re-check disk revision when revealed.
+  useEffect(() => {
+    const wasActive = wasActiveRef.current;
+    wasActiveRef.current = active;
+    if (wasActive && !active) {
+      if (isEditable && autoSaveEnabled && controller.isDirty) {
+        void controller.saveNow({ manual: false });
+      }
+      return;
+    }
+    if (!wasActive && active) {
+      triggerAssetRefresh();
+    }
+  }, [active, isEditable, autoSaveEnabled, controller, triggerAssetRefresh]);
 
   // Reconcile disk fileRevision for live hot-reload.
   const resolvedDiskRevision =
@@ -413,8 +431,9 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
 
   // Re-check disk revision on window return (AI/workspace edits arrive via workspaceMutationId)
   // and capture Mod+S inside this Office surface before browser Save Page fires.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe window/document focus, visibility, and capture-phase Mod+S listeners for this Office surface.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe window/document focus, visibility, and capture-phase Mod+S listeners only while this Office surface is active.
   useEffect(() => {
+    if (!active) return;
     const checkDiskRevision = () => {
       if (document.visibilityState !== "visible") return;
       triggerAssetRefresh();
@@ -430,7 +449,7 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("keydown", handleKeyDownShortcut, true);
     };
-  }, [triggerAssetRefresh, handleKeyDownShortcut]);
+  }, [active, triggerAssetRefresh, handleKeyDownShortcut]);
 
   const handleDocumentChange = useStableCallback(() => {
     controller.markDirty();
@@ -690,6 +709,7 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
             filePath={props.relativePath}
             kind={props.kind}
             documentKey={`${props.environmentId}:${props.absolutePath}`}
+            active={active}
             readOnly={!isEditable}
             onSaveBytes={isEditable ? handleEditorSaveCallback : undefined}
             onDocumentChange={isEditable ? handleDocumentChange : undefined}

@@ -39,6 +39,7 @@ import {
   removeManagedProjectionDirectory,
   syncManagedProjectionDirectory,
 } from "../plugins/SkillDirectoryAssets.ts";
+import { readDisabledBundledSkillSlugs } from "../plugins/bundledSkills.ts";
 import { runBoundedProcess } from "./boundedProcess.ts";
 import { BUNDLED_OFFICE_SKILL_SLUGS, renderBundledOfficeSkills } from "./bundledSkills.ts";
 import {
@@ -50,12 +51,12 @@ import {
   RENDER_PREVIEW_SCRIPT_NAME,
 } from "./scripts.ts";
 
-export const ANYWORK_OFFICE_PYTHON_ENV = "ANYWORK_OFFICE_PYTHON";
-export const ANYWORK_OFFICE_SCRIPTS_DIR_ENV = "ANYWORK_OFFICE_SCRIPTS_DIR";
-export const ANYWORK_OFFICE_SOFFICE_ENV = "ANYWORK_OFFICE_SOFFICE";
+const ANYWORK_OFFICE_PYTHON_ENV = "ANYWORK_OFFICE_PYTHON";
+const ANYWORK_OFFICE_SCRIPTS_DIR_ENV = "ANYWORK_OFFICE_SCRIPTS_DIR";
+const ANYWORK_OFFICE_SOFFICE_ENV = "ANYWORK_OFFICE_SOFFICE";
 export const ANYWORK_UV_PATH_ENV = "ANYWORK_UV_PATH";
 export const ANYWORK_LIBREOFFICE_PATH_ENV = "ANYWORK_LIBREOFFICE_PATH";
-export const ANYWORK_OFFICE_RUNTIME_ARCHIVE_ENV = "ANYWORK_OFFICE_RUNTIME_ARCHIVE";
+const ANYWORK_OFFICE_RUNTIME_ARCHIVE_ENV = "ANYWORK_OFFICE_RUNTIME_ARCHIVE";
 
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
 
@@ -149,7 +150,7 @@ function normalizeRuntimePlatform(raw: NodeJS.Platform): OfficeRuntimePlatform {
   return "other";
 }
 
-export function uvInstallHintForPlatform(platform: OfficeRuntimePlatform): string {
+function uvInstallHintForPlatform(platform: OfficeRuntimePlatform): string {
   switch (platform) {
     case "win32":
       return 'powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex" (or winget install --id=astral-sh.uv -e)';
@@ -160,7 +161,7 @@ export function uvInstallHintForPlatform(platform: OfficeRuntimePlatform): strin
   }
 }
 
-export function libreOfficeInstallHintForPlatform(platform: OfficeRuntimePlatform): string {
+function libreOfficeInstallHintForPlatform(platform: OfficeRuntimePlatform): string {
   switch (platform) {
     case "win32":
       return "winget install --id TheDocumentFoundation.LibreOffice -e --silent";
@@ -364,6 +365,7 @@ export interface CheckOfficeDocumentInput {
   readonly workspaceRoot: string;
   readonly documentPath: string;
   readonly recalculateFormulas?: boolean | undefined;
+  readonly originalPath?: string | undefined;
 }
 
 export class OfficeRuntimeService extends Context.Service<
@@ -414,7 +416,6 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
   const personalProjectionRoots: ReadonlyArray<string> = options.personalProjectionRoots ?? [
     path.join(hostHome, ".claude", "skills"),
     path.join(hostHome, ".agents", "skills"),
-    path.join(hostHome, ".codex", "skills"),
   ];
 
   const prepareSemaphore = yield* Semaphore.make(1);
@@ -546,7 +547,7 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
       { concurrency: "unbounded" },
     );
     if (currentVersion?.trim() === OFFICE_RUNTIME_SCRIPTS_VERSION && ooxmlExists && renderExists) {
-      return { ooxmlPath, renderPath };
+      return { ooxmlPath, renderPath, updated: false };
     }
 
     yield* fileSystem.makeDirectory(scriptsDir, { recursive: true }).pipe(
@@ -575,10 +576,13 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
       yield* fileSystem.chmod(ooxmlPath, 0o755).pipe(Effect.ignore);
       yield* fileSystem.chmod(renderPath, 0o755).pipe(Effect.ignore);
     }
-    return { ooxmlPath, renderPath };
+    return { ooxmlPath, renderPath, updated: true };
   });
 
   const inspectSkillsStatus = Effect.fn("OfficeRuntimeService.inspectSkillsStatus")(function* () {
+    const disabledBundled = yield* provideFsEnv(
+      readDisabledBundledSkillSlugs(serverConfig.stateDir),
+    );
     const projectedPaths: Array<string> = [];
     const skippedUserOwned: Array<string> = [];
     let managedCount = 0;
@@ -602,7 +606,13 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
           skippedUserOwned.push(slotDir);
         }
       }
-      if (slugProjected) managedCount += 1;
+      const stagedWhenDisabled =
+        !slugProjected &&
+        disabledBundled.has(slug) &&
+        (yield* fileSystem
+          .exists(path.join(bundledSkillsStagingDir, slug, ACTIVE_SKILL_FILENAME))
+          .pipe(Effect.orElseSucceed(() => false)));
+      if (slugProjected || stagedWhenDisabled) managedCount += 1;
     }
 
     return {
@@ -789,6 +799,9 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
     readonly sofficePath: string | null;
   }) {
     yield* ensureScripts();
+    const disabledBundled = yield* provideFsEnv(
+      readDisabledBundledSkillSlugs(serverConfig.stateDir),
+    );
     const assets = renderBundledOfficeSkills({
       runtimeDir,
       scriptsDir,
@@ -817,12 +830,13 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
             }),
         ),
       );
+      const enabled = !disabledBundled.has(asset.slug);
       for (const root of personalProjectionRoots) {
         yield* provideFsEnv(
           syncManagedProjectionDirectory({
             projectionRoot: root,
             slug: asset.slug,
-            enabled: true,
+            enabled,
             sourceDir,
           }),
         );
@@ -1239,13 +1253,29 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
         manifest?.source === "bundled" &&
         manifest.bundleSha256 === bundledArchive.sidecarSha256
       ) {
-        yield* ensureScripts().pipe(
+        const refreshed = yield* ensureScripts().pipe(
           Effect.catch((cause) =>
             Effect.logWarning("Failed to refresh managed Office helper scripts on startup", {
               cause,
-            }),
+            }).pipe(Effect.as(null)),
           ),
         );
+        if (refreshed?.updated) {
+          const skills = yield* inspectSkillsStatus().pipe(Effect.orElseSucceed(() => null));
+          if (skills?.installed) {
+            const libreOffice = yield* probeLibreOffice().pipe(Effect.orElseSucceed(() => null));
+            yield* syncBundledSkills({
+              pythonPath: python.pythonPath,
+              sofficePath: libreOffice?.executablePath ?? null,
+            }).pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning("Failed to refresh bundled Office skills on startup", {
+                  cause,
+                }),
+              ),
+            );
+          }
+        }
         return;
       }
 
@@ -1529,12 +1559,24 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
       documentPath: input.documentPath,
       allowedExtensions: CHECK_SUPPORTED_EXTENSIONS,
     });
+    const resolvedOriginal = input.originalPath?.trim()
+      ? yield* resolveContainedWorkspaceDocument({
+          workspaceRoot: input.workspaceRoot,
+          documentPath: input.originalPath,
+          allowedExtensions: CHECK_SUPPORTED_EXTENSIONS,
+        })
+      : null;
 
     const { pythonPath, scripts } = yield* ensureReadyPython();
 
+    const validateArgs = [scripts.ooxmlPath, "validate", realTarget];
+    if (resolvedOriginal !== null) {
+      validateArgs.push("--original", resolvedOriginal.realTarget);
+    }
+
     const validateProc = yield* osSandbox.runSandboxed({
       command: pythonPath,
-      args: [scripts.ooxmlPath, "validate", realTarget],
+      args: validateArgs,
       cwd: realRoot,
       writableRoots: [],
       readOnlyRoots: [runtimeDir],

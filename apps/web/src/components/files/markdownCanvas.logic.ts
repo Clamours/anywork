@@ -2,6 +2,7 @@
  * Pure Markdown <-> HTML conversion, document stats, heading outline, and PDF print helpers
  * for the Tiptap Markdown editor. Preserves optional YAML frontmatter verbatim.
  */
+import { mathKind, parseMarkdownWithMath } from "@t3tools/shared/markdownMath";
 import DOMPurify from "dompurify";
 import type {
   Blockquote,
@@ -27,12 +28,33 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
+import { escapeLiteralPercents } from "~/components/chat/MathTypeset.logic";
+
 const FRONTMATTER_REGEX = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/;
 const URL_SCHEME_REGEX = /^[a-z][a-z0-9+.-]*:/i;
 const OPEN_UNDERLINE_TAG_REGEX = /^<u\s*>$/i;
 const CLOSE_UNDERLINE_TAG_REGEX = /^<\/u\s*>$/i;
 
 const markdownParser = unified().use(remarkParse).use(remarkGfm);
+
+export type InlineMathDelimiter = "dollar" | "paren" | "double-dollar" | "bracket";
+export type BlockMathDelimiter =
+  | "double-dollar-multiline"
+  | "double-dollar"
+  | "bracket-multiline"
+  | "bracket"
+  | "fence";
+
+export interface MarkdownCanvasOptions {
+  readonly math?: boolean | undefined;
+  readonly renderMath?: ((tex: string, display: boolean) => string) | undefined;
+}
+
+interface MarkdownRenderContext {
+  readonly source: string;
+  readonly math: boolean;
+  readonly renderMath?: ((tex: string, display: boolean) => string) | undefined;
+}
 
 export interface SplitFrontmatterResult {
   readonly frontmatter: string;
@@ -60,6 +82,111 @@ function escapeHtml(text: string): string {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+function escapeHtmlAttr(text: string): string {
+  return escapeHtml(text).replaceAll("\n", "&#10;");
+}
+
+function parseCanvasMarkdown(normalizedBody: string, math: boolean): Root {
+  return (
+    math ? parseMarkdownWithMath(normalizedBody) : markdownParser.parse(normalizedBody)
+  ) as Root;
+}
+
+function detectInlineMathDelimiter(
+  source: string,
+  node: {
+    readonly position?: {
+      readonly start?: { readonly offset?: number };
+      readonly end?: { readonly offset?: number };
+    };
+  },
+  display: boolean,
+): InlineMathDelimiter {
+  const start = node.position?.start?.offset;
+  const end = node.position?.end?.offset;
+  const raw = start !== undefined && end !== undefined ? source.slice(start, end) : "";
+  if (raw.startsWith("\\(")) return "paren";
+  if (raw.startsWith("\\[")) return "bracket";
+  if (raw.startsWith("$$")) return "double-dollar";
+  if (raw.startsWith("$")) return "dollar";
+  return display ? "double-dollar" : "dollar";
+}
+
+function detectBlockMathDelimiter(
+  source: string,
+  node: {
+    readonly position?: {
+      readonly start?: { readonly offset?: number };
+      readonly end?: { readonly offset?: number };
+    };
+  },
+): BlockMathDelimiter {
+  const start = node.position?.start?.offset;
+  const end = node.position?.end?.offset;
+  const raw = start !== undefined && end !== undefined ? source.slice(start, end) : "";
+  if (/^\\\[[ \t]*\n/.test(raw)) return "bracket-multiline";
+  if (raw.startsWith("\\[")) return "bracket";
+  if (/^\$\$[ \t]*\n/.test(raw)) return "double-dollar-multiline";
+  if (raw.startsWith("$$")) return "double-dollar";
+  return "double-dollar-multiline";
+}
+
+export function serializeInlineMathMarkdown(
+  tex: string,
+  delimiter?: unknown,
+  display?: unknown,
+): string {
+  const isDisplay = display === true;
+  const kind: InlineMathDelimiter =
+    delimiter === "dollar" ||
+    delimiter === "paren" ||
+    delimiter === "double-dollar" ||
+    delimiter === "bracket"
+      ? delimiter
+      : isDisplay
+        ? "double-dollar"
+        : "dollar";
+  if (kind === "paren") return `\\(${tex}\\)`;
+  if (kind === "bracket") return `\\[${tex}\\]`;
+  if (kind === "double-dollar") {
+    if (tex.startsWith("$") || tex.endsWith("$")) return `\\[${tex}\\]`;
+    return `$$${tex}$$`;
+  }
+  const trimmed = tex.trim();
+  if (!trimmed) return "";
+  // Single-dollar syntax rejects leading/trailing spaces, newlines, or edge `$` characters.
+  if (trimmed.includes("\n") || trimmed.startsWith("$") || trimmed.endsWith("$")) {
+    return `\\(${trimmed}\\)`;
+  }
+  return `$${trimmed}$`;
+}
+
+export function serializeBlockMathMarkdown(tex: string, delimiter?: unknown): string {
+  const kind: BlockMathDelimiter =
+    delimiter === "double-dollar-multiline" ||
+    delimiter === "double-dollar" ||
+    delimiter === "bracket-multiline" ||
+    delimiter === "bracket" ||
+    delimiter === "fence"
+      ? delimiter
+      : "double-dollar-multiline";
+  if (kind === "fence") {
+    const fenceRuns = tex.match(/`{3,}/g);
+    const fenceLen = fenceRuns ? Math.max(...fenceRuns.map((run) => run.length)) + 1 : 3;
+    const fence = "`".repeat(fenceLen);
+    return `${fence}math\n${tex}\n${fence}`;
+  }
+  if (kind === "bracket-multiline") return `\\[\n${tex}\n\\]`;
+  if (kind === "bracket") {
+    return tex.includes("\n") ? `\\[\n${tex}\n\\]` : `\\[${tex}\\]`;
+  }
+  if (kind === "double-dollar") {
+    if (tex.startsWith("$") || tex.endsWith("$")) return `$$\n${tex}\n$$`;
+    return `$$${tex}$$`;
+  }
+  return `$$\n${tex}\n$$`;
 }
 
 function isSafeLinkHref(url: string): boolean {
@@ -116,26 +243,54 @@ function computeBalancedUnderlineIndices(
   return matched;
 }
 
-function renderPhrasingNodes(nodes: ReadonlyArray<PhrasingContent>): string {
+function renderPhrasingNodes(
+  nodes: ReadonlyArray<PhrasingContent>,
+  ctx: MarkdownRenderContext,
+): string {
   const matchedUnderlines = computeBalancedUnderlineIndices(nodes);
   return nodes
     .map((node, index): string => {
-      switch (node.type) {
+      switch (node.type as string) {
         case "text":
-          return escapeHtml(node.value).replaceAll("\n", "<br>");
+          return escapeHtml((node as { readonly value: string }).value).replaceAll("\n", "<br>");
         case "break":
           return "<br>";
         case "inlineCode":
           return `<code>${escapeHtml((node as InlineCode).value)}</code>`;
+        case "inlineMath": {
+          const mathNode = node as unknown as {
+            readonly value: string;
+            readonly data?: { readonly hProperties?: { readonly className?: unknown } };
+            readonly position?: {
+              readonly start?: { readonly offset?: number };
+              readonly end?: { readonly offset?: number };
+            };
+          };
+          const className = mathNode.data?.hProperties?.className;
+          const kind = mathKind(
+            Array.isArray(className)
+              ? className.join(" ")
+              : typeof className === "string"
+                ? className
+                : undefined,
+          );
+          const delimiter = detectInlineMathDelimiter(ctx.source, mathNode, kind === "display");
+          const display =
+            kind === "display" || delimiter === "double-dollar" || delimiter === "bracket";
+          if (ctx.renderMath) {
+            return ctx.renderMath(mathNode.value, display);
+          }
+          return `<span data-type="inlineMath" data-tex="${escapeHtmlAttr(mathNode.value)}" data-display="${display ? "true" : "false"}" data-delimiter="${delimiter}"></span>`;
+        }
         case "strong":
-          return `<strong>${renderPhrasingNodes((node as Strong).children)}</strong>`;
+          return `<strong>${renderPhrasingNodes((node as Strong).children, ctx)}</strong>`;
         case "emphasis":
-          return `<em>${renderPhrasingNodes((node as Emphasis).children)}</em>`;
+          return `<em>${renderPhrasingNodes((node as Emphasis).children, ctx)}</em>`;
         case "delete":
-          return `<s>${renderPhrasingNodes((node as Delete).children)}</s>`;
+          return `<s>${renderPhrasingNodes((node as Delete).children, ctx)}</s>`;
         case "link": {
           const link = node as Link;
-          const label = renderPhrasingNodes(link.children);
+          const label = renderPhrasingNodes(link.children, ctx);
           if (!isSafeLinkHref(link.url)) return label;
           return `<a href="${escapeHtml(link.url)}">${label}</a>`;
         }
@@ -147,14 +302,15 @@ function renderPhrasingNodes(nodes: ReadonlyArray<PhrasingContent>): string {
           return `<img src="${safeSrc}" data-markdown-src="${safeSrc}" alt="${alt}" />`;
         }
         case "html": {
+          const rawHtml = (node as { readonly value: string }).value;
           if (matchedUnderlines.has(index)) {
-            return CLOSE_UNDERLINE_TAG_REGEX.test(node.value.trim()) ? "</u>" : "<u>";
+            return CLOSE_UNDERLINE_TAG_REGEX.test(rawHtml.trim()) ? "</u>" : "<u>";
           }
-          return escapeHtml(node.value);
+          return escapeHtml(rawHtml);
         }
         default:
           return "children" in node && Array.isArray(node.children)
-            ? renderPhrasingNodes(node.children as ReadonlyArray<PhrasingContent>)
+            ? renderPhrasingNodes(node.children as ReadonlyArray<PhrasingContent>, ctx)
             : "value" in node && typeof node.value === "string"
               ? escapeHtml(node.value)
               : "";
@@ -163,8 +319,8 @@ function renderPhrasingNodes(nodes: ReadonlyArray<PhrasingContent>): string {
     .join("");
 }
 
-function renderListItem(item: ListItem, isTaskList: boolean): string {
-  const inner = renderBlockNodes(item.children);
+function renderListItem(item: ListItem, isTaskList: boolean, ctx: MarkdownRenderContext): string {
+  const inner = renderBlockNodes(item.children, ctx);
   const body = inner || "<p></p>";
   if (isTaskList || typeof item.checked === "boolean") {
     const checked = item.checked === true ? "true" : "false";
@@ -173,7 +329,7 @@ function renderListItem(item: ListItem, isTaskList: boolean): string {
   return `<li>${body}</li>`;
 }
 
-function renderTable(table: Table): string {
+function renderTable(table: Table, ctx: MarkdownRenderContext): string {
   const rows = table.children as ReadonlyArray<TableRow>;
   if (rows.length === 0) return "";
   const alignments = table.align ?? [];
@@ -186,7 +342,7 @@ function renderTable(table: Table): string {
           align === "left" || align === "center" || align === "right"
             ? ` data-align="${align}"`
             : "";
-        return `<${tag}${alignAttr}>${renderPhrasingNodes(cell.children)}</${tag}>`;
+        return `<${tag}${alignAttr}>${renderPhrasingNodes(cell.children, ctx)}</${tag}>`;
       })
       .join("");
   const headHtml = headerRow ? `<thead><tr>${renderCells(headerRow, "th")}</tr></thead>` : "";
@@ -197,30 +353,50 @@ function renderTable(table: Table): string {
   return `<table>${headHtml}${bodyHtml}</table>`;
 }
 
-function renderBlockNodes(nodes: ReadonlyArray<RootContent>): string {
+function renderBlockNodes(nodes: ReadonlyArray<RootContent>, ctx: MarkdownRenderContext): string {
   return nodes
     .map((node): string => {
-      switch (node.type) {
+      switch (node.type as string) {
         case "heading": {
           const heading = node as Heading;
           const depth = Math.max(1, Math.min(6, heading.depth));
-          return `<h${depth}>${renderPhrasingNodes(heading.children)}</h${depth}>`;
+          return `<h${depth}>${renderPhrasingNodes(heading.children, ctx)}</h${depth}>`;
         }
         case "paragraph":
-          return `<p>${renderPhrasingNodes((node as Paragraph).children)}</p>`;
+          return `<p>${renderPhrasingNodes((node as Paragraph).children, ctx)}</p>`;
         case "thematicBreak":
           return "<hr>";
+        case "math": {
+          const mathNode = node as unknown as {
+            readonly value: string;
+            readonly position?: {
+              readonly start?: { readonly offset?: number };
+              readonly end?: { readonly offset?: number };
+            };
+          };
+          const delimiter = detectBlockMathDelimiter(ctx.source, mathNode);
+          if (ctx.renderMath) {
+            return `<div class="markdown-print-math-block">${ctx.renderMath(mathNode.value, true)}</div>`;
+          }
+          return `<div data-type="mathBlock" data-tex="${escapeHtmlAttr(mathNode.value)}" data-delimiter="${delimiter}"></div>`;
+        }
         case "code": {
           const code = node as Code;
+          if (ctx.math && code.lang?.trim().toLowerCase() === "math") {
+            if (ctx.renderMath) {
+              return `<div class="markdown-print-math-block">${ctx.renderMath(code.value, true)}</div>`;
+            }
+            return `<div data-type="mathBlock" data-tex="${escapeHtmlAttr(code.value)}" data-delimiter="fence"></div>`;
+          }
           const langAttr = code.lang ? ` class="language-${escapeHtml(code.lang)}"` : "";
           return `<pre><code${langAttr}>${escapeHtml(code.value)}</code></pre>`;
         }
         case "blockquote":
-          return `<blockquote>${renderBlockNodes((node as Blockquote).children)}</blockquote>`;
+          return `<blockquote>${renderBlockNodes((node as Blockquote).children, ctx)}</blockquote>`;
         case "list": {
           const list = node as List;
           const isTaskList = list.children.some((item) => typeof item.checked === "boolean");
-          const items = list.children.map((item) => renderListItem(item, isTaskList)).join("");
+          const items = list.children.map((item) => renderListItem(item, isTaskList, ctx)).join("");
           if (isTaskList) return `<ul data-type="taskList">${items}</ul>`;
           if (list.ordered) {
             const startAttr =
@@ -230,9 +406,9 @@ function renderBlockNodes(nodes: ReadonlyArray<RootContent>): string {
           return `<ul>${items}</ul>`;
         }
         case "table":
-          return renderTable(node as Table);
+          return renderTable(node as Table, ctx);
         case "html":
-          return `<p>${escapeHtml(node.value)}</p>`;
+          return `<p>${escapeHtml((node as { readonly value: string }).value)}</p>`;
         default:
           return "";
       }
@@ -242,10 +418,18 @@ function renderBlockNodes(nodes: ReadonlyArray<RootContent>): string {
 }
 
 /** Converts CommonMark + GFM markdown blocks into clean HTML that our Tiptap editor parses losslessly. */
-export function markdownToCanvasHtml(markdown: string): string {
+export function markdownToCanvasHtml(markdown: string, options?: MarkdownCanvasOptions): string {
   const { body } = splitMarkdownFrontmatter(markdown);
-  const tree = markdownParser.parse(body.replaceAll("\r\n", "\n")) as Root;
-  return renderBlockNodes(tree.children) || "<p></p>";
+  const normalized = body.replaceAll("\r\n", "\n");
+  const math = options?.math === true;
+  const tree = parseCanvasMarkdown(normalized, math);
+  return (
+    renderBlockNodes(tree.children, {
+      source: normalized,
+      math,
+      renderMath: options?.renderMath,
+    }) || "<p></p>"
+  );
 }
 
 interface TiptapMark {
@@ -287,11 +471,19 @@ function wrapDelimiterPreservingEdges(text: string, delimiter: string): string {
   return `${leading}${delimiter}${core}${delimiter}${trailing}`;
 }
 
-function serializeInlineNodes(nodes: readonly TiptapJsonNode[] | undefined): string {
+function serializeInlineNodes(
+  nodes: readonly TiptapJsonNode[] | undefined,
+  options?: { readonly escapeTablePipes?: boolean | undefined },
+): string {
   if (!nodes) return "";
+  const escapePipes = options?.escapeTablePipes === true;
   return nodes
     .map((node) => {
       if (node.type === "hardBreak") return "\n";
+      if (node.type === "inlineMath") {
+        const tex = typeof node.attrs?.tex === "string" ? node.attrs.tex : "";
+        return serializeInlineMathMarkdown(tex, node.attrs?.delimiter, node.attrs?.display);
+      }
       if (node.type === "image") {
         const markdownSrc =
           typeof node.attrs?.markdownSrc === "string" && node.attrs.markdownSrc.length > 0
@@ -300,10 +492,11 @@ function serializeInlineNodes(nodes: readonly TiptapJsonNode[] | undefined): str
               ? node.attrs.src
               : "";
         const alt = typeof node.attrs?.alt === "string" ? node.attrs.alt : "";
-        return markdownSrc ? `![${alt}](${markdownSrc})` : alt;
+        const serialized = markdownSrc ? `![${alt}](${markdownSrc})` : alt;
+        return escapePipes ? serialized.replaceAll("|", "\\|") : serialized;
       }
       if (node.type !== "text") {
-        return serializeInlineNodes(node.content);
+        return serializeInlineNodes(node.content, options);
       }
       let out = node.text ?? "";
       const orderedMarks = [...(node.marks ?? [])].sort(
@@ -326,7 +519,7 @@ function serializeInlineNodes(nodes: readonly TiptapJsonNode[] | undefined): str
           out = `[${out}](${mark.attrs.href})`;
         }
       }
-      return out;
+      return escapePipes ? out.replaceAll("|", "\\|") : out;
     })
     .join("");
 }
@@ -367,16 +560,24 @@ function tableAlignmentSeparator(align: unknown): string {
   return "---";
 }
 
-function serializeBlockNode(node: TiptapJsonNode, indent = ""): string {
+function serializeBlockNode(
+  node: TiptapJsonNode,
+  indent = "",
+  options?: { readonly escapeTablePipes?: boolean | undefined },
+): string {
   switch (node.type) {
     case "heading": {
       const level = Math.max(1, Math.min(6, Number(node.attrs?.level ?? 1)));
-      return `${"#".repeat(level)} ${serializeInlineNodes(node.content)}`;
+      return `${"#".repeat(level)} ${serializeInlineNodes(node.content, options)}`;
     }
     case "paragraph":
-      return serializeInlineNodes(node.content);
+      return serializeInlineNodes(node.content, options);
     case "horizontalRule":
       return "---";
+    case "mathBlock": {
+      const tex = typeof node.attrs?.tex === "string" ? node.attrs.tex : "";
+      return serializeBlockMathMarkdown(tex, node.attrs?.delimiter);
+    }
     case "codeBlock": {
       const lang = typeof node.attrs?.language === "string" ? node.attrs.language : "";
       const text = (node.content ?? []).map((child) => child.text ?? "").join("");
@@ -387,7 +588,7 @@ function serializeBlockNode(node: TiptapJsonNode, indent = ""): string {
     }
     case "blockquote": {
       const inner = (node.content ?? [])
-        .map((child) => serializeBlockNode(child))
+        .map((child) => serializeBlockNode(child, "", options))
         .filter((part) => part.length > 0)
         .join("\n\n");
       return inner
@@ -430,9 +631,8 @@ function serializeBlockNode(node: TiptapJsonNode, indent = ""): string {
         (row.content ?? []).map((cell) => ({
           align: cell.attrs?.textAlign,
           text: (cell.content ?? [])
-            .map((child) => serializeBlockNode(child))
+            .map((child) => serializeBlockNode(child, "", { escapeTablePipes: true }))
             .join(" ")
-            .replaceAll("|", "\\|")
             .trim(),
         })),
       );
@@ -447,7 +647,9 @@ function serializeBlockNode(node: TiptapJsonNode, indent = ""): string {
       return [formatRow(header ?? []), separator, ...rest.map(formatRow)].join("\n");
     }
     default:
-      return (node.content ?? []).map((child) => serializeBlockNode(child, indent)).join("\n\n");
+      return (node.content ?? [])
+        .map((child) => serializeBlockNode(child, indent, options))
+        .join("\n\n");
   }
 }
 
@@ -486,10 +688,13 @@ export interface MarkdownDocumentSummary {
 }
 
 /** Derives visible character count, empty state, and H1-H3 headings directly from raw Markdown. */
-export function summarizeMarkdownDocument(markdown: string): MarkdownDocumentSummary {
+export function summarizeMarkdownDocument(
+  markdown: string,
+  options?: { readonly math?: boolean | undefined },
+): MarkdownDocumentSummary {
   const { body } = splitMarkdownFrontmatter(markdown);
   const normalized = body.replaceAll("\r\n", "\n");
-  const tree = markdownParser.parse(normalized) as Root;
+  const tree = parseCanvasMarkdown(normalized, options?.math === true);
   const headings: MarkdownDocumentHeading[] = [];
   let headingIndex = 0;
   const textParts: string[] = [];
@@ -517,6 +722,72 @@ export function summarizeMarkdownDocument(markdown: string): MarkdownDocumentSum
   return { totalChars, isEmpty, headings };
 }
 
+function mdastContainsMath(node: unknown): boolean {
+  if (!node || typeof node !== "object") return false;
+  const record = node as { type?: unknown; lang?: unknown; children?: unknown };
+  if (
+    record.type === "math" ||
+    record.type === "inlineMath" ||
+    (record.type === "code" &&
+      typeof record.lang === "string" &&
+      record.lang.trim().toLowerCase() === "math")
+  ) {
+    return true;
+  }
+  return Array.isArray(record.children) && record.children.some(mdastContainsMath);
+}
+
+/**
+ * Renders Markdown to printable HTML. When `math` is enabled and formulas are present,
+ * lazily loads KaTeX and emits native MathML so print/PDF stays self-contained under the
+ * sandboxed print iframe CSP without requiring external web fonts.
+ */
+export async function renderMarkdownForPrintPdf(
+  markdown: string,
+  options?: { readonly math?: boolean | undefined },
+): Promise<string> {
+  if (!options?.math) {
+    return markdownToCanvasHtml(markdown);
+  }
+  const { body } = splitMarkdownFrontmatter(markdown);
+  const normalized = body.replaceAll("\r\n", "\n");
+  const tree = parseCanvasMarkdown(normalized, true);
+  if (!mdastContainsMath(tree)) {
+    return renderBlockNodes(tree.children, { source: normalized, math: true }) || "<p></p>";
+  }
+  const { default: katex } = await import("katex");
+  const renderMath = (tex: string, display: boolean): string => {
+    const trimmed = tex.trim();
+    const katexOptions = {
+      displayMode: display,
+      output: "mathml" as const,
+      throwOnError: true,
+      trust: false,
+      strict: "ignore" as const,
+      maxSize: 20,
+      maxExpand: 1000,
+    };
+    try {
+      return katex.renderToString(trimmed, katexOptions);
+    } catch {
+      const repaired = escapeLiteralPercents(trimmed);
+      if (repaired !== trimmed) {
+        try {
+          return katex.renderToString(repaired, katexOptions);
+        } catch {
+          // Keep invalid TeX readable as escaped source.
+        }
+      }
+      return display
+        ? `<pre><code>${escapeHtml(trimmed)}</code></pre>`
+        : `<code>${escapeHtml(trimmed)}</code>`;
+    }
+  };
+  return (
+    renderBlockNodes(tree.children, { source: normalized, math: true, renderMath }) || "<p></p>"
+  );
+}
+
 let activePrintIframe: HTMLIFrameElement | null = null;
 
 /**
@@ -528,7 +799,7 @@ export function exportHtmlToPrintPdf(title: string, bodyHtml: string): void {
   activePrintIframe = null;
 
   const sanitizedBody = DOMPurify.sanitize(bodyHtml, {
-    USE_PROFILES: { html: true },
+    USE_PROFILES: { html: true, mathMl: true },
     FORBID_TAGS: ["script", "iframe", "object", "embed", "form", "style", "link", "meta"],
     FORBID_ATTR: ["onerror", "onload", "onclick", "onmouseover", "onfocus"],
   });
@@ -601,6 +872,8 @@ export function exportHtmlToPrintPdf(title: string, bodyHtml: string): void {
     th { background: #f8fafc; font-weight: 600; }
     img { max-width: 100%; height: auto; border-radius: 6px; }
     hr { border: 0; border-top: 1px solid #e5e7eb; margin: 1.5em 0; }
+    .markdown-print-math-block { margin: 0.75em 0; text-align: center; overflow-x: auto; }
+    math[display="block"] { display: block; margin: 0.75em auto; }
   </style>
 </head>
 <body>${sanitizedBody}</body>

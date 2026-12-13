@@ -1,5 +1,6 @@
 import { DEFAULT_THEMES, preloadHighlighter } from "@pierre/diffs";
 import {
+  DEFAULT_CLIENT_SETTINGS,
   EnvironmentId,
   OFFICE_AUTOMATION_WORD_V1_OPERATIONS,
   OfficeAutomationClientId,
@@ -13,6 +14,7 @@ import { StrictMode, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { cdp, userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../../test/render";
+import { __setClientSettingsForTests, persistClientSettingsPatch } from "~/hooks/useSettings";
 import appCss from "~/index.css?inline";
 import { isMacPlatform } from "~/lib/utils";
 import {
@@ -203,8 +205,10 @@ function setup() {
   let mints = 0;
   state.mintUrl.mockReset().mockImplementation(async () => `/assets/report.docx?mint=${++mints}`);
   state.writeFile.mockReset().mockResolvedValue(AsyncResult.success(undefined));
+  __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
   return {
     [Symbol.dispose]() {
+      __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
       for (const [index, key] of keys.entries()) {
         const value = previous[index];
         if (value == null) localStorage.removeItem(key);
@@ -834,5 +838,79 @@ describe("direct-editable Markdown document", () => {
     await expect.element(screen.getByRole("button", { name: "Bold" })).toBeVisible();
     await expect.element(screen.getByRole("button", { name: "Underline" })).toBeVisible();
     await expect.element(screen.getByTestId("markdown-document-footer")).toHaveTextContent("/");
+  });
+
+  it("renders, live-toggles, and edits LaTeX math in the Markdown canvas without losing TeX source", async () => {
+    using _settings = setup();
+    const initial = [
+      "每一个合成的职业工作单元定义为：",
+      "$$\\mathcal{W} = (q, \\mathcal{F}, \\mathcal{R})",
+      "\\cup \\mathcal{F}^{\\mathrm{syn}}$$",
+      "每次构造由四元组合成请求 $c = (\\iota, \\omega)$ 驱动。",
+      "",
+    ].join("\n");
+    await using screen = await render(markdownPreview(false, initial));
+
+    expect(screen.container.querySelectorAll(".katex")).toHaveLength(0);
+    expect(screen.container.textContent).toContain("$c = (\\iota, \\omega)$");
+
+    await act(async () => {
+      await persistClientSettingsPatch({ mathRenderingEnabled: true }, async () => undefined);
+    });
+
+    await vi.waitFor(() => {
+      expect(screen.container.querySelectorAll(".katex").length).toBeGreaterThanOrEqual(2);
+    });
+    expect(state.writeFile).not.toHaveBeenCalled();
+
+    const inlineNode = screen.container.querySelector<HTMLElement>(".markdown-doc-math-inline")!;
+    expect(inlineNode).not.toBeNull();
+    await userEvent.click(inlineNode);
+
+    const inlineInput = screen.getByRole("textbox", { name: "Inline equation" });
+    await expect.element(inlineInput).toBeVisible();
+    expect(screen.container.querySelector('[data-testid="markdown-bubble-toolbar"]')).toBeNull();
+
+    await userEvent.clear(inlineInput);
+    await userEvent.type(inlineInput, "c = (\\alpha, \\beta){Enter}");
+
+    await expect.element(inlineInput).not.toBeInTheDocument();
+    await vi.waitFor(() => {
+      expect(screen.container.querySelectorAll(".katex").length).toBeGreaterThanOrEqual(2);
+    });
+
+    const blockNode = screen.container.querySelector<HTMLElement>(".markdown-doc-math-block")!;
+    expect(blockNode).not.toBeNull();
+    await userEvent.click(blockNode);
+
+    const blockTextarea = screen.getByRole("textbox", { name: "Display equation" });
+    await expect.element(blockTextarea).toBeVisible();
+    await userEvent.clear(blockTextarea);
+    await userEvent.type(blockTextarea, "E = mc^2");
+    await userEvent.click(screen.getByRole("button", { name: "Done" }));
+
+    await expect.element(blockTextarea).not.toBeInTheDocument();
+    await userEvent.keyboard(
+      isMacPlatform(navigator.platform) ? "{Meta>}s{/Meta}" : "{Control>}s{/Control}",
+    );
+
+    await vi.waitFor(() => expect(state.writeFile).toHaveBeenCalledTimes(1));
+    const saved = state.writeFile.mock.calls[0]?.[0]?.input?.contents as string;
+    expect(saved).toContain("$$E = mc^2$$");
+    expect(saved).toContain("$c = (\\alpha, \\beta)$");
+  });
+
+  it("renders math in read-only Markdown previews without entering edit mode on click", async () => {
+    using _settings = setup();
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, mathRenderingEnabled: true });
+    await using screen = await render(markdownPreview(true, "Read-only $x^2$ preview.\n"));
+
+    await vi.waitFor(() => {
+      expect(screen.container.querySelectorAll(".katex")).toHaveLength(1);
+    });
+
+    const inlineNode = screen.container.querySelector<HTMLElement>(".markdown-doc-math-inline")!;
+    await userEvent.click(inlineNode);
+    expect(screen.container.querySelector("[data-math-editor-control]")).toBeNull();
   });
 });

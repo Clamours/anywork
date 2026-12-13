@@ -97,7 +97,7 @@ describe("OfficeRuntimeService path resolution", () => {
 
 describe("OfficeRuntimeService lifecycle, skills, and containment", () => {
   it.effect(
-    "projects bundled Office skills without overwriting user-owned skills and removes cleanly",
+    "projects bundled Office skills to ~/.claude and ~/.agents only without overwriting user-owned skills and removes cleanly",
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -105,6 +105,7 @@ describe("OfficeRuntimeService lifecycle, skills, and containment", () => {
         const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-office-skills-" });
         const claudeRoot = path.join(tmp, ".claude", "skills");
         const agentsRoot = path.join(tmp, ".agents", "skills");
+        const codexRoot = path.join(tmp, ".codex", "skills");
 
         // Pre-create a user-authored office-pptx skill without T3's ownership marker.
         const userOwnedPptx = path.join(claudeRoot, "office-pptx");
@@ -112,12 +113,13 @@ describe("OfficeRuntimeService lifecycle, skills, and containment", () => {
         yield* fs.writeFileString(path.join(userOwnedPptx, "SKILL.md"), "# My custom PPTX skill\n");
 
         const serviceLayer = layerWithOptions({
-          personalProjectionRoots: [claudeRoot, agentsRoot],
           uvCandidates: [],
           libreOfficeCandidates: [],
+          bundledArchivePath: null,
         }).pipe(
+          Layer.provide(Layer.succeed(HostProcess.HomeDirectory, tmp)),
           Layer.provide(OsSandboxService.layerWithOptions({ policyMode: "off" })),
-          Layer.provide(ServerConfig.layerTest(tmp, { prefix: "t3-office-skills-base-" })),
+          Layer.provideMerge(ServerConfig.layerTest(tmp, { prefix: "t3-office-skills-base-" })),
         );
 
         yield* Effect.gen(function* () {
@@ -129,15 +131,43 @@ describe("OfficeRuntimeService lifecycle, skills, and containment", () => {
           const installed = yield* runtime.installSkills();
           expect(installed.skills.installed).toBe(true);
           expect(installed.skills.skippedUserOwned).toEqual([userOwnedPptx]);
+          expect(
+            installed.skills.projectedPaths.every(
+              (projected) => !projected.startsWith(`${codexRoot}${path.sep}`),
+            ),
+          ).toBe(true);
 
           // User-authored skill must remain completely untouched.
           const preserved = yield* fs.readFileString(path.join(userOwnedPptx, "SKILL.md"));
           expect(preserved).toBe("# My custom PPTX skill\n");
 
-          // Managed projections exist in agentsRoot for all 4 slugs.
+          // Managed projections exist in agentsRoot (and non-custom claudeRoot) only, never codexRoot.
           for (const slug of ["office-pptx", "office-docx", "office-xlsx", "office-pdf"]) {
             expect(yield* fs.exists(path.join(agentsRoot, slug, "SKILL.md"))).toBe(true);
+            expect(yield* fs.exists(path.join(codexRoot, slug))).toBe(false);
           }
+
+          // Respect disabledBundledSkills from plugins/registry.json when syncing and inspecting status.
+          const serverConfig = yield* ServerConfig.ServerConfig;
+          yield* fs.makeDirectory(path.join(serverConfig.stateDir, "plugins"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(serverConfig.stateDir, "plugins", "registry.json"),
+            JSON.stringify({
+              version: 1,
+              packages: [],
+              disabledPersonalSkills: [],
+              disabledBundledSkills: ["office-pptx"],
+            }),
+          );
+          const afterDisableSync = yield* runtime.installSkills();
+          expect(afterDisableSync.skills.installed).toBe(true);
+          expect(yield* fs.exists(path.join(agentsRoot, "office-pptx"))).toBe(false);
+          expect(
+            yield* fs.exists(
+              path.join(serverConfig.stateDir, "office-skills", "office-pptx", "SKILL.md"),
+            ),
+          ).toBe(true);
+          expect(yield* fs.exists(path.join(userOwnedPptx, "SKILL.md"))).toBe(true);
 
           // Reverse state: removeSkills deletes managed projections while keeping user-owned skill.
           const removed = yield* runtime.removeSkills();
@@ -201,6 +231,17 @@ describe("OfficeRuntimeService lifecycle, skills, and containment", () => {
             runtime.checkDocument({ workspaceRoot: workspace, documentPath: "../outside.pptx" }),
           );
           expect(traversalErr.code).toBe("path_out_of_bounds");
+
+          const insideDoc = path.join(workspace, "inside.pptx");
+          yield* fs.writeFileString(insideDoc, "stub");
+          const originalTraversalErr = yield* Effect.flip(
+            runtime.checkDocument({
+              workspaceRoot: workspace,
+              documentPath: "inside.pptx",
+              originalPath: "../outside.pptx",
+            }),
+          );
+          expect(originalTraversalErr.code).toBe("path_out_of_bounds");
 
           const symlinkErr = yield* Effect.flip(
             runtime.renderDocumentPreview({
@@ -490,8 +531,24 @@ describe("OfficeRuntimeService lifecycle, skills, and containment", () => {
           const env = yield* runtime.getRuntimeEnvironment();
           expect(env.ANYWORK_OFFICE_PYTHON).toBe(after.python.pythonPath);
 
-          // 2. Removing skills must stay removed across repeat startups when archive hash matches.
+          // 2. When scripts version bumps on repeat startup, already-installed managed skills refresh automatically.
+          const scriptsVersionMarker = path.join(
+            baseDir,
+            "runtimes",
+            "office",
+            "scripts",
+            ".scripts-version",
+          );
+          const projectedDocxSkill = path.join(agentsRoot, "office-docx", "SKILL.md");
+          yield* fs.writeFileString(scriptsVersionMarker, "0.0.1\n");
+          yield* fs.writeFileString(projectedDocxSkill, "# stale skill\n");
+          yield* runtime.ensureBundledRuntimeOnStartup();
+          const refreshedSkill = yield* fs.readFileString(projectedDocxSkill);
+          expect(refreshedSkill).toContain("# Word (.docx) Workflow");
+
+          // 3. Removing skills must stay removed across repeat startups even if scripts refresh.
           yield* runtime.removeSkills();
+          yield* fs.writeFileString(scriptsVersionMarker, "0.0.1\n");
           yield* runtime.ensureBundledRuntimeOnStartup();
           const afterRepeat = yield* runtime.getStatus();
           expect(afterRepeat.python.ready).toBe(true);
@@ -745,6 +802,302 @@ print(json.dumps({"ok": True}))
         expect(pdfInspectHelp.stdout).toContain("--pages");
         expect(pdfInspectHelp.stdout).toContain("--detail");
         expect(pdfInspectHelp.stdout).toContain("--output");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "validates and repairs DOCX order/widths/comments/redlines, PPTX image ratios, and XLSX formula audits",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ooxml-audits-" });
+        const ooxmlPath = path.join(tmp, OOXML_TOOL_SCRIPT_NAME);
+        yield* fs.writeFileString(ooxmlPath, OOXML_TOOL_SCRIPT);
+
+        const runPy = (args: ReadonlyArray<string>) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const handle = yield* spawner.spawn(
+                ChildProcess.make("python3", [...args], { stdout: "pipe", stderr: "pipe" }),
+              );
+              const [stdout, stderr] = yield* Effect.all(
+                [
+                  handle.stdout.pipe(
+                    Stream.decodeText(),
+                    Stream.runFold(
+                      () => "",
+                      (a, b) => a + b,
+                    ),
+                  ),
+                  handle.stderr.pipe(
+                    Stream.decodeText(),
+                    Stream.runFold(
+                      () => "",
+                      (a, b) => a + b,
+                    ),
+                  ),
+                ],
+                { concurrency: "unbounded" },
+              );
+              const code = Number(yield* handle.exitCode);
+              return { code, stdout, stderr };
+            }),
+          );
+
+        const auditRes = yield* runPy([
+          "-c",
+          `
+import json, pathlib, struct, subprocess, sys, zipfile
+
+ooxml = sys.argv[1]
+tmp = pathlib.Path(sys.argv[2])
+
+def run_tool(*args, expect_ok=True):
+    proc = subprocess.run([sys.executable, ooxml, *args], capture_output=True, text=True)
+    if expect_ok:
+        assert proc.returncode == 0, f"cmd={args} rc={proc.returncode} err={proc.stderr} out={proc.stdout}"
+    return proc.returncode, json.loads(proc.stdout)
+
+# Build minimal valid 200x100 PNG header (2:1 aspect ratio)
+png_200x100 = b"\\x89PNG\\r\\n\\x1a\\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">IIBBBBB", 200, 100, 8, 2, 0, 0, 0) + b"\\x00" * 16
+
+# 1. DOCX fixture with out-of-order rPr/pPr/sectPr/body, tcW mismatch (with gridSpan & pct),
+#    distorted image, and zero-margin middle body section.
+bad_docx = tmp / "bad.docx"
+with zipfile.ZipFile(bad_docx, "w") as zf:
+    zf.writestr("[Content_Types].xml", '''<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>''')
+    zf.writestr("_rels/.rels", '''<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>''')
+    zf.writestr("word/_rels/document.xml.rels", '''<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/img1.png"/>
+</Relationships>''')
+    zf.writestr("word/media/img1.png", png_200x100)
+    zf.writestr("word/document.xml", '''<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+            xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+            xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+            xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+  <w:body>
+    <w:p>
+      <w:pPr><w:jc w:val="left"/><w:keepNext/><w:pStyle w:val="Heading1"/><w:rPr><w:b/><w:del w:id="1" w:author="Alice" w:date="2026-01-01T00:00:00Z"/></w:rPr><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="0" w:bottom="0" w:left="0" w:right="0"/></w:sectPr></w:pPr>
+      <w:r><w:t>Cover</w:t></w:r>
+    </w:p>
+    <w:p>
+      <w:pPr><w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="0" w:bottom="0" w:left="0" w:right="0"/></w:sectPr></w:pPr>
+      <w:r><w:t>Body section with zero margins</w:t></w:r>
+    </w:p>
+    <w:tbl>
+      <w:tblPr><w:tblW w:w="6000" w:type="dxa"/></w:tblPr>
+      <w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>
+      <w:tr>
+        <w:tc><w:tcPr><w:tcW w:w="3000" w:type="dxa"/><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>Spanned</w:t></w:r></w:p></w:tc>
+        <w:tc><w:tcPr><w:tcW w:w="2500" w:type="pct"/></w:tcPr><w:p><w:r><w:t>Pct untouched</w:t></w:r></w:p></w:tc>
+      </w:tr>
+    </w:tbl>
+    <w:p><w:r><w:drawing><wp:inline><wp:extent cx="1000000" cy="1000000"/><a:graphic><a:graphicData><pic:pic><pic:blipFill><a:blip r:embed="rId1"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>
+    <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:headerReference w:type="default" r:id="rId1"/><w:pgMar w:top="1440" w:bottom="1440" w:left="1440" w:right="1440"/></w:sectPr>
+    <w:p><w:r><w:t>Paragraph illegally after sectPr</w:t></w:r></w:p>
+  </w:body>
+</w:document>''')
+
+rc, bad_val = run_tool("validate", str(bad_docx))
+assert not bad_val["valid"]
+assert any("<w:sectPr> must be the last child" in e for e in bad_val["errors"]), bad_val["errors"]
+assert any("inside <w:pPr>" in e for e in bad_val["errors"]), bad_val["errors"]
+assert any("<w:del> appears after <w:b> inside <w:rPr>" in e for e in bad_val["errors"]), bad_val["errors"]
+assert any("<w:headerReference> appears after <w:pgSz> inside <w:sectPr>" in e for e in bad_val["errors"]), bad_val["errors"]
+assert any("tcW=3000 differs from gridCol sum=4000" in w for w in bad_val["warnings"]), bad_val["warnings"]
+assert any("display ratio 1.00 != pixel ratio 2.00" in w for w in bad_val["warnings"]), bad_val["warnings"]
+assert any("section[2] has near-zero margins" in w for w in bad_val["warnings"]), bad_val["warnings"]
+
+# 2. --original baseline suppresses pre-existing order errors & warnings cleanly.
+_, base_val = run_tool("validate", str(bad_docx), "--original", str(bad_docx))
+assert base_val["valid"], base_val
+assert base_val["stats"]["baselineSuppressed"] >= 4
+
+# 3. fix-order repairs element order, body sectPr tail, and dxa tcW while leaving pct alone.
+unpacked = tmp / "docx_unpacked"
+run_tool("unpack", str(bad_docx), str(unpacked))
+_, fix_out = run_tool("fix-order", str(unpacked))
+assert fix_out["orderFixes"] >= 3 and fix_out["bodySectPrFixes"] == 1 and fix_out["tableWidthFixes"] == 1, fix_out
+
+# Add a top-level comment and threaded reply across all 6 comment parts.
+_, c0 = run_tool("comment", str(unpacked), "Please check clause 2", "--author", "Alice")
+assert c0["commentId"] == 0 and "<w:commentRangeStart w:id=\\"0\\"/>" in c0["anchorSnippet"]
+_, c1 = run_tool("comment", str(unpacked), "Agreed", "--author", "Bob", "--parent", "0")
+assert c1["commentId"] == 1 and c1["parentId"] == 0
+
+fixed_docx = tmp / "fixed.docx"
+run_tool("pack", str(unpacked), str(fixed_docx))
+_, fixed_val = run_tool("validate", str(fixed_docx), "--strict")
+assert fixed_val["valid"], fixed_val
+assert not any("tcW=" in w for w in fixed_val["warnings"]), fixed_val["warnings"]
+assert not any("commentsExtended" in w for w in fixed_val["warnings"]), fixed_val["warnings"]
+assert 'w:w="2500" w:type="pct"' in (unpacked / "word/document.xml").read_text(encoding="utf-8")
+
+# 4. Redline author audit: tracked change passes; untracked change fails.
+orig_red = tmp / "orig_red.docx"
+good_red = tmp / "good_red.docx"
+bad_red = tmp / "bad_red.docx"
+def write_simple_docx(dest, body_xml):
+    with zipfile.ZipFile(dest, "w") as zf:
+        zf.writestr("[Content_Types].xml", '''<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>''')
+        zf.writestr("_rels/.rels", '''<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>''')
+        zf.writestr("word/document.xml", f'''<?xml version="1.0" encoding="UTF-8"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body_xml}</w:body></w:document>''')
+
+write_simple_docx(orig_red, "<w:p><w:r><w:t>Fee is 100.</w:t></w:r></w:p>")
+write_simple_docx(
+    good_red,
+    '<w:p><w:r><w:t xml:space="preserve">Fee is </w:t></w:r>'
+    '<w:del w:id="1" w:author="Alice" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>100</w:delText></w:r></w:del>'
+    '<w:ins w:id="2" w:author="Alice" w:date="2026-01-01T00:00:00Z"><w:r><w:t>200</w:t></w:r></w:ins>'
+    '<w:r><w:t>.</w:t></w:r></w:p>',
+)
+write_simple_docx(bad_red, "<w:p><w:r><w:t>Cost is 100.</w:t></w:r></w:p>")
+_, good_red_val = run_tool("validate", str(good_red), "--original", str(orig_red), "--author", "Alice", "--strict")
+assert good_red_val["valid"], good_red_val
+rc_bad, bad_red_val = run_tool("validate", str(bad_red), "--original", str(orig_red), "--author", "Alice", "--strict", expect_ok=False)
+assert rc_bad == 1 and not bad_red_val["valid"]
+assert any("Untracked edit" in e for e in bad_red_val["errors"]), bad_red_val["errors"]
+
+# 5. PPTX image aspect-ratio check respects a:srcRect crops and flags distorted pictures.
+pptx_img = tmp / "imgs.pptx"
+with zipfile.ZipFile(pptx_img, "w") as zf:
+    zf.writestr("[Content_Types].xml", '''<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Default Extension="png" ContentType="image/png"/>
+  <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
+  <Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>
+</Types>''')
+    zf.writestr("_rels/.rels", '''<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/>
+</Relationships>''')
+    zf.writestr("ppt/presentation.xml", '''<?xml version="1.0" encoding="UTF-8"?>
+<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+</p:presentation>''')
+    zf.writestr("ppt/_rels/presentation.xml.rels", '''<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+</Relationships>''')
+    zf.writestr("ppt/slides/_rels/slide1.xml.rels", '''<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/banner.png"/>
+</Relationships>''')
+    zf.writestr("ppt/media/banner.png", png_200x100)
+    zf.writestr("ppt/slides/slide1.xml", '''<?xml version="1.0" encoding="UTF-8"?>
+<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"
+       xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"
+       xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <p:cSld><p:spTree>
+    <p:pic>
+      <p:blipFill><a:blip r:embed="rId1"/><a:srcRect l="25000" r="25000"/></p:blipFill>
+      <p:spPr><a:xfrm><a:ext cx="1000000" cy="1000000"/></a:xfrm></p:spPr>
+    </p:pic>
+    <p:pic>
+      <p:blipFill><a:blip r:embed="rId1"/></p:blipFill>
+      <p:spPr><a:xfrm><a:ext cx="1000000" cy="1000000"/></a:xfrm></p:spPr>
+    </p:pic>
+  </p:spTree></p:cSld>
+</p:sld>''')
+_, pptx_val = run_tool("validate", str(pptx_img), "--strict")
+assert pptx_val["valid"]
+assert len(pptx_val["warnings"]) == 1 and "picture[2]" in pptx_val["warnings"][0], pptx_val["warnings"]
+
+# 6. XLSX static formula compatibility, header ref, column outlier, and empty chart audit.
+xlsx_file = tmp / "audit.xlsx"
+with zipfile.ZipFile(xlsx_file, "w") as zf:
+    zf.writestr("[Content_Types].xml", '''<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+  <Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>
+  <Override PartName="/xl/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>
+</Types>''')
+    zf.writestr("_rels/.rels", '''<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>''')
+    zf.writestr("xl/workbook.xml", '''<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Model" sheetId="1" r:id="rId1"/></sheets>
+</workbook>''')
+    zf.writestr("xl/_rels/workbook.xml.rels", '''<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>
+</Relationships>''')
+    zf.writestr("xl/sharedStrings.xml", '''<?xml version="1.0" encoding="UTF-8"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="1" uniqueCount="1">
+  <si><t>Revenue</t></si>
+</sst>''')
+    zf.writestr("xl/worksheets/sheet1.xml", '''<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>0</v></c></row>
+    <row r="2"><c r="A2"><v>10</v></c><c r="B2"><v>2</v></c><c r="C2"><f>A2*B2</f></c></row>
+    <row r="3"><c r="A3"><v>20</v></c><c r="B3"><v>3</v></c><c r="C3"><f>A3*B3</f></c></row>
+    <row r="4"><c r="A4"><v>30</v></c><c r="B4"><v>4</v></c><c r="C4"><f>A4+999</f></c></row>
+    <row r="5"><c r="A5"><v>40</v></c><c r="B5"><v>5</v></c><c r="C5"><f>A5*B5</f></c></row>
+    <row r="6"><c r="A6"><v>50</v></c><c r="B6"><v>6</v></c><c r="C6"><f>A6*B6</f></c></row>
+    <row r="7"><c r="C7"><f>SUM(C2:C6)</f></c><c r="D7"><f>SUM(A1:A6)</f></c></row>
+    <row r="8">
+      <c r="D8"><f>XLOOKUP(A2,A2:A6,B2:B6)</f></c>
+      <c r="E8"><f>TEXTJOIN(",",TRUE,A2:A6)</f></c>
+      <c r="F8"><f>_xlfn.TEXTJOIN(",",TRUE,A2:A6)</f></c>
+      <c r="G8"><f>MATCH(TRUE(),A2:A6>25,0)</f></c>
+    </row>
+  </sheetData>
+</worksheet>''')
+    zf.writestr("xl/charts/chart1.xml", '''<?xml version="1.0" encoding="UTF-8"?>
+<c:chartSpace xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+  <c:chart><c:plotArea><c:barChart><c:ser/></c:barChart></c:plotArea></c:chart>
+</c:chartSpace>''')
+
+_, xlsx_val = run_tool("validate", str(xlsx_file), "--strict")
+assert xlsx_val["valid"], xlsx_val
+warns = xlsx_val["warnings"]
+assert any("Model!D8" in w and "XLOOKUP" in w for w in warns), warns
+assert any("Model!E8" in w and "TEXTJOIN" in w and "_xlfn." in w for w in warns), warns
+assert not any("Model!F8" in w for w in warns), warns
+assert any("Model!G8" in w and "implicit array" in w for w in warns), warns
+assert any("Model!D7" in w and "header cell A1" in w for w in warns), warns
+assert any("Model!C4" in w and "differs from dominant column C" in w for w in warns), warns
+assert not any("Model!C7" in w for w in warns), warns
+assert any("xl/charts/chart1.xml" in w and "series[1]" in w for w in warns), warns
+print(json.dumps({"ok": True}))
+`,
+          ooxmlPath,
+          tmp,
+        ]);
+        assert.strictEqual(auditRes.code, 0, auditRes.stderr);
+        expect(JSON.parse(auditRes.stdout).ok).toBe(true);
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

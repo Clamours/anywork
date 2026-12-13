@@ -14,7 +14,6 @@ import { m } from "~/i18n/messages";
 import {
   ChevronDownIcon,
   ChevronUpIcon,
-  CropIcon,
   MinusIcon,
   PlusIcon,
   SearchIcon,
@@ -23,6 +22,7 @@ import {
 import { Button } from "~/components/ui/button";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "~/components/ui/input-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn } from "~/lib/utils";
 import { observeResize } from "~/lib/observeResize";
 import {
@@ -32,11 +32,29 @@ import {
   FileSurfaceNotice,
 } from "./fileSurfaceChrome";
 import type { OfficeSelectionPayload } from "./office/officeEditBridge";
-import { RegionSelectOverlay } from "./office/RegionSelectOverlay";
-import { formatOfficeEditRequestSnippet } from "./office/officeSelectionAnchor.logic";
+import {
+  buildExcerptPreview,
+  buildPdfGroundingContext,
+  nextOfficeEditRequestId,
+  OFFICE_EDIT_SECTION_TITLE,
+  type OfficeStagedEditRequest,
+} from "./office/officeEditRequest.logic";
+import { OfficeEditQueueDock } from "./office/OfficeEditQueueDock";
+import type { OfficeOverlayRect } from "./office/officeSelectionAnchor.logic";
+import {
+  OfficeSelectionEditBar,
+  type OfficeSelectionSubmitOptions,
+} from "./office/OfficeSelectionEditBar";
+import { useOfficeEditQueue } from "./office/useOfficeEditQueue";
 import { readBoundedDocument } from "./readBoundedDocument";
 import { previewErrorText } from "./previewFailureMessages";
 import { openPdf } from "./pdfDocument";
+import {
+  capturePdfTextSelection,
+  computePdfFocusedScrollTop,
+  projectPdfFragmentsToViewport,
+  type PdfTextSelectionSnapshot,
+} from "./pdfSelection.logic";
 import {
   currentPdfPage,
   pdfFindIncludes,
@@ -174,9 +192,128 @@ function PdfPage(props: {
   );
 }
 
+/** Renders preserved active selection highlight and persistent dashed staged edit markers on a single PDF page. */
+function PdfPageSelectionOverlays(props: {
+  readonly pageIndex: number;
+  readonly pageWidth: number;
+  readonly pageHeight: number;
+  readonly activeFragments: ReadonlyArray<OfficeOverlayRect> | null;
+  readonly stagedItems: ReadonlyArray<OfficeStagedEditRequest>;
+  readonly activeItemId: string | null;
+  readonly onFocusItem: (item: OfficeStagedEditRequest) => void;
+}) {
+  const hasActive = props.activeFragments !== null && props.activeFragments.length > 0;
+  const pageStagedEntries = props.stagedItems.flatMap((item, index) => {
+    if (item.anchor.kind !== "pdf") return [];
+    const group = item.anchor.pageFragments.find((entry) => entry.pageIndex === props.pageIndex);
+    if (!group || group.rects.length === 0) return [];
+    const isFirstPageOfItem = item.anchor.pageFragments[0]?.pageIndex === props.pageIndex;
+    return [{ item, index, rects: group.rects, isFirstPageOfItem }];
+  });
+
+  if (!hasActive && pageStagedEntries.length === 0) return null;
+
+  return (
+    <div style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
+      {hasActive
+        ? props.activeFragments!.map((frag) => (
+            <div
+              key={`active:${Math.round(frag.left * 1000)}:${Math.round(frag.top * 1000)}:${Math.round(frag.width * 1000)}:${Math.round(frag.height * 1000)}`}
+              aria-hidden="true"
+              data-testid="pdf-active-selection-highlight"
+              style={{
+                position: "absolute",
+                left: frag.left * props.pageWidth,
+                top: frag.top * props.pageHeight,
+                width: frag.width * props.pageWidth,
+                height: frag.height * props.pageHeight,
+                backgroundColor: "rgba(59, 130, 246, 0.25)",
+                borderRadius: 2,
+                pointerEvents: "none",
+              }}
+            />
+          ))
+        : null}
+      {pageStagedEntries.map(({ item, index, rects, isFirstPageOfItem }) => {
+        const isActive = item.id === props.activeItemId;
+        const first = rects[0]!;
+        let badgeRight = (first.left + first.width) * props.pageWidth;
+        let badgeTop = first.top * props.pageHeight;
+        for (const frag of rects) {
+          const top = frag.top * props.pageHeight;
+          const right = (frag.left + frag.width) * props.pageWidth;
+          if (top < badgeTop + 4 && right > badgeRight) {
+            badgeRight = right;
+          }
+        }
+        return (
+          <div key={item.id} data-testid="pdf-staged-highlight">
+            {rects.map((frag) => (
+              <div
+                key={`${item.id}:${Math.round(frag.left * 1000)}:${Math.round(frag.top * 1000)}:${Math.round(frag.width * 1000)}:${Math.round(frag.height * 1000)}`}
+                style={{
+                  position: "absolute",
+                  left: frag.left * props.pageWidth,
+                  top: frag.top * props.pageHeight,
+                  width: frag.width * props.pageWidth,
+                  height: frag.height * props.pageHeight,
+                  border: isActive
+                    ? "1.5px dashed rgba(37, 99, 235, 0.9)"
+                    : "1px dashed rgba(37, 99, 235, 0.55)",
+                  backgroundColor: isActive
+                    ? "rgba(59, 130, 246, 0.12)"
+                    : "rgba(59, 130, 246, 0.05)",
+                  borderRadius: 2,
+                  boxSizing: "border-box",
+                  pointerEvents: "none",
+                }}
+              />
+            ))}
+            {isFirstPageOfItem ? (
+              <button
+                type="button"
+                data-testid="pdf-staged-badge"
+                aria-label={item.instruction}
+                onMouseDown={(event) => event.stopPropagation()}
+                onPointerDown={(event) => event.stopPropagation()}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  props.onFocusItem(item);
+                }}
+                style={{
+                  position: "absolute",
+                  left: Math.min(Math.max(0, props.pageWidth - 14), badgeRight + 4),
+                  top: Math.max(0, badgeTop - 8),
+                  width: 18,
+                  height: 18,
+                  borderRadius: 9999,
+                  border: "1.5px solid #ffffff",
+                  backgroundColor: isActive ? "#2563eb" : "#3b82f6",
+                  color: "#ffffff",
+                  fontSize: 10,
+                  fontWeight: 600,
+                  lineHeight: "15px",
+                  textAlign: "center",
+                  padding: 0,
+                  cursor: "pointer",
+                  pointerEvents: "auto",
+                  boxShadow: "0 2px 6px rgba(0, 0, 0, 0.2)",
+                }}
+              >
+                {index + 1}
+              </button>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function PdfViewer(props: {
   src: string;
   title: string;
+  filePath?: string | undefined;
   positionKey?: string;
   initialView?: PdfViewState;
   onViewChange?: (view: PdfViewState) => void;
@@ -184,7 +321,9 @@ export default function PdfViewer(props: {
   onSendSelectionToChat?: ((payload: OfficeSelectionPayload) => void) | undefined;
 }) {
   const gt = useGT();
-  const [freeSelectMode, setFreeSelectMode] = useState(false);
+  const hasChatBridge = Boolean(props.onSendSelectionToChat);
+  const resolvedFilePath = props.filePath ?? props.title;
+  const fileName = resolvedFilePath.split(/[\\/]/).at(-1) || props.title;
   const [savedPosition] = useState(() =>
     props.positionKey === undefined ? undefined : positions.get(props.positionKey),
   );
@@ -199,14 +338,25 @@ export default function PdfViewer(props: {
   const [pageWidth, setPageWidth] = useState(612);
   const [viewport, setViewport] = useState({ width: 600, height: 800 });
   const [scrollTop, setScrollTop] = useState(0);
+  const [scrollLeft, setScrollLeft] = useState(0);
   const [query, setQuery] = useState("");
   const [matches, setMatches] = useState<number[]>([]);
   const [finding, setFinding] = useState(false);
   const [findError, setFindError] = useState<string | null>(null);
   const [match, setMatch] = useState(0);
+  const [activeSelectionState, setActiveSelectionState] = useState<{
+    readonly pdf: PDFDocumentProxy;
+    readonly snapshot: PdfTextSelectionSnapshot;
+  } | null>(null);
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const [isBarExpanded, setIsBarExpanded] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
   const find = useRef<HTMLInputElement>(null);
   const zoomAnchor = useRef<{ page: number; offset: number; width: number } | null>(null);
+  const isDraggingRef = useRef(false);
+  const isBarExpandedRef = useRef(false);
+  const queue = useOfficeEditQueue(props.onSendSelectionToChat);
   const initialPage = initialView.page;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Own the PDF fetch, load timeout, and pdf.js document task across source changes, retries, and unmounts.
   useEffect(() => {
@@ -310,6 +460,7 @@ export default function PdfViewer(props: {
       left: initialView.left,
     });
     setScrollTop(node.scrollTop);
+    setScrollLeft(node.scrollLeft);
     saveView(node);
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Restore the saved PDF scroll position after the loaded document's page layout commits.
@@ -398,6 +549,190 @@ export default function PdfViewer(props: {
       clearTimeout(timer);
     };
   }, [pdf, query]);
+
+  const activeSelection =
+    pdf !== null && activeSelectionState !== null && activeSelectionState.pdf === pdf
+      ? activeSelectionState.snapshot
+      : null;
+
+  const clearNativeSelectionInScroll = useStableCallback(() => {
+    const scrollEl = scroll.current;
+    const selection = window.getSelection();
+    if (!scrollEl || !selection || selection.rangeCount === 0) return;
+    const range = selection.getRangeAt(0);
+    if (scrollEl.contains(range.startContainer) && scrollEl.contains(range.endContainer)) {
+      selection.removeAllRanges();
+    }
+  });
+
+  const syncNativeSelection = useStableCallback(() => {
+    if (!hasChatBridge || !pdf || isBarExpandedRef.current) return;
+    const scrollEl = scroll.current;
+    if (!scrollEl) return;
+    const next = capturePdfTextSelection(scrollEl, window.getSelection());
+    if (next === null) {
+      setActiveSelectionState(null);
+      setDismissedKey(null);
+      return;
+    }
+    setActiveSelectionState((current) =>
+      current !== null && current.pdf === pdf && current.snapshot.key === next.key
+        ? current
+        : { pdf, snapshot: next },
+    );
+    setDismissedKey((prev) => (prev === next.key ? prev : null));
+  });
+
+  // Track pointer drags and native text selections on the PDF pages so the floating edit bar
+  // waits until pointer release and stays anchored while the user types in its input.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribe to pointer drag and document selectionchange listeners for the PDF text layer.
+  useEffect(() => {
+    if (!hasChatBridge || !pdf) return;
+    const scrollEl = scroll.current;
+    if (!scrollEl) return;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        target.closest('[data-testid="pdf-staged-badge"]') !== null
+      ) {
+        return;
+      }
+      isDraggingRef.current = true;
+      setIsDragging(true);
+    };
+
+    const handlePointerEnd = () => {
+      if (!isDraggingRef.current) return;
+      isDraggingRef.current = false;
+      setIsDragging(false);
+      syncNativeSelection();
+    };
+
+    const handleSelectionChange = () => {
+      if (isDraggingRef.current || isBarExpandedRef.current) return;
+      syncNativeSelection();
+    };
+
+    scrollEl.addEventListener("pointerdown", handlePointerDown, true);
+    window.addEventListener("pointerup", handlePointerEnd, true);
+    window.addEventListener("pointercancel", handlePointerEnd, true);
+    document.addEventListener("selectionchange", handleSelectionChange);
+    return () => {
+      isDraggingRef.current = false;
+      scrollEl.removeEventListener("pointerdown", handlePointerDown, true);
+      window.removeEventListener("pointerup", handlePointerEnd, true);
+      window.removeEventListener("pointercancel", handlePointerEnd, true);
+      document.removeEventListener("selectionchange", handleSelectionChange);
+    };
+  }, [hasChatBridge, pdf, syncNativeSelection]);
+
+  const handleBarExpandedChange = useStableCallback((next: boolean) => {
+    isBarExpandedRef.current = next;
+    setIsBarExpanded(next);
+  });
+
+  const handleDismissSelectionBar = useStableCallback(() => {
+    isBarExpandedRef.current = false;
+    setIsBarExpanded(false);
+    if (activeSelection) {
+      setDismissedKey(activeSelection.key);
+    }
+    setActiveSelectionState(null);
+  });
+
+  const handleFocusStagedItem = useStableCallback(
+    (item: OfficeStagedEditRequest, options?: { readonly openList?: boolean }) => {
+      queue.setActiveItemId(item.id);
+      if (options?.openList) queue.setListOpen(true);
+      if (item.anchor.kind !== "pdf") return;
+      const node = scroll.current;
+      if (!node) return;
+      const targetTop = computePdfFocusedScrollTop({
+        anchor: item.anchor,
+        offsets,
+        ratios,
+        pageWidth: width,
+        viewportHeight: viewport.height,
+      });
+      node.scrollTo({ top: targetTop });
+    },
+  );
+
+  const handleBadgeClick = useStableCallback((item: OfficeStagedEditRequest) => {
+    handleFocusStagedItem(item, { openList: true });
+  });
+
+  const handleSubmitSelectionEdit = useStableCallback(
+    async (instruction: string, options: OfficeSelectionSubmitOptions) => {
+      const selection = activeSelection;
+      if (!selection) return;
+
+      const { rangeLabel, groundingContext } = buildPdfGroundingContext({
+        page: selection.startPage,
+        endPage: selection.endPage,
+        selectedText: selection.selectedText,
+        before: selection.before,
+        after: selection.after,
+      });
+
+      const locationBadge = gt("Page {page}", {
+        page:
+          selection.endPage > selection.startPage
+            ? `${selection.startPage}–${selection.endPage}`
+            : String(selection.startPage),
+      });
+
+      const stagedItem: OfficeStagedEditRequest = {
+        id: nextOfficeEditRequestId("pdf"),
+        kind: "pdf",
+        filePath: resolvedFilePath,
+        fileName,
+        sectionTitle: OFFICE_EDIT_SECTION_TITLE.pdf,
+        locationBadge,
+        rangeLabel,
+        excerptPreview: buildExcerptPreview(selection.selectedText, locationBadge),
+        instruction,
+        groundingContext,
+        startIndex: selection.startIndex,
+        endIndex: selection.endIndex,
+        anchor: {
+          kind: "pdf",
+          page: selection.startPage,
+          ...(selection.endPage > selection.startPage ? { endPage: selection.endPage } : {}),
+          pageFragments: selection.pageFragments,
+        },
+      };
+
+      queue.addItem(stagedItem, { sendImmediately: options.sendImmediately });
+      clearNativeSelectionInScroll();
+    },
+  );
+
+  const showSelectionBar =
+    hasChatBridge &&
+    activeSelection !== null &&
+    activeSelection.key !== dismissedKey &&
+    !isDragging;
+
+  const projectedAnchor =
+    showSelectionBar && activeSelection
+      ? projectPdfFragmentsToViewport({
+          pageFragments: activeSelection.pageFragments,
+          offsets,
+          ratios,
+          pageWidth: width,
+          viewportWidth: viewport.width,
+          viewportHeight: viewport.height,
+          scrollTop,
+          scrollLeft,
+        })
+      : null;
+
+  const showPreservedSelectionHighlight = isBarExpanded && activeSelection !== null;
+
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <div className="@container flex min-h-10 shrink-0 flex-wrap items-center gap-x-1.5 gap-y-1.5 border-b border-border/60 bg-background px-2.5 py-1 text-xs">
@@ -456,6 +791,7 @@ export default function PdfViewer(props: {
                   onClick={() => {
                     changeZoom(null);
                     scroll.current?.scrollTo({ left: 0 });
+                    setScrollLeft(0);
                   }}
                 >
                   <span className="min-w-11 text-center font-normal text-foreground/90 tabular-nums">
@@ -594,101 +930,124 @@ export default function PdfViewer(props: {
               ) : null}
             </InputGroup>
           </div>
-          {props.onSendSelectionToChat ? (
-            <Button
-              type="button"
-              size="compact"
-              variant={freeSelectMode ? "secondary" : "ghost-muted"}
-              aria-pressed={freeSelectMode}
-              onClick={() => setFreeSelectMode((v) => !v)}
-            >
-              <CropIcon className={cn("size-3.5", freeSelectMode && "text-primary")} />
-              <span>{gt("Free region select")}</span>
-            </Button>
-          ) : null}
           {props.actions}
         </div>
       </div>
       {query && findError ? <FileSurfaceNotice>{findError}</FileSurfaceNotice> : null}
-      <div
-        ref={scroll}
-        role="region"
-        aria-label={props.title}
-        tabIndex={0}
-        className="relative min-h-0 min-w-0 w-full flex-1 overflow-auto scrollbar-gutter-stable bg-muted/40"
-        onScroll={(event) => {
-          const top = event.currentTarget.scrollTop;
-          setScrollTop(top);
-          saveView(event.currentTarget);
-        }}
-        onKeyDown={(event) => {
-          if ((event.ctrlKey || event.metaKey) && event.key === "f") {
-            event.preventDefault();
-            event.stopPropagation();
-            find.current?.focus();
-          }
-        }}
-      >
-        {error ? (
-          <FileSurfaceFailure
-            message={error}
-            onRetry={() => {
-              setError(null);
-              setPdf(null);
-              setRevision((value) => value + 1);
-            }}
+      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div
+          ref={scroll}
+          role="region"
+          aria-label={props.title}
+          tabIndex={0}
+          className="relative h-full min-h-0 min-w-0 w-full flex-1 overflow-auto scrollbar-gutter-stable bg-muted/40"
+          onScroll={(event) => {
+            setScrollTop(event.currentTarget.scrollTop);
+            setScrollLeft(event.currentTarget.scrollLeft);
+            saveView(event.currentTarget);
+          }}
+          onKeyDown={(event) => {
+            if ((event.ctrlKey || event.metaKey) && event.key === "f") {
+              event.preventDefault();
+              event.stopPropagation();
+              find.current?.focus();
+            } else if (event.key === "Escape" && activeSelection && !isBarExpanded) {
+              event.preventDefault();
+              handleDismissSelectionBar();
+            }
+          }}
+        >
+          {error ? (
+            <FileSurfaceFailure
+              message={error}
+              onRetry={() => {
+                setError(null);
+                setPdf(null);
+                setRevision((value) => value + 1);
+              }}
+            />
+          ) : !pdf ? (
+            <FileSurfaceLoading />
+          ) : (
+            <div
+              className="relative"
+              style={{
+                height: `max(${offsets.at(-1) ?? 0}px, calc(100% + ${(offsets.at(-2) ?? 16) - 16}px))`,
+                minWidth: width + 32,
+              }}
+            >
+              {visible.map(({ index, ratio }) => {
+                const pageHeight = width * ratio;
+                const activePageFragments = showPreservedSelectionHighlight
+                  ? (activeSelection.pageFragments.find((entry) => entry.pageIndex === index)
+                      ?.rects ?? null)
+                  : null;
+                return (
+                  <div
+                    key={index}
+                    data-pdf-page-index={index}
+                    className="absolute bg-white shadow-sm"
+                    style={
+                      {
+                        top: offsets[index],
+                        left: Math.max(16, (viewport.width - width) / 2),
+                        width,
+                        height: pageHeight,
+                        "--total-scale-factor": 1,
+                      } as CSSProperties
+                    }
+                  >
+                    <div className="relative h-full w-full overflow-hidden">
+                      <PdfPage
+                        document={pdf}
+                        index={index}
+                        width={width}
+                        query={query}
+                        onSize={onSize}
+                        onError={setError}
+                      />
+                    </div>
+                    {hasChatBridge ? (
+                      <PdfPageSelectionOverlays
+                        pageIndex={index}
+                        pageWidth={width}
+                        pageHeight={pageHeight}
+                        activeFragments={activePageFragments}
+                        stagedItems={queue.items}
+                        activeItemId={queue.activeItemId}
+                        onFocusItem={handleBadgeClick}
+                      />
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+        {showSelectionBar && projectedAnchor && activeSelection ? (
+          <OfficeSelectionEditBar
+            key={activeSelection.key}
+            selectionRect={projectedAnchor.selectionRect}
+            viewportRect={projectedAnchor.viewportRect}
+            submitMode="stage"
+            onExpandedChange={handleBarExpandedChange}
+            onSubmit={handleSubmitSelectionEdit}
+            onDismiss={handleDismissSelectionBar}
           />
-        ) : !pdf ? (
-          <FileSurfaceLoading />
-        ) : (
-          <div
-            className="relative"
-            style={{
-              height: `max(${offsets.at(-1) ?? 0}px, calc(100% + ${(offsets.at(-2) ?? 16) - 16}px))`,
-              minWidth: width + 32,
-            }}
-          >
-            {visible.map(({ index, ratio }) => (
-              <div
-                key={index}
-                className="absolute bg-white shadow-sm"
-                style={
-                  {
-                    top: offsets[index],
-                    left: Math.max(16, (viewport.width - width) / 2),
-                    width,
-                    height: width * ratio,
-                    "--total-scale-factor": 1,
-                  } as CSSProperties
-                }
-              >
-                <PdfPage
-                  document={pdf}
-                  index={index}
-                  width={width}
-                  query={query}
-                  onSize={onSize}
-                  onError={setError}
-                />
-                {freeSelectMode && props.onSendSelectionToChat ? (
-                  <RegionSelectOverlay
-                    onCapture={({ imageBlob, instruction }) => {
-                      const baseName = props.title.split(/[\\/]/).at(-1) || props.title;
-                      const label = `${baseName} · P.${index + 1}`;
-                      props.onSendSelectionToChat?.({
-                        label,
-                        promptSnippet: formatOfficeEditRequestSnippet({ label, instruction }),
-                        imageBlob,
-                        imageFileName: `${baseName.replace(/\.pdf$/i, "")}-p${index + 1}-region.png`,
-                        autoSend: true,
-                      });
-                    }}
-                  />
-                ) : null}
-              </div>
-            ))}
-          </div>
-        )}
+        ) : null}
+        {hasChatBridge ? (
+          <OfficeEditQueueDock
+            items={queue.items}
+            activeItemId={queue.activeItemId}
+            listOpen={queue.listOpen}
+            onListOpenChange={queue.setListOpen}
+            onFocusItem={handleFocusStagedItem}
+            onUpdateInstruction={queue.updateInstruction}
+            onRemoveItem={queue.removeItem}
+            onCancelAll={queue.clearAll}
+            onSendAll={queue.sendAll}
+          />
+        ) : null}
       </div>
     </div>
   );

@@ -17,6 +17,7 @@ export function OfficeFilePreview(
     readonly kind: OfficePreviewKind;
     readonly sizeBytes?: number;
     readonly documentKey?: string | undefined;
+    readonly active?: boolean | undefined;
   } & OfficeEditorCallbacks,
 ) {
   // Keep OpenXML editors (docx/xlsx/pptx) mounted across `src` revision updates for the same

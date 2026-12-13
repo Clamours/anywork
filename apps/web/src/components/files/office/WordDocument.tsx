@@ -1,21 +1,18 @@
 import "@betteroffice/docx-react/styles.css";
 import type { BundledFontProvider } from "@betteroffice/docx/layout";
 import {
-  defineDocxPlugin,
   DocxEditor,
-  EditorToolbar,
   ToolbarButton,
   ToolbarSeparator,
+  type DocxCommandStore,
   type DocxEditorRef,
   type DocxErrorInfo,
-  type DocxPlugin,
-  type DocxPluginContext,
-  type DocxPluginGeometry,
-  type DocxPluginSelection,
+  type SelectionState,
 } from "@betteroffice/docx-react";
 import { useGT } from "gt-react";
 import { SendIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { useRenderedAppearance } from "~/hooks/useTheme";
 import { observeResize } from "~/lib/observeResize";
@@ -23,6 +20,16 @@ import { FileSurfaceLoading } from "../fileSurfaceChrome";
 import { useDocxI18n } from "./betterOfficeI18n";
 import "./betterOfficeTheme.css";
 import { observeDocxCommentLayout } from "./docxCommentLayout";
+import { DOCX_DEFAULT_LEFT_CLEARANCE } from "./docxCommentLayout.logic";
+import { observeDocxFitWidth } from "./docxFitWidth";
+import { DocxFormattingToolbar, type DocxZoomMode } from "./DocxFormattingToolbar";
+import { extractDocxOutlineHeadings } from "./docxOutline.logic";
+import { DocxOutlinePanel } from "./DocxOutlinePanel";
+import { DocxSelectionToolbar } from "./DocxSelectionToolbar";
+import {
+  DOCX_DEFAULT_HIGHLIGHT_VALUE,
+  DOCX_DEFAULT_TEXT_COLOR_RGB,
+} from "./docxSelectionToolbar.logic";
 import { wordFonts } from "./fonts";
 import type { OfficeEditorCallbacks, OfficeSelectionPayload } from "./officeEditBridge";
 import {
@@ -40,27 +47,48 @@ import {
   formatOfficeEditRequestSnippet,
   type OfficeOverlayRect,
 } from "./officeSelectionAnchor.logic";
-import {
-  OfficeSelectionEditBar,
-  type OfficeSelectionSubmitOptions,
-} from "./OfficeSelectionEditBar";
+import type { OfficeSelectionSubmitOptions } from "./OfficeSelectionEditBar";
 import type { OfficeSystemFontSource } from "./officeSystemFonts";
 import { useOfficeEditQueue } from "./useOfficeEditQueue";
 
 const DEFAULT_DOCX_FONT_PROVIDER = wordFonts();
 const DOCX_FONT_PROVIDERS = new WeakMap<OfficeSystemFontSource, BundledFontProvider>();
-const DOCX_AI_EDIT_PLUGIN_ID = "t3-docx-ai-selection";
-const EMPTY_DOCX_PLUGINS: readonly DocxPlugin[] = [];
+const MAX_DOCX_VIEW_STATES = 32;
 
-interface MeasuredDocxAnchor {
-  readonly selectionRect: OfficeOverlayRect;
-  readonly viewportRect: OfficeOverlayRect;
+interface DocxViewState {
+  readonly scrollTop: number;
+  readonly scrollLeft: number;
+  readonly zoomMode: DocxZoomMode;
+  readonly zoom: number | null;
 }
 
-interface DocxAiEditPluginState {
-  readonly stagedItems: ReadonlyArray<OfficeStagedEditRequest>;
-  readonly activeItemId: string | null;
-  readonly onFocusItem: (item: OfficeStagedEditRequest) => void;
+// Retain recent Word reading positions across keep-alive evictions, panel collapses, and thread switches.
+const docxViewStates = new Map<string, DocxViewState>();
+
+function readDocxViewState(key: string): DocxViewState | undefined {
+  const state = docxViewStates.get(key);
+  if (!state) return undefined;
+  docxViewStates.delete(key);
+  docxViewStates.set(key, state);
+  return state;
+}
+
+function writeDocxViewState(key: string, state: DocxViewState): void {
+  docxViewStates.delete(key);
+  docxViewStates.set(key, state);
+  if (docxViewStates.size > MAX_DOCX_VIEW_STATES) {
+    const oldest = docxViewStates.keys().next().value;
+    if (oldest !== undefined) {
+      docxViewStates.delete(oldest);
+    }
+  }
+}
+
+interface MeasuredDocxSelection {
+  readonly selectionRect: OfficeOverlayRect;
+  readonly viewportRect: OfficeOverlayRect;
+  readonly signature: string;
+  readonly commands: DocxCommandStore | null;
 }
 
 function getWordFontProvider(systemFonts?: OfficeSystemFontSource | null): BundledFontProvider {
@@ -70,14 +98,6 @@ function getWordFontProvider(systemFonts?: OfficeSystemFontSource | null): Bundl
   const provider = wordFonts(systemFonts);
   DOCX_FONT_PROVIDERS.set(systemFonts, provider);
   return provider;
-}
-
-function docxSelectionKey(selection: DocxPluginSelection | null): string | null {
-  const range = selection?.displayRange;
-  if (!range || range.from === range.to) return null;
-  const start = Math.min(range.from, range.to);
-  const end = Math.max(range.from, range.to);
-  return `${range.story}:${start}:${end}`;
 }
 
 function isDocxSelectionHighlightElement(element: HTMLElement): boolean {
@@ -113,7 +133,19 @@ function captureDocxUnscaledFragments(host: HTMLElement): OfficeOverlayRect[] {
   return fragments;
 }
 
-function measureDocxSelectionAnchor(host: HTMLElement): MeasuredDocxAnchor | null {
+function buildFragmentsSignature(fragments: ReadonlyArray<OfficeOverlayRect>): string {
+  return fragments
+    .map(
+      (frag) =>
+        `${Math.round(frag.left)}:${Math.round(frag.top)}:${Math.round(frag.width)}:${Math.round(frag.height)}`,
+    )
+    .join("|");
+}
+
+function measureDocxSelection(
+  host: HTMLElement,
+  commands: DocxCommandStore | null,
+): MeasuredDocxSelection | null {
   const scrollContainer = host.querySelector<HTMLElement>(".docx-editor__scroll-container");
   const pagesHost = host.querySelector<HTMLElement>("[data-docx-pages-host]");
   if (!scrollContainer || !pagesHost) return null;
@@ -129,6 +161,7 @@ function measureDocxSelectionAnchor(host: HTMLElement): MeasuredDocxAnchor | nul
   if (viewportRect.width <= 0 || viewportRect.height <= 0) return null;
 
   const fragmentRects: OfficeOverlayRect[] = [];
+  const unscaledFragments: OfficeOverlayRect[] = [];
   for (const child of pagesHost.children) {
     if (!(child instanceof HTMLElement) || !isDocxSelectionHighlightElement(child)) continue;
     const rect = child.getBoundingClientRect();
@@ -139,19 +172,37 @@ function measureDocxSelectionAnchor(host: HTMLElement): MeasuredDocxAnchor | nul
       width: rect.width,
       height: rect.height,
     });
+    const left = Number.parseFloat(child.style.left);
+    const top = Number.parseFloat(child.style.top);
+    const width = Number.parseFloat(child.style.width);
+    const height = Number.parseFloat(child.style.height);
+    if (
+      Number.isFinite(left) &&
+      Number.isFinite(top) &&
+      Number.isFinite(width) &&
+      Number.isFinite(height)
+    ) {
+      unscaledFragments.push({ left, top, width, height });
+    }
   }
 
   const selectionRect = computeSelectionAnchorRect(fragmentRects);
-  return selectionRect ? { selectionRect, viewportRect } : null;
+  if (!selectionRect) return null;
+  const signature = buildFragmentsSignature(
+    unscaledFragments.length > 0 ? unscaledFragments : fragmentRects,
+  );
+  return { selectionRect, viewportRect, signature, commands };
 }
 
-function sameMeasuredDocxAnchor(
-  left: MeasuredDocxAnchor | null,
-  right: MeasuredDocxAnchor | null,
+function sameMeasuredDocxSelection(
+  left: MeasuredDocxSelection | null,
+  right: MeasuredDocxSelection | null,
 ): boolean {
   if (left === right) return true;
   if (!left || !right) return false;
   return (
+    left.signature === right.signature &&
+    left.commands === right.commands &&
     Math.round(left.selectionRect.left) === Math.round(right.selectionRect.left) &&
     Math.round(left.selectionRect.top) === Math.round(right.selectionRect.top) &&
     Math.round(left.selectionRect.width) === Math.round(right.selectionRect.width) &&
@@ -182,129 +233,493 @@ function localizedDocxStoryLabel(storyCode: DocxStoryKind, gt: ReturnType<typeof
   }
 }
 
-/** Renders persistent dashed highlights and numbered markers for staged Word edit requests inside .docx-plugin-overlays. */
-function DocxStagedHighlightsOverlay(props: {
-  readonly context: DocxPluginContext<DocxAiEditPluginState>;
-  readonly geometry: DocxPluginGeometry;
+function readEditorZoom(editor: DocxEditorRef | null): number {
+  const zoom = editor?.getZoom();
+  return typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+}
+
+/**
+ * Portals dashed highlight boxes and numbered markers directly into the unscaled page-wrapper
+ * (`[data-docx-pages-host]`'s parent) only when staged AI edit requests exist. Avoids registering
+ * BetterOffice's plugin host, which rebuilds Rust WASM display-list queries on every drag tick.
+ */
+function DocxStagedHighlightsPortal(props: {
+  readonly hostRef: RefObject<HTMLDivElement | null>;
+  readonly editorRef: RefObject<DocxEditorRef | null>;
+  readonly stagedItems: ReadonlyArray<OfficeStagedEditRequest>;
+  readonly activeItemId: string | null;
+  readonly onFocusItem: (item: OfficeStagedEditRequest) => void;
 }) {
-  const rootRef = useRef<HTMLDivElement>(null);
-  const [pagesOffset, setPagesOffset] = useState<{
-    readonly dx: number;
-    readonly dy: number;
+  const [target, setTarget] = useState<{
+    readonly container: HTMLElement;
+    readonly zoom: number;
   } | null>(null);
-  const { stagedItems, activeItemId, onFocusItem } = props.context.state;
-  const hasItems = stagedItems.length > 0;
-  const zoom = props.geometry.layout.zoom;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Align unscaled page-host highlight fragments with .docx-plugin-overlays across zoom and resize.
+  const hasItems = props.stagedItems.length > 0;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Locate BetterOffice's page wrapper and track zoom only while staged AI edit highlights are active.
   useLayoutEffect(() => {
-    const root = rootRef.current;
-    if (!root) return;
-    const overlayEl = root.closest<HTMLElement>(".docx-plugin-overlays");
-    const host = root.closest<HTMLElement>('[data-bo-editor="docx"]');
-    const pagesHost = host?.querySelector<HTMLElement>("[data-docx-pages-host]") ?? null;
-    if (!overlayEl || !pagesHost) return;
-    const pagesWrapper = pagesHost.parentElement;
+    if (!hasItems) return;
+    const host = props.hostRef.current;
+    if (!host) return;
 
-    const syncOffset = () => {
-      const overlayRect = overlayEl.getBoundingClientRect();
-      const pagesRect = pagesHost.getBoundingClientRect();
-      const dx = pagesRect.left - overlayRect.left;
-      const dy = pagesRect.top - overlayRect.top;
-      setPagesOffset((prev) =>
-        prev && Math.round(prev.dx) === Math.round(dx) && Math.round(prev.dy) === Math.round(dy)
+    let unsubscribeCommands: (() => void) | null = null;
+    let boundCommands: DocxCommandStore | null = null;
+
+    const sync = () => {
+      const pagesHost = host.querySelector<HTMLElement>("[data-docx-pages-host]");
+      const container = pagesHost?.parentElement ?? null;
+      const editor = props.editorRef.current;
+      const commands = editor?.commands ?? null;
+      if (commands !== boundCommands) {
+        unsubscribeCommands?.();
+        unsubscribeCommands = commands ? commands.subscribe(sync) : null;
+        boundCommands = commands;
+      }
+      if (!container) {
+        setTarget((prev) => (prev === null ? prev : null));
+        return;
+      }
+      const zoom = readEditorZoom(editor);
+      setTarget((prev) =>
+        prev && prev.container === container && Math.abs(prev.zoom - zoom) < 0.0005
           ? prev
-          : { dx, dy },
+          : { container, zoom },
       );
     };
 
-    syncOffset();
-    const stopOverlayResize = observeResize(overlayEl, syncOffset);
-    const stopPagesResize = observeResize(pagesHost, syncOffset);
-    const stopWrapperResize =
-      pagesWrapper && pagesWrapper !== overlayEl ? observeResize(pagesWrapper, syncOffset) : null;
+    sync();
+    const stopHostResize = observeResize(host, sync);
+    const mutationObserver = new MutationObserver(() => {
+      const pagesHost = host.querySelector<HTMLElement>("[data-docx-pages-host]");
+      if (pagesHost?.parentElement) {
+        sync();
+      }
+    });
+    mutationObserver.observe(host, { childList: true, subtree: true });
+
     return () => {
-      stopOverlayResize();
-      stopPagesResize();
-      stopWrapperResize?.();
+      unsubscribeCommands?.();
+      stopHostResize();
+      mutationObserver.disconnect();
     };
-  }, []);
+  }, [hasItems, props.hostRef, props.editorRef]);
+
+  if (!hasItems || !target) return null;
+
+  const { container, zoom } = target;
+
+  return createPortal(
+    <div
+      data-testid="docx-staged-highlights-layer"
+      style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 18 }}
+    >
+      {props.stagedItems.map((item, index) => {
+        if (item.anchor.kind !== "docx" || item.anchor.fragmentRects.length === 0) return null;
+        const isActive = item.id === props.activeItemId;
+        const first = item.anchor.fragmentRects[0]!;
+        let badgeRight = (first.left + first.width) * zoom;
+        let badgeTop = first.top * zoom;
+        for (const frag of item.anchor.fragmentRects) {
+          const top = frag.top * zoom;
+          const right = (frag.left + frag.width) * zoom;
+          if (top < badgeTop + 4 && right > badgeRight) {
+            badgeRight = right;
+          }
+        }
+        return (
+          <div key={item.id} data-testid="docx-staged-highlight">
+            {item.anchor.fragmentRects.map((frag) => (
+              <div
+                key={`${item.id}:${Math.round(frag.left)}:${Math.round(frag.top)}:${Math.round(frag.width)}:${Math.round(frag.height)}`}
+                style={{
+                  position: "absolute",
+                  left: frag.left * zoom,
+                  top: frag.top * zoom,
+                  width: frag.width * zoom,
+                  height: frag.height * zoom,
+                  border: isActive
+                    ? "1.5px dashed rgba(37, 99, 235, 0.9)"
+                    : "1px dashed rgba(37, 99, 235, 0.55)",
+                  backgroundColor: isActive
+                    ? "rgba(59, 130, 246, 0.12)"
+                    : "rgba(59, 130, 246, 0.05)",
+                  borderRadius: 2,
+                  boxSizing: "border-box",
+                  pointerEvents: "none",
+                }}
+              />
+            ))}
+            <button
+              type="button"
+              aria-label={item.instruction}
+              onMouseDown={(event) => event.stopPropagation()}
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation();
+                props.onFocusItem(item);
+              }}
+              style={{
+                position: "absolute",
+                left: badgeRight + 4,
+                top: Math.max(0, badgeTop - 8),
+                width: 18,
+                height: 18,
+                borderRadius: 9999,
+                border: "1.5px solid #ffffff",
+                backgroundColor: isActive ? "#2563eb" : "#3b82f6",
+                color: "#ffffff",
+                fontSize: 10,
+                fontWeight: 600,
+                lineHeight: "15px",
+                textAlign: "center",
+                padding: 0,
+                cursor: "pointer",
+                pointerEvents: "auto",
+                boxShadow: "0 2px 6px rgba(0, 0, 0, 0.2)",
+              }}
+            >
+              {index + 1}
+            </button>
+          </div>
+        );
+      })}
+    </div>,
+    container,
+  );
+}
+
+/**
+ * Isolated overlay layer owning selection tracking, the floating formatting + AI toolbar,
+ * staged highlights, and the batch review dock. Lives as a sibling of `DocxEditor` so dragging,
+ * selecting, formatting, and staging AI edits never re-render `WordDocument` or `DocxEditor`.
+ */
+function DocxSelectionOverlay(props: {
+  readonly hostRef: RefObject<HTMLDivElement | null>;
+  readonly editorRef: RefObject<DocxEditorRef | null>;
+  readonly name: string;
+  readonly resolvedFilePath: string;
+  readonly readOnly: boolean;
+  readonly active: boolean;
+  readonly onSendSelectionToChat?: ((payload: OfficeSelectionPayload) => void) | undefined;
+  readonly subscribeSelectionChange: (
+    listener: (state: SelectionState | null) => void,
+  ) => () => void;
+}) {
+  const gt = useGT();
+  const hasChatBridge = Boolean(props.onSendSelectionToChat);
+  const enabled = props.active && (hasChatBridge || !props.readOnly);
+
+  const [measuredSelection, setMeasuredSelection] = useState<MeasuredDocxSelection | null>(null);
+  const [lastHighlightValue, setLastHighlightValue] = useState(DOCX_DEFAULT_HIGHLIGHT_VALUE);
+  const [lastTextColorRgb, setLastTextColorRgb] = useState(DOCX_DEFAULT_TEXT_COLOR_RGB);
+  const draggingRef = useRef(false);
+  const latestSelectionRef = useRef<SelectionState | null>(null);
+  const dismissedSignatureRef = useRef<string | null>(null);
+  const measureFrameRef = useRef<number | null>(null);
+  const retryFrameRef = useRef<number | null>(null);
+
+  const queue = useOfficeEditQueue(props.onSendSelectionToChat);
+
+  const cancelPendingMeasure = useStableCallback(() => {
+    if (measureFrameRef.current !== null) {
+      cancelAnimationFrame(measureFrameRef.current);
+      measureFrameRef.current = null;
+    }
+    if (retryFrameRef.current !== null) {
+      cancelAnimationFrame(retryFrameRef.current);
+      retryFrameRef.current = null;
+    }
+  });
+
+  const { subscribeSelectionChange } = props;
+
+  const measureSelectionOnce = useStableCallback((): boolean => {
+    if (!enabled || draggingRef.current) return true;
+    const host = props.hostRef.current;
+    if (!host) return true;
+    const next = measureDocxSelection(host, props.editorRef.current?.commands ?? null);
+    if (!next) {
+      return false;
+    }
+    if (dismissedSignatureRef.current === next.signature) {
+      return true;
+    }
+    dismissedSignatureRef.current = null;
+    setMeasuredSelection((prev) => (sameMeasuredDocxSelection(prev, next) ? prev : next));
+    return true;
+  });
+
+  const clearSelectionIfEmpty = useStableCallback(() => {
+    dismissedSignatureRef.current = null;
+    setMeasuredSelection((prev) => (prev === null ? prev : null));
+  });
+
+  const scheduleSelectionMeasure = useStableCallback((allowRetry: boolean) => {
+    if (!enabled || draggingRef.current) return;
+    if (measureFrameRef.current !== null) return;
+    measureFrameRef.current = requestAnimationFrame(() => {
+      measureFrameRef.current = null;
+      if (measureSelectionOnce()) return;
+      // Painted selection highlight divs may commit one frame after `onSelectionChange` or `pointerup`.
+      if (allowRetry && latestSelectionRef.current?.hasSelection) {
+        retryFrameRef.current = requestAnimationFrame(() => {
+          retryFrameRef.current = null;
+          if (!measureSelectionOnce()) {
+            clearSelectionIfEmpty();
+          }
+        });
+        return;
+      }
+      clearSelectionIfEmpty();
+    });
+  });
+
+  // Subscribe to imperative selection changes from DocxEditor without re-rendering WordDocument.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Bridge DocxEditor selection callbacks into floating toolbar geometry while suppressing work during pointer drags.
+  useEffect(() => {
+    if (!enabled) {
+      cancelPendingMeasure();
+      return;
+    }
+    return subscribeSelectionChange((selection) => {
+      latestSelectionRef.current = selection;
+      if (draggingRef.current) {
+        // Zero React state updates or DOM reads while the user is actively dragging a selection.
+        return;
+      }
+      if (!selection?.hasSelection) {
+        cancelPendingMeasure();
+        dismissedSignatureRef.current = null;
+        setMeasuredSelection((prev) => (prev === null ? prev : null));
+        return;
+      }
+      scheduleSelectionMeasure(true);
+    });
+  }, [enabled, subscribeSelectionChange, cancelPendingMeasure, scheduleSelectionMeasure]);
+
+  // Suppress floating toolbar work while the pointer is down dragging across text.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Track pointer drags imperatively so drag-selecting incurs zero React re-renders.
+  useEffect(() => {
+    if (!enabled) return;
+    const host = props.hostRef.current;
+    if (!host) return;
+
+    const handlePointerDown = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        (target.closest('[data-testid="office-selection-edit-bar"]') !== null ||
+          target.closest('[data-testid="office-edit-queue-dock"]') !== null ||
+          target.closest('[data-testid="docx-outline-surface"]') !== null ||
+          target.closest('[data-testid="editor-toolbar"]') !== null)
+      ) {
+        return;
+      }
+      draggingRef.current = true;
+      dismissedSignatureRef.current = null;
+      cancelPendingMeasure();
+      setMeasuredSelection((prev) => (prev === null ? prev : null));
+    };
+
+    const handlePointerEnd = () => {
+      if (!draggingRef.current) return;
+      draggingRef.current = false;
+      scheduleSelectionMeasure(true);
+    };
+
+    host.addEventListener("pointerdown", handlePointerDown, true);
+    window.addEventListener("pointerup", handlePointerEnd, true);
+    window.addEventListener("pointercancel", handlePointerEnd, true);
+    return () => {
+      host.removeEventListener("pointerdown", handlePointerDown, true);
+      window.removeEventListener("pointerup", handlePointerEnd, true);
+      window.removeEventListener("pointercancel", handlePointerEnd, true);
+      cancelPendingMeasure();
+    };
+  }, [enabled, props.hostRef, cancelPendingMeasure, scheduleSelectionMeasure]);
+
+  // Keep the floating toolbar aligned across scroll, resize, and formatting changes only while visible.
+  const activeSelection = enabled ? measuredSelection : null;
+  const isToolbarVisible = activeSelection !== null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Track selection highlight geometry against the Word scroll viewport while the floating toolbar is mounted.
+  useLayoutEffect(() => {
+    if (!isToolbarVisible) return;
+    const host = props.hostRef.current;
+    if (!host) return;
+
+    const scrollContainer = host.querySelector<HTMLElement>(".docx-editor__scroll-container");
+    const pagesHost = host.querySelector<HTMLElement>("[data-docx-pages-host]");
+    const schedule = () => scheduleSelectionMeasure(false);
+
+    scrollContainer?.addEventListener("scroll", schedule, { passive: true });
+    const stopHostResize = observeResize(host, schedule);
+    const stopScrollResize = scrollContainer ? observeResize(scrollContainer, schedule) : null;
+    const mutationObserver = pagesHost ? new MutationObserver(schedule) : null;
+    mutationObserver?.observe(pagesHost!, {
+      childList: true,
+      attributes: true,
+      attributeFilter: ["style"],
+    });
+
+    return () => {
+      scrollContainer?.removeEventListener("scroll", schedule);
+      stopHostResize();
+      stopScrollResize?.();
+      mutationObserver?.disconnect();
+    };
+  }, [isToolbarVisible, props.hostRef, scheduleSelectionMeasure]);
+
+  const handleFocusStagedItem = useStableCallback(
+    (item: OfficeStagedEditRequest, options?: { readonly openList?: boolean }) => {
+      queue.setActiveItemId(item.id);
+      if (options?.openList) queue.setListOpen(true);
+      if (item.anchor.kind !== "docx") return;
+      const editor = props.editorRef.current;
+      if (!editor) return;
+      const { page, paraId } = item.anchor;
+      if (paraId) {
+        void editor
+          .scrollToParagraph(paraId)
+          .then((found) => {
+            if (!found) {
+              editor.scrollToPage(page);
+            }
+          })
+          .catch(() => {
+            editor.scrollToPage(page);
+          });
+        return;
+      }
+      editor.scrollToPage(page);
+    },
+  );
+
+  const handleBadgeClick = useStableCallback((item: OfficeStagedEditRequest) => {
+    handleFocusStagedItem(item, { openList: true });
+  });
+
+  const handleSubmitSelectionEdit = useStableCallback(
+    async (instruction: string, options: OfficeSelectionSubmitOptions) => {
+      const editor = props.editorRef.current;
+      const host = props.hostRef.current;
+      if (!editor) return;
+
+      const fragmentRects = host ? captureDocxUnscaledFragments(host) : [];
+      let selectedText = "";
+      let paragraphText = "";
+      let before = "";
+      let after = "";
+      let paraId: string | null = null;
+      try {
+        const info = await editor.readSelectionInfo();
+        if (info) {
+          selectedText = info.selectedText;
+          paragraphText = info.paragraphText;
+          before = info.before;
+          after = info.after;
+          paraId = info.paraId;
+        }
+      } catch {
+        // Proceed with page-level grounding if selection read fails.
+      }
+
+      const page = Math.max(1, editor.getCurrentPage() || 1);
+      const isInTable = editor.commands.getState("tableAction").value != null;
+      const story = isInTable ? "table" : "body";
+      const isMultiParagraph = latestSelectionRef.current?.isMultiParagraph ?? false;
+      const storyInfo = describeDocxStory(story);
+
+      const { rangeLabel, groundingContext } = buildDocxGroundingContext({
+        page,
+        story,
+        selectedText,
+        paragraphText,
+        before,
+        after,
+        isMultiParagraph,
+      });
+
+      const pageLabel = gt("Page {page}", { page: String(page) });
+      const storyLabel = localizedDocxStoryLabel(storyInfo.code, gt);
+      const locationBadge = `${pageLabel} · ${storyLabel}`;
+      const startIndex = Math.max(0, before.length);
+      const endIndex = Math.max(startIndex, startIndex + selectedText.length);
+
+      const stagedItem: OfficeStagedEditRequest = {
+        id: nextOfficeEditRequestId("docx"),
+        kind: "docx",
+        filePath: props.resolvedFilePath,
+        fileName: props.name,
+        sectionTitle: OFFICE_EDIT_SECTION_TITLE.docx,
+        locationBadge,
+        rangeLabel,
+        excerptPreview: buildExcerptPreview(selectedText || paragraphText, locationBadge),
+        instruction,
+        groundingContext,
+        startIndex,
+        endIndex,
+        anchor: {
+          kind: "docx",
+          page,
+          paraId,
+          story,
+          fragmentRects,
+        },
+      };
+
+      queue.addItem(stagedItem, { sendImmediately: options.sendImmediately });
+    },
+  );
+
+  const handleDismissToolbar = useStableCallback(() => {
+    if (measuredSelection) {
+      dismissedSignatureRef.current = measuredSelection.signature;
+    }
+    setMeasuredSelection(null);
+  });
 
   return (
-    <div ref={rootRef} style={{ position: "absolute", inset: 0, pointerEvents: "none" }}>
-      {hasItems && pagesOffset
-        ? stagedItems.map((item, index) => {
-            if (item.anchor.kind !== "docx" || item.anchor.fragmentRects.length === 0) return null;
-            const isActive = item.id === activeItemId;
-            const first = item.anchor.fragmentRects[0]!;
-            let badgeRight = pagesOffset.dx + (first.left + first.width) * zoom;
-            let badgeTop = pagesOffset.dy + first.top * zoom;
-            for (const frag of item.anchor.fragmentRects) {
-              const top = pagesOffset.dy + frag.top * zoom;
-              const right = pagesOffset.dx + (frag.left + frag.width) * zoom;
-              if (top < badgeTop + 4 && right > badgeRight) {
-                badgeRight = right;
-              }
-            }
-            return (
-              <div key={item.id} data-testid="docx-staged-highlight">
-                {item.anchor.fragmentRects.map((frag) => (
-                  <div
-                    key={`${item.id}:${Math.round(frag.left)}:${Math.round(frag.top)}:${Math.round(frag.width)}:${Math.round(frag.height)}`}
-                    style={{
-                      position: "absolute",
-                      left: pagesOffset.dx + frag.left * zoom,
-                      top: pagesOffset.dy + frag.top * zoom,
-                      width: frag.width * zoom,
-                      height: frag.height * zoom,
-                      border: isActive
-                        ? "1.5px dashed rgba(37, 99, 235, 0.9)"
-                        : "1px dashed rgba(37, 99, 235, 0.55)",
-                      backgroundColor: isActive
-                        ? "rgba(59, 130, 246, 0.12)"
-                        : "rgba(59, 130, 246, 0.05)",
-                      borderRadius: 2,
-                      boxSizing: "border-box",
-                      pointerEvents: "none",
-                    }}
-                  />
-                ))}
-                <button
-                  type="button"
-                  aria-label={item.instruction}
-                  onMouseDown={(event) => event.stopPropagation()}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onFocusItem(item);
-                  }}
-                  style={{
-                    position: "absolute",
-                    left: badgeRight + 4,
-                    top: Math.max(0, badgeTop - 8),
-                    width: 18,
-                    height: 18,
-                    borderRadius: 9999,
-                    border: "1.5px solid #ffffff",
-                    backgroundColor: isActive ? "#2563eb" : "#3b82f6",
-                    color: "#ffffff",
-                    fontSize: 10,
-                    fontWeight: 600,
-                    lineHeight: "15px",
-                    textAlign: "center",
-                    padding: 0,
-                    cursor: "pointer",
-                    pointerEvents: "auto",
-                    boxShadow: "0 2px 6px rgba(0, 0, 0, 0.2)",
-                  }}
-                >
-                  {index + 1}
-                </button>
-              </div>
-            );
-          })
-        : null}
-    </div>
+    <>
+      {activeSelection ? (
+        <DocxSelectionToolbar
+          selectionRect={activeSelection.selectionRect}
+          viewportRect={activeSelection.viewportRect}
+          commands={activeSelection.commands}
+          readOnly={props.readOnly}
+          defaultHighlightValue={lastHighlightValue}
+          defaultTextColorRgb={lastTextColorRgb}
+          onHighlightColorUsed={setLastHighlightValue}
+          onTextColorUsed={setLastTextColorRgb}
+          submitMode="stage"
+          {...(hasChatBridge ? { onSubmitAiEdit: handleSubmitSelectionEdit } : {})}
+          onDismiss={handleDismissToolbar}
+        />
+      ) : null}
+      {hasChatBridge ? (
+        <>
+          <DocxStagedHighlightsPortal
+            hostRef={props.hostRef}
+            editorRef={props.editorRef}
+            stagedItems={queue.items}
+            activeItemId={queue.activeItemId}
+            onFocusItem={handleBadgeClick}
+          />
+          <OfficeEditQueueDock
+            items={queue.items}
+            activeItemId={queue.activeItemId}
+            listOpen={queue.listOpen}
+            onListOpenChange={queue.setListOpen}
+            onFocusItem={handleFocusStagedItem}
+            onUpdateInstruction={queue.updateInstruction}
+            onRemoveItem={queue.removeItem}
+            onCancelAll={queue.clearAll}
+            onSendAll={queue.sendAll}
+          />
+        </>
+      ) : null}
+    </>
   );
 }
 
@@ -313,6 +728,8 @@ export default function WordDocument(
     readonly bytes: ArrayBuffer;
     readonly name: string;
     readonly filePath?: string | undefined;
+    readonly documentKey?: string | undefined;
+    readonly active?: boolean | undefined;
     readonly readOnly?: boolean;
     readonly systemFonts?: OfficeSystemFontSource | null | undefined;
     readonly onError: (error: unknown) => void;
@@ -323,199 +740,318 @@ export default function WordDocument(
   const docxI18n = useDocxI18n();
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<DocxEditorRef>(null);
-  const pluginContextRef = useRef<DocxPluginContext<DocxAiEditPluginState> | null>(null);
-  const latestSelectionRef = useRef<DocxPluginSelection | null>(null);
   const fontProvider = getWordFontProvider(props.systemFonts);
   const hasChatBridge = Boolean(props.onSendSelectionToChat);
+  const readOnly = Boolean(props.readOnly);
+  const active = props.active ?? true;
+  const hasSelectionToolbar = hasChatBridge || !readOnly;
   const resolvedFilePath = props.filePath ?? props.name;
+  const viewStateKey = props.documentKey ?? resolvedFilePath;
 
-  const [selectionKey, setSelectionKey] = useState<string | null>(null);
-  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const [measuredAnchor, setMeasuredAnchor] = useState<MeasuredDocxAnchor | null>(null);
-  const scheduleAnchorMeasureRef = useRef<(() => void) | null>(null);
-
-  const queue = useOfficeEditQueue(props.onSendSelectionToChat);
-
-  const handleFocusStagedItem = useStableCallback(
-    (item: OfficeStagedEditRequest, options?: { readonly openList?: boolean }) => {
-      queue.setActiveItemId(item.id);
-      if (options?.openList) queue.setListOpen(true);
-      if (item.anchor.kind !== "docx") return;
-      const ctx = pluginContextRef.current;
-      const { page, paraId, story } = item.anchor;
-      if (ctx && paraId) {
-        void ctx.navigation
-          .scrollToParagraph(
-            { story: story ?? "body", paraId },
-            { expectVersion: ctx.snapshot.version },
-          )
-          .then((result) => {
-            if (!result.ok) {
-              editorRef.current?.scrollToPage(page);
-            }
-          })
-          .catch(() => {
-            editorRef.current?.scrollToPage(page);
-          });
-        return;
-      }
-      editorRef.current?.scrollToPage(page);
-    },
+  const [zoomMode, setZoomMode] = useState<DocxZoomMode>(
+    () => readDocxViewState(viewStateKey)?.zoomMode ?? "fit",
+  );
+  const savedScrollRef = useRef<{ scrollTop: number; scrollLeft: number } | null>(null);
+  const manualZoomRef = useRef<number | null>(null);
+  const documentChangeListenersRef = useRef<Set<() => void> | null>(null);
+  const selectionChangeListenersRef = useRef<Set<(state: SelectionState | null) => void> | null>(
+    null,
   );
 
-  const handleBadgeClick = useStableCallback((item: OfficeStagedEditRequest) => {
-    handleFocusStagedItem(item, { openList: true });
+  const subscribeDocumentChange = useStableCallback((listener: () => void) => {
+    let listeners = documentChangeListenersRef.current;
+    if (!listeners) {
+      listeners = new Set();
+      documentChangeListenersRef.current = listeners;
+    }
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
   });
 
-  const registerPluginContext = useStableCallback(
-    (context: DocxPluginContext<DocxAiEditPluginState>) => {
-      pluginContextRef.current = context;
-      if (
-        context.state.stagedItems !== queue.items ||
-        context.state.activeItemId !== queue.activeItemId
-      ) {
-        context.setState((prev) => ({
-          ...prev,
-          stagedItems: queue.items,
-          activeItemId: queue.activeItemId,
-          onFocusItem: handleBadgeClick,
-        }));
+  const notifyOutlineDocumentChange = useStableCallback(() => {
+    const listeners = documentChangeListenersRef.current;
+    if (!listeners) return;
+    for (const listener of listeners) {
+      listener();
+    }
+  });
+
+  const subscribeSelectionChange = useStableCallback(
+    (listener: (state: SelectionState | null) => void) => {
+      let listeners = selectionChangeListenersRef.current;
+      if (!listeners) {
+        listeners = new Set();
+        selectionChangeListenersRef.current = listeners;
       }
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
     },
   );
 
-  const unregisterPluginContext = useStableCallback(
-    (context: DocxPluginContext<DocxAiEditPluginState>) => {
-      if (pluginContextRef.current === context) {
-        pluginContextRef.current = null;
-      }
-    },
-  );
+  const handleSelectionChange = useStableCallback((state: SelectionState | null) => {
+    const listeners = selectionChangeListenersRef.current;
+    if (!listeners) return;
+    for (const listener of listeners) {
+      listener(state);
+    }
+  });
 
-  // Sync staged items into plugin state so the on-document dashed highlight overlay updates immediately.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Push React staged queue state into BetterOffice's plugin store for overlay painting.
-  useEffect(() => {
-    const ctx = pluginContextRef.current;
-    if (!ctx) return;
-    ctx.setState((prev) => ({
-      ...prev,
-      stagedItems: queue.items,
-      activeItemId: queue.activeItemId,
-      onFocusItem: handleBadgeClick,
-    }));
-  }, [queue.items, queue.activeItemId, handleBadgeClick]);
+  const readOutlineHeadings = useStableCallback(async () => {
+    const editor = editorRef.current;
+    if (!editor) return null;
+    try {
+      const result = await editor.readParagraphs({ view: "accepted" });
+      if (!result.ok) return null;
+      return extractDocxOutlineHeadings(result.paragraphs);
+    } catch {
+      return null;
+    }
+  });
+
+  const handleSelectOutlineHeading = useStableCallback((paraId: string) => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    void editor.scrollToParagraph(paraId).catch(() => undefined);
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Observe BetterOffice's internal DOM viewport and pages to keep comment popovers clamped inside the visible pane.
   useEffect(() => {
+    if (!active) return;
     const host = hostRef.current;
     if (!host) return;
     return observeDocxCommentLayout(host);
-  }, []);
+  }, [active]);
 
-  // Track pointer drags on the document canvas so the floating edit bar waits until pointer release.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Suppress floating AI edit bar jitter while the user is drag-selecting text.
-  useEffect(() => {
-    if (!hasChatBridge) return;
-    const host = hostRef.current;
-    if (!host) return;
-    let dragging = false;
-    const handlePointerDown = (event: PointerEvent) => {
-      if (event.button !== 0) return;
-      const target = event.target;
-      if (
-        target instanceof Element &&
-        (target.closest('[data-testid="office-selection-edit-bar"]') !== null ||
-          target.closest('[data-testid="office-edit-queue-dock"]') !== null)
-      ) {
-        return;
-      }
-      dragging = true;
-      setIsDragging(true);
-    };
-    const handlePointerEnd = () => {
-      if (!dragging) return;
-      dragging = false;
-      setIsDragging(false);
-      scheduleAnchorMeasureRef.current?.();
-    };
-    host.addEventListener("pointerdown", handlePointerDown, true);
-    window.addEventListener("pointerup", handlePointerEnd, true);
-    window.addEventListener("pointercancel", handlePointerEnd, true);
-    return () => {
-      host.removeEventListener("pointerdown", handlePointerDown, true);
-      window.removeEventListener("pointerup", handlePointerEnd, true);
-      window.removeEventListener("pointercancel", handlePointerEnd, true);
-    };
-  }, [hasChatBridge]);
-
-  const showSelectionBar =
-    hasChatBridge && selectionKey !== null && selectionKey !== dismissedKey && !isDragging;
-
-  // Measure the painted selection highlight rects in host coordinates (outside .oox-root) and track scroll/resize/paint updates.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Track selection highlight geometry against the Word scroll viewport.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronize BetterOffice's imperative zoom level with the preview pane width while fit-width mode is active.
   useLayoutEffect(() => {
-    if (!showSelectionBar) {
-      scheduleAnchorMeasureRef.current = null;
-      return;
-    }
+    if (!active || zoomMode !== "fit") return;
     const host = hostRef.current;
     if (!host) return;
-
-    let frameId: number | null = null;
-    const sync = () => {
-      const next = measureDocxSelectionAnchor(host);
-      setMeasuredAnchor((current) => (sameMeasuredDocxAnchor(current, next) ? current : next));
-    };
-    const scheduleSync = () => {
-      if (frameId !== null) return;
-      frameId = requestAnimationFrame(() => {
-        frameId = null;
-        sync();
-      });
-    };
-    scheduleAnchorMeasureRef.current = scheduleSync;
-
-    // Selection highlight divs may commit one frame after plugin selection-change fires.
-    scheduleSync();
-
-    const scrollContainer = host.querySelector<HTMLElement>(".docx-editor__scroll-container");
-    const pagesHost = host.querySelector<HTMLElement>("[data-docx-pages-host]");
-    scrollContainer?.addEventListener("scroll", scheduleSync, { passive: true });
-    const stopHostResize = observeResize(host, scheduleSync);
-    const stopScrollResize = scrollContainer ? observeResize(scrollContainer, scheduleSync) : null;
-    const mutationObserver = new MutationObserver(scheduleSync);
-    mutationObserver.observe(pagesHost ?? host, {
-      childList: true,
-      subtree: pagesHost === null,
-      attributes: true,
-      attributeFilter: ["style"],
+    return observeDocxFitWidth(host, {
+      getZoom: () => editorRef.current?.getZoom(),
+      applyZoom: (zoom) => {
+        const editor = editorRef.current;
+        if (!editor) return false;
+        editor.setZoom(zoom);
+        return true;
+      },
+      sideClearance: DOCX_DEFAULT_LEFT_CLEARANCE,
+      resetHorizontalScroll: true,
     });
+  }, [active, zoomMode]);
 
-    return () => {
-      scheduleAnchorMeasureRef.current = null;
-      if (frameId !== null) cancelAnimationFrame(frameId);
-      scrollContainer?.removeEventListener("scroll", scheduleSync);
-      stopHostResize();
-      stopScrollResize?.();
-      mutationObserver.disconnect();
-    };
-  }, [showSelectionBar]);
-
-  const handlePluginSelection = useStableCallback((selection: DocxPluginSelection | null) => {
-    latestSelectionRef.current = selection;
-    const nextKey = docxSelectionKey(selection);
-    setSelectionKey(nextKey);
-    setDismissedKey((prev) => (nextKey !== null && prev === nextKey ? prev : null));
-    if (nextKey === null) {
-      setMeasuredAnchor(null);
-    } else {
-      scheduleAnchorMeasureRef.current?.();
-    }
+  const persistViewState = useStableCallback((scrollTop: number, scrollLeft: number) => {
+    savedScrollRef.current = { scrollTop, scrollLeft };
+    writeDocxViewState(viewStateKey, {
+      scrollTop,
+      scrollLeft,
+      zoomMode,
+      zoom:
+        zoomMode === "manual" ? (manualZoomRef.current ?? readEditorZoom(editorRef.current)) : null,
+    });
   });
 
-  const handlePluginLayoutChange = useStableCallback(() => {
-    scheduleAnchorMeasureRef.current?.();
+  const initialZoomModeRef = useRef<DocxZoomMode>(zoomMode);
+  const lastDocumentBytesRef = useRef<ArrayBuffer>(props.bytes);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Track and restore BetterOffice's scroll viewport across keep-alive tab switches, evictions, and hot reloads.
+  useLayoutEffect(() => {
+    if (!active) return;
+    const host = hostRef.current;
+    if (!host) return;
+    const bytesChanged = lastDocumentBytesRef.current !== props.bytes;
+    lastDocumentBytesRef.current = props.bytes;
+
+    const cached = readDocxViewState(viewStateKey);
+    if (savedScrollRef.current === null && cached) {
+      savedScrollRef.current = { scrollTop: cached.scrollTop, scrollLeft: cached.scrollLeft };
+    }
+    if (manualZoomRef.current === null && cached?.zoomMode === "manual" && cached.zoom !== null) {
+      manualZoomRef.current = cached.zoom;
+    }
+
+    const initialScroll = savedScrollRef.current;
+    let pendingScroll: { readonly scrollTop: number; readonly scrollLeft: number } | null =
+      initialScroll && (initialScroll.scrollTop > 0 || initialScroll.scrollLeft > 0)
+        ? { scrollTop: initialScroll.scrollTop, scrollLeft: initialScroll.scrollLeft }
+        : null;
+    let pendingManualZoom: number | null =
+      initialZoomModeRef.current === "manual" ? manualZoomRef.current : null;
+    let awaitingHotReloadPages = bytesChanged && pendingScroll !== null;
+
+    let scrollContainer: HTMLElement | null = null;
+    let verifyFrameId: number | null = null;
+    let observer: MutationObserver | null = null;
+
+    const cancelVerifyFrame = () => {
+      if (verifyFrameId !== null) {
+        cancelAnimationFrame(verifyFrameId);
+        verifyFrameId = null;
+      }
+    };
+
+    const disconnectObserverIfDone = () => {
+      if (scrollContainer && pendingScroll === null && pendingManualZoom === null) {
+        observer?.disconnect();
+        observer = null;
+      }
+    };
+
+    const cancelPendingRestore = () => {
+      if (pendingScroll === null) return;
+      pendingScroll = null;
+      cancelVerifyFrame();
+      disconnectObserverIfDone();
+    };
+
+    const handleScroll = () => {
+      if (!scrollContainer || pendingScroll !== null || scrollContainer.clientHeight <= 0) return;
+      persistViewState(scrollContainer.scrollTop, scrollContainer.scrollLeft);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key === "ArrowUp" ||
+        event.key === "ArrowDown" ||
+        event.key === "PageUp" ||
+        event.key === "PageDown" ||
+        event.key === "Home" ||
+        event.key === "End" ||
+        event.key === " "
+      ) {
+        cancelPendingRestore();
+      }
+    };
+
+    const tryRestore = () => {
+      if (!scrollContainer || scrollContainer.clientHeight <= 0) return;
+      const pagesHost = host.querySelector<HTMLElement>("[data-docx-pages-host]");
+      if (!pagesHost) {
+        awaitingHotReloadPages = false;
+        return;
+      }
+      if (awaitingHotReloadPages) {
+        awaitingHotReloadPages = false;
+      }
+
+      if (pendingManualZoom !== null) {
+        const editor = editorRef.current;
+        if (editor) {
+          if (Math.abs(readEditorZoom(editor) - pendingManualZoom) >= 0.001) {
+            editor.setZoom(pendingManualZoom);
+          }
+          pendingManualZoom = null;
+        }
+      }
+
+      if (pendingScroll === null) {
+        disconnectObserverIfDone();
+        return;
+      }
+
+      const maxScrollTop = Math.max(0, scrollContainer.scrollHeight - scrollContainer.clientHeight);
+      if (maxScrollTop === 0 && pagesHost.offsetHeight === 0) return;
+
+      const targetTop = Math.min(pendingScroll.scrollTop, maxScrollTop);
+      const maxScrollLeft = Math.max(0, scrollContainer.scrollWidth - scrollContainer.clientWidth);
+      const targetLeft = Math.min(pendingScroll.scrollLeft, maxScrollLeft);
+      scrollContainer.scrollTop = targetTop;
+      scrollContainer.scrollLeft = targetLeft;
+
+      // Once pages have mounted with non-zero height, settle restore after one animation frame
+      // (so even a shortened hot-reloaded document clamps cleanly without trapping future scrolls).
+      const canSettle =
+        pagesHost.offsetHeight > 0 &&
+        (maxScrollTop < pendingScroll.scrollTop - 1 ||
+          Math.abs(scrollContainer.scrollTop - targetTop) <= 1);
+      if (canSettle && verifyFrameId === null) {
+        const expected = pendingScroll;
+        verifyFrameId = requestAnimationFrame(() => {
+          verifyFrameId = null;
+          if (!scrollContainer || pendingScroll !== expected) return;
+          if (scrollContainer.clientHeight > 0) {
+            const nextMaxTop = Math.max(
+              0,
+              scrollContainer.scrollHeight - scrollContainer.clientHeight,
+            );
+            const nextTargetTop = Math.min(expected.scrollTop, nextMaxTop);
+            if (Math.abs(scrollContainer.scrollTop - nextTargetTop) > 1) {
+              scrollContainer.scrollTop = nextTargetTop;
+            }
+          }
+          pendingScroll = null;
+          disconnectObserverIfDone();
+        });
+      }
+    };
+
+    const attachScrollContainer = () => {
+      const next = host.querySelector<HTMLElement>(".docx-editor__scroll-container");
+      if (next && next !== scrollContainer) {
+        scrollContainer?.removeEventListener("scroll", handleScroll);
+        scrollContainer?.removeEventListener("wheel", cancelPendingRestore);
+        scrollContainer?.removeEventListener("pointerdown", cancelPendingRestore);
+        scrollContainer?.removeEventListener("touchstart", cancelPendingRestore);
+        scrollContainer?.removeEventListener("keydown", handleKeyDown);
+        scrollContainer = next;
+        scrollContainer.addEventListener("scroll", handleScroll, { passive: true });
+        scrollContainer.addEventListener("wheel", cancelPendingRestore, { passive: true });
+        scrollContainer.addEventListener("pointerdown", cancelPendingRestore, { passive: true });
+        scrollContainer.addEventListener("touchstart", cancelPendingRestore, { passive: true });
+        scrollContainer.addEventListener("keydown", handleKeyDown, { passive: true });
+      }
+      tryRestore();
+      disconnectObserverIfDone();
+    };
+
+    attachScrollContainer();
+    if (!scrollContainer || pendingScroll !== null || pendingManualZoom !== null) {
+      observer = new MutationObserver(attachScrollContainer);
+      observer.observe(host, { childList: true, subtree: true });
+    }
+
+    return () => {
+      if (scrollContainer && pendingScroll === null && scrollContainer.clientHeight > 0) {
+        persistViewState(scrollContainer.scrollTop, scrollContainer.scrollLeft);
+      }
+      cancelVerifyFrame();
+      observer?.disconnect();
+      scrollContainer?.removeEventListener("scroll", handleScroll);
+      scrollContainer?.removeEventListener("wheel", cancelPendingRestore);
+      scrollContainer?.removeEventListener("pointerdown", cancelPendingRestore);
+      scrollContainer?.removeEventListener("touchstart", cancelPendingRestore);
+      scrollContainer?.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [active, viewStateKey, props.bytes, persistViewState]);
+
+  const handleSelectFitWidth = useStableCallback(() => {
+    setZoomMode("fit");
+    initialZoomModeRef.current = "fit";
+    manualZoomRef.current = null;
+    const current = savedScrollRef.current ?? readDocxViewState(viewStateKey);
+    writeDocxViewState(viewStateKey, {
+      scrollTop: current?.scrollTop ?? 0,
+      scrollLeft: current?.scrollLeft ?? 0,
+      zoomMode: "fit",
+      zoom: null,
+    });
+  });
+
+  const handleSelectManualZoom = useStableCallback((scale: number) => {
+    setZoomMode("manual");
+    initialZoomModeRef.current = "manual";
+    manualZoomRef.current = scale;
+    const current = savedScrollRef.current ?? readDocxViewState(viewStateKey);
+    writeDocxViewState(viewStateKey, {
+      scrollTop: current?.scrollTop ?? 0,
+      scrollLeft: current?.scrollLeft ?? 0,
+      zoomMode: "manual",
+      zoom: scale,
+    });
   });
 
   const handleError = useStableCallback((cause: Error, info?: DocxErrorInfo) => {
@@ -524,13 +1060,14 @@ export default function WordDocument(
   });
 
   const handleDocumentChange = useStableCallback(() => {
-    if (props.readOnly) return;
+    notifyOutlineDocumentChange();
+    if (readOnly) return;
     props.onDocumentChange?.();
     props.onDirtyChange?.(true);
   });
 
   const handleSave = useStableCallback((buffer: ArrayBuffer) => {
-    if (props.readOnly || !props.onSaveBytes) return;
+    if (readOnly || !props.onSaveBytes) return;
     void props.onSaveBytes(new Uint8Array(buffer));
   });
 
@@ -576,110 +1113,6 @@ export default function WordDocument(
       });
   });
 
-  const handleSubmitSelectionEdit = useStableCallback(
-    async (instruction: string, options: OfficeSelectionSubmitOptions) => {
-      const editor = editorRef.current;
-      const host = hostRef.current;
-      if (!editor) return;
-
-      const fragmentRects = host ? captureDocxUnscaledFragments(host) : [];
-      const selection = pluginContextRef.current?.snapshot.selection ?? latestSelectionRef.current;
-      let selectedText = "";
-      let paragraphText = "";
-      let before = "";
-      let after = "";
-      let paraId: string | null = null;
-      try {
-        const info = await editor.readSelectionInfo();
-        if (info) {
-          selectedText = info.selectedText;
-          paragraphText = info.paragraphText;
-          before = info.before;
-          after = info.after;
-          paraId = info.paraId;
-        }
-      } catch {
-        // Proceed with page-level grounding if selection read fails.
-      }
-
-      const page = Math.max(1, editor.getCurrentPage() || 1);
-      const story = selection?.displayRange?.story ?? "body";
-      const isMultiParagraph = selection?.formatting?.isMultiParagraph ?? false;
-      const storyInfo = describeDocxStory(story);
-
-      const { rangeLabel, groundingContext } = buildDocxGroundingContext({
-        page,
-        story,
-        selectedText,
-        paragraphText,
-        before,
-        after,
-        isMultiParagraph,
-      });
-
-      const pageLabel = gt("Page {page}", { page: String(page) });
-      const storyLabel = localizedDocxStoryLabel(storyInfo.code, gt);
-      const locationBadge = `${pageLabel} · ${storyLabel}`;
-      const startIndex = Math.max(0, before.length);
-      const endIndex = Math.max(startIndex, startIndex + selectedText.length);
-
-      const stagedItem: OfficeStagedEditRequest = {
-        id: nextOfficeEditRequestId("docx"),
-        kind: "docx",
-        filePath: resolvedFilePath,
-        fileName: props.name,
-        sectionTitle: OFFICE_EDIT_SECTION_TITLE.docx,
-        locationBadge,
-        rangeLabel,
-        excerptPreview: buildExcerptPreview(selectedText || paragraphText, locationBadge),
-        instruction,
-        groundingContext,
-        startIndex,
-        endIndex,
-        anchor: {
-          kind: "docx",
-          page,
-          paraId,
-          story,
-          fragmentRects,
-        },
-      };
-
-      queue.addItem(stagedItem, { sendImmediately: options.sendImmediately });
-    },
-  );
-
-  const plugins: readonly DocxPlugin[] = hasChatBridge
-    ? [
-        defineDocxPlugin<DocxAiEditPluginState>({
-          id: DOCX_AI_EDIT_PLUGIN_ID,
-          revision: "v2",
-          createState: () => ({
-            stagedItems: [],
-            activeItemId: null,
-            onFocusItem: handleBadgeClick,
-          }),
-          initialize: (context) => {
-            registerPluginContext(context);
-            context.onCleanup(() => {
-              unregisterPluginContext(context);
-            });
-          },
-          onEvent: (context, event) => {
-            registerPluginContext(context);
-            if (event.type === "selection-change") {
-              handlePluginSelection(event.selection);
-            } else if (event.type === "load") {
-              handlePluginSelection(context.snapshot.selection);
-            } else if (event.type === "layout-change") {
-              handlePluginLayoutChange();
-            }
-          },
-          overlay: DocxStagedHighlightsOverlay,
-        }),
-      ]
-    : EMPTY_DOCX_PLUGINS;
-
   const citeLabel = gt("Cite to chat");
 
   const toolbarExtra = props.onSendSelectionToChat ? (
@@ -697,16 +1130,19 @@ export default function WordDocument(
   // Render only the compact formatting rail without BetterOffice's Google-Docs-style TitleBar,
   // because FilePreviewPanel already renders the single document header row.
   const customToolbar = (
-    <EditorToolbar>
-      <EditorToolbar.Toolbar />
-    </EditorToolbar>
+    <DocxFormattingToolbar
+      zoomMode={zoomMode}
+      onSelectFitWidth={handleSelectFitWidth}
+      onSelectManualZoom={handleSelectManualZoom}
+      toolbarExtra={toolbarExtra}
+    />
   );
 
   return (
     <div
       ref={hostRef}
       data-bo-editor="docx"
-      data-bo-ai-edit={hasChatBridge ? "true" : undefined}
+      data-bo-ai-edit={hasSelectionToolbar ? "true" : undefined}
       className="relative isolate flex min-h-0 flex-1 flex-col overflow-hidden"
     >
       <DocxEditor
@@ -714,50 +1150,43 @@ export default function WordDocument(
         documentBuffer={props.bytes}
         fileName={props.name}
         colorMode={appearance}
-        readOnly={Boolean(props.readOnly)}
-        {...(props.readOnly ? { mode: "viewing" as const } : {})}
-        initialZoom={0.75}
-        showToolbar={!props.readOnly}
-        toolbar={props.readOnly ? null : customToolbar}
-        {...(toolbarExtra ? { toolbarExtra } : {})}
+        readOnly={readOnly}
+        {...(readOnly ? { mode: "viewing" as const } : {})}
+        showToolbar={!readOnly}
+        toolbar={readOnly ? null : customToolbar}
         showFileOpen={false}
         showHelpMenu={false}
         showRuler={false}
         showZoomControl={true}
-        showOutlineButton={true}
+        showOutlineButton={false}
+        pageMirror="text"
         measurementFontProvider={fontProvider}
         {...(docxI18n ? { i18n: docxI18n } : {})}
-        plugins={plugins}
         downloadOnSave={false}
         onSave={handleSave}
         onDocumentChange={handleDocumentChange}
+        onSelectionChange={handleSelectionChange}
         onError={handleError}
         loadingIndicator={<FileSurfaceLoading />}
         className="h-full min-h-0 flex-1"
       />
-      {showSelectionBar && measuredAnchor && selectionKey ? (
-        <OfficeSelectionEditBar
-          key={selectionKey}
-          selectionRect={measuredAnchor.selectionRect}
-          viewportRect={measuredAnchor.viewportRect}
-          submitMode="stage"
-          onSubmit={handleSubmitSelectionEdit}
-          onDismiss={() => setDismissedKey(selectionKey)}
-        />
-      ) : null}
-      {hasChatBridge ? (
-        <OfficeEditQueueDock
-          items={queue.items}
-          activeItemId={queue.activeItemId}
-          listOpen={queue.listOpen}
-          onListOpenChange={queue.setListOpen}
-          onFocusItem={handleFocusStagedItem}
-          onUpdateInstruction={queue.updateInstruction}
-          onRemoveItem={queue.removeItem}
-          onCancelAll={queue.clearAll}
-          onSendAll={queue.sendAll}
-        />
-      ) : null}
+      <DocxOutlinePanel
+        hostRef={hostRef}
+        documentKey={props.bytes}
+        readHeadings={readOutlineHeadings}
+        onSelectHeading={handleSelectOutlineHeading}
+        subscribeDocumentChange={subscribeDocumentChange}
+      />
+      <DocxSelectionOverlay
+        hostRef={hostRef}
+        editorRef={editorRef}
+        name={props.name}
+        resolvedFilePath={resolvedFilePath}
+        readOnly={readOnly}
+        active={active}
+        onSendSelectionToChat={props.onSendSelectionToChat}
+        subscribeSelectionChange={subscribeSelectionChange}
+      />
     </div>
   );
 }

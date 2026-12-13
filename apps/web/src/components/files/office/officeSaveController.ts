@@ -46,6 +46,7 @@ export class OfficeSaveController {
   private saving = false;
   private isExporting = false;
   private disposed = false;
+  private allowPersistAfterDispose = false;
   private pendingManualRerun = false;
   private inFlightPromise: Promise<boolean> | null = null;
   private snapshot: OfficeSaveSnapshot = INITIAL_OFFICE_SAVE_SNAPSHOT;
@@ -148,6 +149,7 @@ export class OfficeSaveController {
   /** Activates (or re-activates after React StrictMode cleanup) the save controller. */
   activate(): void {
     this.disposed = false;
+    this.allowPersistAfterDispose = false;
     if (
       this.isDirty &&
       !this.saving &&
@@ -161,7 +163,37 @@ export class OfficeSaveController {
 
   dispose(): void {
     this.disposed = true;
+    this.allowPersistAfterDispose = false;
     this.clearTimer();
+  }
+
+  /**
+   * Disposes timers and future UI notifications while allowing an in-flight save or pending
+   * auto-saveable dirty revision to finish persisting to disk. No-op when clean.
+   */
+  flushAndDispose(): Promise<boolean> {
+    this.clearTimer();
+    if (this.inFlightPromise !== null) {
+      this.allowPersistAfterDispose = true;
+      this.disposed = true;
+      return this.inFlightPromise.catch(() => false);
+    }
+    if (this.isDirty && this.options.canSave() && this.options.isAutoSaveEnabled()) {
+      this.disposed = true;
+      this.allowPersistAfterDispose = true;
+      const run = this.executeSaveLoop(undefined, false)
+        .catch(() => false)
+        .finally(() => {
+          if (this.inFlightPromise === run) {
+            this.inFlightPromise = null;
+          }
+        });
+      this.inFlightPromise = run;
+      return run;
+    }
+    this.disposed = true;
+    this.allowPersistAfterDispose = false;
+    return Promise.resolve(false);
   }
 
   private async executeSaveLoop(
@@ -172,7 +204,7 @@ export class OfficeSaveController {
     let manual = initialManual;
     let lastSucceeded = true;
 
-    while (!this.disposed) {
+    while (!this.disposed || this.allowPersistAfterDispose) {
       if (!this.options.canSave()) {
         return false;
       }
@@ -185,13 +217,15 @@ export class OfficeSaveController {
       this.saving = true;
       this.pendingManualRerun = false;
       const revisionAtStart = this.changeRevision;
-      this.emit({
-        phase: "saving",
-        dirty: this.isDirty,
-        saving: true,
-        lastSavedAt: this.snapshot.lastSavedAt,
-        errorMessage: null,
-      });
+      if (!this.disposed) {
+        this.emit({
+          phase: "saving",
+          dirty: this.isDirty,
+          saving: true,
+          lastSavedAt: this.snapshot.lastSavedAt,
+          errorMessage: null,
+        });
+      }
 
       let bytesToPersist: Uint8Array | null = nextBytes ?? null;
       nextBytes = undefined;
@@ -205,25 +239,26 @@ export class OfficeSaveController {
             this.isExporting = false;
           }
         }
-        if (this.disposed) return false;
+        if (this.disposed && !this.allowPersistAfterDispose) return false;
         if (bytesToPersist === null) {
           this.saving = false;
-          this.emit({
-            phase: this.isDirty ? "dirty" : "idle",
-            dirty: this.isDirty,
-            saving: false,
-            lastSavedAt: this.snapshot.lastSavedAt,
-            errorMessage: null,
-          });
+          if (!this.disposed) {
+            this.emit({
+              phase: this.isDirty ? "dirty" : "idle",
+              dirty: this.isDirty,
+              saving: false,
+              lastSavedAt: this.snapshot.lastSavedAt,
+              errorMessage: null,
+            });
+          }
           return false;
         }
 
         const result = await this.options.persistBytes(bytesToPersist);
-        if (this.disposed) return true;
-
         this.confirmedRevision = Math.max(this.confirmedRevision, revisionAtStart);
         this.saving = false;
         lastSucceeded = true;
+        if (this.disposed) return true;
         const stillDirty = this.isDirty;
         const savedAt = Date.now();
         this.emit({

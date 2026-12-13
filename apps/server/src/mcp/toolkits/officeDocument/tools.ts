@@ -24,7 +24,7 @@ const dependencies = [
   Path.Path,
 ];
 
-export const OfficeDocumentPreviewTool = Tool.make(OFFICE_DOCUMENT_PREVIEW_TOOL_NAME, {
+const OfficeDocumentPreviewTool = Tool.make(OFFICE_DOCUMENT_PREVIEW_TOOL_NAME, {
   description:
     "Render an offline Office document (.pptx, .docx, .xlsx, .ppt, .doc, .xls, .od*) or .pdf in this workspace to PNG images under .anywork/tmp for visual QA. Optionally builds a labeled montage contact sheet.",
   parameters: Schema.Struct({
@@ -60,12 +60,18 @@ export const OfficeDocumentPreviewTool = Tool.make(OFFICE_DOCUMENT_PREVIEW_TOOL_
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
-export const OfficeDocumentCheckTool = Tool.make(OFFICE_DOCUMENT_CHECK_TOOL_NAME, {
+const OfficeDocumentCheckTool = Tool.make(OFFICE_DOCUMENT_CHECK_TOOL_NAME, {
   description:
-    "Validate an offline OOXML file (.pptx, .docx, .xlsx) for ZIP, XML, relationship, and content-type integrity. For .xlsx, also runs LibreOffice formula recalculation and audits formula errors (#REF!, #DIV/0!, #VALUE!, #NAME?, #N/A, #NUM!).",
+    "Validate an offline OOXML file (.pptx, .docx, .xlsx) for ZIP, XML, element-order, relationship, content-type, table/image geometry, and formula integrity. Pass originalPath when editing an existing document to baseline inherited warnings. For .xlsx, also runs LibreOffice formula recalculation and audits formula errors (#REF!, #DIV/0!, #VALUE!, #NAME?, #N/A, #NUM!).",
   parameters: Schema.Struct({
     path: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)).annotate({
       description: "Workspace-relative or absolute path to the .pptx, .docx, or .xlsx file.",
+    }),
+    originalPath: Schema.optional(
+      Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2048)),
+    ).annotate({
+      description:
+        "Optional workspace-relative or absolute path to the original source document to baseline inherited element-order errors and warnings.",
     }),
     recalculateFormulas: Schema.optional(Schema.Boolean).annotate({
       description: "For .xlsx files, recalculate formulas via headless LibreOffice (default true).",

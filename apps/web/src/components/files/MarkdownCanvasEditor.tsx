@@ -3,7 +3,7 @@ import { resolvePathLinkTarget } from "@t3tools/shared/fileLinks";
 import { workspaceRelativeFilePath } from "@t3tools/shared/path";
 import type { Editor } from "@tiptap/core";
 import TaskList from "@tiptap/extension-task-list";
-import { PluginKey } from "@tiptap/pm/state";
+import { NodeSelection, PluginKey } from "@tiptap/pm/state";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import StarterKit from "@tiptap/starter-kit";
@@ -39,6 +39,7 @@ import {
 
 import { ScrollArea } from "~/components/ui/scroll-area";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "~/components/ui/tooltip";
+import { useClientSettings } from "~/hooks/useSettings";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { cn, isMacPlatform } from "~/lib/utils";
 import {
@@ -54,6 +55,9 @@ import {
   MarkdownCodeBlock,
   MarkdownDocumentAssetContext,
   MarkdownImage,
+  MarkdownInlineMath,
+  MarkdownMathBlock,
+  MarkdownReadOnlyContext,
   MarkdownTable,
   MarkdownTableCell,
   MarkdownTableHeader,
@@ -113,8 +117,10 @@ export function MarkdownCanvasEditor(props: {
   readonly onFlushSave?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const mathEnabled = useClientSettings((settings) => settings.mathRenderingEnabled);
   const { frontmatter } = splitMarkdownFrontmatter(props.markdown);
   const lastEmittedRef = useRef(props.markdown);
+  const lastMathEnabledRef = useRef(mathEnabled);
   const frontmatterRef = useRef(frontmatter);
   const readOnlyRef = useRef(props.readOnly);
   const threadRefRef = useRef(props.threadRef ?? null);
@@ -138,7 +144,7 @@ export function MarkdownCanvasEditor(props: {
     totalChars,
     isEmpty: isEmptyDocument,
     headings,
-  } = summarizeMarkdownDocument(effectiveMarkdown);
+  } = summarizeMarkdownDocument(effectiveMarkdown, { math: mathEnabled });
   const [isInCodeBlock, setIsInCodeBlock] = useState(false);
   const [bubblePanel, setBubblePanel] = useState<BubbleSubPanel>("none");
   const [linkDraft, setLinkDraft] = useState("");
@@ -185,8 +191,10 @@ export function MarkdownCanvasEditor(props: {
       MarkdownTableHeader,
       MarkdownTableCell,
       MarkdownImage,
+      MarkdownInlineMath,
+      MarkdownMathBlock,
     ],
-    content: markdownToCanvasHtml(props.markdown),
+    content: markdownToCanvasHtml(props.markdown, { math: mathEnabled }),
     editable: !props.readOnly,
     editorProps: {
       attributes: {
@@ -259,7 +267,12 @@ export function MarkdownCanvasEditor(props: {
         setSelectedChars(0);
         return;
       }
-      const rawSelected = current.state.doc.textBetween(from, to, "\n", "\n");
+      const rawSelected = current.state.doc.textBetween(
+        from,
+        to,
+        "\n",
+        (leaf) => leaf.type.spec.leafText?.(leaf) ?? "\n",
+      );
       const trimmed = rawSelected.trim();
       setSelectedText(trimmed);
       setSelectedChars(countMarkdownTextChars(rawSelected));
@@ -273,15 +286,21 @@ export function MarkdownCanvasEditor(props: {
     syncReadOnlyTaskCheckboxes(editor.view.dom, props.readOnly);
   }, [editor, props.readOnly]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Apply external/AI disk edits to the Tiptap document without disturbing active IME composition.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Apply external/AI disk edits and live math-setting toggles to the Tiptap document without disturbing active IME composition.
   useEffect(() => {
     if (!editor) return;
-    if (props.markdown === lastEmittedRef.current) return;
+    const markdownChanged = props.markdown !== lastEmittedRef.current;
+    const mathSettingChanged = mathEnabled !== lastMathEnabledRef.current;
+    if (!markdownChanged && !mathSettingChanged) return;
     if (editor.view.composing) return;
-    lastEmittedRef.current = props.markdown;
-    editor.commands.setContent(markdownToCanvasHtml(props.markdown), { emitUpdate: false });
+    const nextSource = markdownChanged ? props.markdown : lastEmittedRef.current;
+    lastEmittedRef.current = nextSource;
+    lastMathEnabledRef.current = mathEnabled;
+    editor.commands.setContent(markdownToCanvasHtml(nextSource, { math: mathEnabled }), {
+      emitUpdate: false,
+    });
     syncReadOnlyTaskCheckboxes(editor.view.dom, props.readOnly);
-  }, [editor, props.markdown, props.readOnly]);
+  }, [editor, props.markdown, props.readOnly, mathEnabled]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Focus inline link URL field when user opens the link editor inside the bubble toolbar.
   useEffect(() => {
@@ -306,6 +325,20 @@ export function MarkdownCanvasEditor(props: {
       to: number;
     }) => {
       if (from === to) return false;
+      if (
+        document.activeElement instanceof Element &&
+        document.activeElement.closest("[data-math-editor-control]") !== null
+      ) {
+        return false;
+      }
+      if (
+        !readOnlyRef.current &&
+        state.selection instanceof NodeSelection &&
+        (state.selection.node.type.name === "inlineMath" ||
+          state.selection.node.type.name === "mathBlock")
+      ) {
+        return false;
+      }
       const text = state.doc.textBetween(from, to, "\n").trim();
       if (!text) return false;
       const hasAiActions = threadRefRef.current !== null;
@@ -410,7 +443,12 @@ export function MarkdownCanvasEditor(props: {
     if (mod && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "a") {
       const target = event.target;
       if (!(target instanceof Node) || !event.currentTarget.contains(target)) return;
-      if (target instanceof HTMLInputElement && target.type !== "checkbox") return;
+      if (
+        (target instanceof HTMLInputElement && target.type !== "checkbox") ||
+        target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
       if (
         !props.readOnly &&
         target instanceof Element &&
@@ -438,416 +476,418 @@ export function MarkdownCanvasEditor(props: {
   const placeholderText = gt("Start writing…");
 
   return (
-    <MarkdownDocumentAssetContext value={props.asset ?? null}>
-      <div
-        className="@container relative flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
-        data-markdown-document-surface
-        onKeyDown={handleSurfaceKeyDown}
-      >
-        <BubbleMenu
-          pluginKey={MARKDOWN_BUBBLE_MENU_KEY}
-          editor={editor}
-          appendTo={getBubbleMenuAppendTarget}
-          options={BUBBLE_MENU_OPTIONS}
-          shouldShow={shouldShowBubbleMenu}
-          updateDelay={80}
-          className="z-[120]"
+    <MarkdownReadOnlyContext value={props.readOnly}>
+      <MarkdownDocumentAssetContext value={props.asset ?? null}>
+        <div
+          className="@container relative flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
+          data-markdown-document-surface
+          onKeyDown={handleSurfaceKeyDown}
         >
-          <div
-            data-testid="markdown-bubble-toolbar"
-            className="dropdown-glass relative flex items-center gap-0.5 rounded-lg border border-border/75 p-1 text-popover-foreground shadow-lg shadow-black/15 dark:shadow-black/50"
+          <BubbleMenu
+            pluginKey={MARKDOWN_BUBBLE_MENU_KEY}
+            editor={editor}
+            appendTo={getBubbleMenuAppendTarget}
+            options={BUBBLE_MENU_OPTIONS}
+            shouldShow={shouldShowBubbleMenu}
+            updateDelay={80}
+            className="z-[120]"
           >
-            {bubblePanel === "link" && showFormatting ? (
-              <form
-                className="flex items-center gap-1 px-1"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  applyLinkDraft();
-                }}
-              >
-                <input
-                  ref={linkInputRef}
-                  type="text"
-                  value={linkDraft}
-                  onChange={(event) => setLinkDraft(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") {
-                      event.preventDefault();
-                      setBubblePanel("none");
-                      editor.commands.focus();
-                    }
+            <div
+              data-testid="markdown-bubble-toolbar"
+              className="dropdown-glass relative flex items-center gap-0.5 rounded-lg border border-border/75 p-1 text-popover-foreground shadow-lg shadow-black/15 dark:shadow-black/50"
+            >
+              {bubblePanel === "link" && showFormatting ? (
+                <form
+                  className="flex items-center gap-1 px-1"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    applyLinkDraft();
                   }}
-                  placeholder={gt("Paste or type a link…")}
-                  aria-label={gt("Link URL")}
-                  className="h-6 w-52 rounded-sm bg-transparent px-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  aria-label={gt("Apply link")}
-                  className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm bg-accent px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent/80"
                 >
-                  <CheckIcon className="size-3" />
-                </button>
-                {hasExistingLink ? (
+                  <input
+                    ref={linkInputRef}
+                    type="text"
+                    value={linkDraft}
+                    onChange={(event) => setLinkDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        setBubblePanel("none");
+                        editor.commands.focus();
+                      }
+                    }}
+                    placeholder={gt("Paste or type a link…")}
+                    aria-label={gt("Link URL")}
+                    className="h-6 w-52 rounded-sm bg-transparent px-1.5 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+                  />
                   <button
-                    type="button"
-                    aria-label={gt("Remove link")}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={removeActiveLink}
-                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-destructive"
+                    type="submit"
+                    aria-label={gt("Apply link")}
+                    className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm bg-accent px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent/80"
                   >
-                    <UnlinkIcon className="size-3.5" />
+                    <CheckIcon className="size-3" />
                   </button>
-                ) : null}
-              </form>
-            ) : (
-              <>
-                {showAiEdit ? (
-                  <div className="relative">
-                    {props.readOnly ? (
-                      <button
-                        type="button"
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => sendSelectionAction("ask")}
-                        className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent"
-                      >
-                        <SquarePenIcon className="size-3.5 text-muted-foreground" />
-                        <span>
-                          <T>Ask AI</T>
-                        </span>
-                      </button>
-                    ) : (
-                      <>
+                  {hasExistingLink ? (
+                    <button
+                      type="button"
+                      aria-label={gt("Remove link")}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={removeActiveLink}
+                      className="inline-flex size-6 cursor-pointer items-center justify-center rounded-sm text-muted-foreground transition-colors hover:bg-accent hover:text-destructive"
+                    >
+                      <UnlinkIcon className="size-3.5" />
+                    </button>
+                  ) : null}
+                </form>
+              ) : (
+                <>
+                  {showAiEdit ? (
+                    <div className="relative">
+                      {props.readOnly ? (
                         <button
                           type="button"
-                          aria-expanded={bubblePanel === "ai"}
                           onMouseDown={(event) => event.preventDefault()}
-                          onClick={() =>
-                            setBubblePanel((current) => (current === "ai" ? "none" : "ai"))
-                          }
-                          className={cn(
-                            "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent",
-                            bubblePanel === "ai" && "bg-accent",
-                          )}
+                          onClick={() => sendSelectionAction("ask")}
+                          className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent"
                         >
                           <SquarePenIcon className="size-3.5 text-muted-foreground" />
                           <span>
-                            <T>AI Edit</T>
+                            <T>Ask AI</T>
                           </span>
                         </button>
-                        {bubblePanel === "ai" ? (
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            aria-expanded={bubblePanel === "ai"}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() =>
+                              setBubblePanel((current) => (current === "ai" ? "none" : "ai"))
+                            }
+                            className={cn(
+                              "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent",
+                              bubblePanel === "ai" && "bg-accent",
+                            )}
+                          >
+                            <SquarePenIcon className="size-3.5 text-muted-foreground" />
+                            <span>
+                              <T>AI Edit</T>
+                            </span>
+                          </button>
+                          {bubblePanel === "ai" ? (
+                            <div
+                              role="menu"
+                              aria-label={gt("AI Edit")}
+                              className="dropdown-glass absolute top-full left-0 z-10 mt-1.5 min-w-36 rounded-lg border border-border/75 p-1 shadow-lg shadow-black/20 dark:shadow-black/55"
+                            >
+                              <BubbleDropdownItem onClick={() => sendSelectionAction("polish")}>
+                                <T>Polish</T>
+                              </BubbleDropdownItem>
+                              <BubbleDropdownItem onClick={() => sendSelectionAction("shorten")}>
+                                <T>Shorten</T>
+                              </BubbleDropdownItem>
+                              <BubbleDropdownItem onClick={() => sendSelectionAction("expand")}>
+                                <T>Expand</T>
+                              </BubbleDropdownItem>
+                              <div className="my-1 h-px bg-border/70" />
+                              <BubbleDropdownItem onClick={() => sendSelectionAction("ask")}>
+                                <T>Ask AI</T>
+                              </BubbleDropdownItem>
+                            </div>
+                          ) : null}
+                        </>
+                      )}
+                    </div>
+                  ) : null}
+
+                  {showAiEdit && showFormatting ? (
+                    <span className="mx-0.5 h-4 w-px bg-border/80" aria-hidden />
+                  ) : null}
+
+                  {showFormatting ? (
+                    <>
+                      <div className="relative">
+                        <button
+                          type="button"
+                          aria-label={gt("Text style")}
+                          aria-expanded={bubblePanel === "block"}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() =>
+                            setBubblePanel((current) => (current === "block" ? "none" : "block"))
+                          }
+                          className={cn(
+                            "inline-flex h-7 cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+                            bubblePanel === "block" && "bg-accent text-foreground",
+                          )}
+                        >
+                          <span className="min-w-4 text-center font-semibold">
+                            {activeBlockBadge(editor)}
+                          </span>
+                          <ChevronDownIcon className="size-3 opacity-70" />
+                        </button>
+                        {bubblePanel === "block" ? (
                           <div
                             role="menu"
-                            aria-label={gt("AI Edit")}
-                            className="dropdown-glass absolute top-full left-0 z-10 mt-1.5 min-w-36 rounded-lg border border-border/75 p-1 shadow-lg shadow-black/20 dark:shadow-black/55"
+                            aria-label={gt("Text style")}
+                            className="dropdown-glass absolute top-full left-0 z-10 mt-1.5 min-w-40 rounded-lg border border-border/75 p-1 shadow-lg shadow-black/20 dark:shadow-black/55"
                           >
-                            <BubbleDropdownItem onClick={() => sendSelectionAction("polish")}>
-                              <T>Polish</T>
+                            <BubbleDropdownItem
+                              active={
+                                editor.isActive("paragraph") &&
+                                !editor.isActive("bulletList") &&
+                                !editor.isActive("orderedList") &&
+                                !editor.isActive("taskList") &&
+                                !editor.isActive("blockquote")
+                              }
+                              icon={<PilcrowIcon className="size-3.5" />}
+                              onClick={() => {
+                                editor.chain().focus().setParagraph().run();
+                                setBubblePanel("none");
+                              }}
+                            >
+                              <T>Text</T>
                             </BubbleDropdownItem>
-                            <BubbleDropdownItem onClick={() => sendSelectionAction("shorten")}>
-                              <T>Shorten</T>
+                            <BubbleDropdownItem
+                              active={editor.isActive("heading", { level: 1 })}
+                              icon={<Heading1Icon className="size-3.5" />}
+                              onClick={() => {
+                                editor.chain().focus().toggleHeading({ level: 1 }).run();
+                                setBubblePanel("none");
+                              }}
+                            >
+                              <T>Heading 1</T>
                             </BubbleDropdownItem>
-                            <BubbleDropdownItem onClick={() => sendSelectionAction("expand")}>
-                              <T>Expand</T>
+                            <BubbleDropdownItem
+                              active={editor.isActive("heading", { level: 2 })}
+                              icon={<Heading2Icon className="size-3.5" />}
+                              onClick={() => {
+                                editor.chain().focus().toggleHeading({ level: 2 }).run();
+                                setBubblePanel("none");
+                              }}
+                            >
+                              <T>Heading 2</T>
+                            </BubbleDropdownItem>
+                            <BubbleDropdownItem
+                              active={editor.isActive("heading", { level: 3 })}
+                              icon={<Heading3Icon className="size-3.5" />}
+                              onClick={() => {
+                                editor.chain().focus().toggleHeading({ level: 3 }).run();
+                                setBubblePanel("none");
+                              }}
+                            >
+                              <T>Heading 3</T>
                             </BubbleDropdownItem>
                             <div className="my-1 h-px bg-border/70" />
-                            <BubbleDropdownItem onClick={() => sendSelectionAction("ask")}>
-                              <T>Ask AI</T>
+                            <BubbleDropdownItem
+                              active={editor.isActive("bulletList")}
+                              icon={<ListIcon className="size-3.5" />}
+                              onClick={() => {
+                                editor.chain().focus().toggleBulletList().run();
+                                setBubblePanel("none");
+                              }}
+                            >
+                              <T>Bullet list</T>
+                            </BubbleDropdownItem>
+                            <BubbleDropdownItem
+                              active={editor.isActive("orderedList")}
+                              icon={<ListOrderedIcon className="size-3.5" />}
+                              onClick={() => {
+                                editor.chain().focus().toggleOrderedList().run();
+                                setBubblePanel("none");
+                              }}
+                            >
+                              <T>Numbered list</T>
+                            </BubbleDropdownItem>
+                            <BubbleDropdownItem
+                              active={editor.isActive("taskList")}
+                              icon={<CheckSquareIcon className="size-3.5" />}
+                              onClick={() => {
+                                editor.chain().focus().toggleTaskList().run();
+                                setBubblePanel("none");
+                              }}
+                            >
+                              <T>Task list</T>
+                            </BubbleDropdownItem>
+                            <BubbleDropdownItem
+                              active={editor.isActive("blockquote")}
+                              icon={<QuoteIcon className="size-3.5" />}
+                              onClick={() => {
+                                editor.chain().focus().toggleBlockquote().run();
+                                setBubblePanel("none");
+                              }}
+                            >
+                              <T>Blockquote</T>
+                            </BubbleDropdownItem>
+                            <BubbleDropdownItem
+                              active={editor.isActive("codeBlock")}
+                              icon={<Code2Icon className="size-3.5" />}
+                              onClick={() => {
+                                editor.chain().focus().toggleCodeBlock().run();
+                                setBubblePanel("none");
+                              }}
+                            >
+                              <T>Code block</T>
                             </BubbleDropdownItem>
                           </div>
                         ) : null}
-                      </>
-                    )}
-                  </div>
-                ) : null}
+                      </div>
 
-                {showAiEdit && showFormatting ? (
-                  <span className="mx-0.5 h-4 w-px bg-border/80" aria-hidden />
-                ) : null}
-
-                {showFormatting ? (
-                  <>
-                    <div className="relative">
-                      <button
-                        type="button"
-                        aria-label={gt("Text style")}
-                        aria-expanded={bubblePanel === "block"}
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() =>
-                          setBubblePanel((current) => (current === "block" ? "none" : "block"))
-                        }
-                        className={cn(
-                          "inline-flex h-7 cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
-                          bubblePanel === "block" && "bg-accent text-foreground",
-                        )}
+                      <BubbleIconButton
+                        label={gt("Bold")}
+                        active={editor.isActive("bold")}
+                        onClick={() => editor.chain().focus().toggleBold().run()}
                       >
-                        <span className="min-w-4 text-center font-semibold">
-                          {activeBlockBadge(editor)}
-                        </span>
-                        <ChevronDownIcon className="size-3 opacity-70" />
-                      </button>
-                      {bubblePanel === "block" ? (
-                        <div
-                          role="menu"
-                          aria-label={gt("Text style")}
-                          className="dropdown-glass absolute top-full left-0 z-10 mt-1.5 min-w-40 rounded-lg border border-border/75 p-1 shadow-lg shadow-black/20 dark:shadow-black/55"
-                        >
-                          <BubbleDropdownItem
-                            active={
-                              editor.isActive("paragraph") &&
-                              !editor.isActive("bulletList") &&
-                              !editor.isActive("orderedList") &&
-                              !editor.isActive("taskList") &&
-                              !editor.isActive("blockquote")
-                            }
-                            icon={<PilcrowIcon className="size-3.5" />}
-                            onClick={() => {
-                              editor.chain().focus().setParagraph().run();
-                              setBubblePanel("none");
-                            }}
-                          >
-                            <T>Text</T>
-                          </BubbleDropdownItem>
-                          <BubbleDropdownItem
-                            active={editor.isActive("heading", { level: 1 })}
-                            icon={<Heading1Icon className="size-3.5" />}
-                            onClick={() => {
-                              editor.chain().focus().toggleHeading({ level: 1 }).run();
-                              setBubblePanel("none");
-                            }}
-                          >
-                            <T>Heading 1</T>
-                          </BubbleDropdownItem>
-                          <BubbleDropdownItem
-                            active={editor.isActive("heading", { level: 2 })}
-                            icon={<Heading2Icon className="size-3.5" />}
-                            onClick={() => {
-                              editor.chain().focus().toggleHeading({ level: 2 }).run();
-                              setBubblePanel("none");
-                            }}
-                          >
-                            <T>Heading 2</T>
-                          </BubbleDropdownItem>
-                          <BubbleDropdownItem
-                            active={editor.isActive("heading", { level: 3 })}
-                            icon={<Heading3Icon className="size-3.5" />}
-                            onClick={() => {
-                              editor.chain().focus().toggleHeading({ level: 3 }).run();
-                              setBubblePanel("none");
-                            }}
-                          >
-                            <T>Heading 3</T>
-                          </BubbleDropdownItem>
-                          <div className="my-1 h-px bg-border/70" />
-                          <BubbleDropdownItem
-                            active={editor.isActive("bulletList")}
-                            icon={<ListIcon className="size-3.5" />}
-                            onClick={() => {
-                              editor.chain().focus().toggleBulletList().run();
-                              setBubblePanel("none");
-                            }}
-                          >
-                            <T>Bullet list</T>
-                          </BubbleDropdownItem>
-                          <BubbleDropdownItem
-                            active={editor.isActive("orderedList")}
-                            icon={<ListOrderedIcon className="size-3.5" />}
-                            onClick={() => {
-                              editor.chain().focus().toggleOrderedList().run();
-                              setBubblePanel("none");
-                            }}
-                          >
-                            <T>Numbered list</T>
-                          </BubbleDropdownItem>
-                          <BubbleDropdownItem
-                            active={editor.isActive("taskList")}
-                            icon={<CheckSquareIcon className="size-3.5" />}
-                            onClick={() => {
-                              editor.chain().focus().toggleTaskList().run();
-                              setBubblePanel("none");
-                            }}
-                          >
-                            <T>Task list</T>
-                          </BubbleDropdownItem>
-                          <BubbleDropdownItem
-                            active={editor.isActive("blockquote")}
-                            icon={<QuoteIcon className="size-3.5" />}
-                            onClick={() => {
-                              editor.chain().focus().toggleBlockquote().run();
-                              setBubblePanel("none");
-                            }}
-                          >
-                            <T>Blockquote</T>
-                          </BubbleDropdownItem>
-                          <BubbleDropdownItem
-                            active={editor.isActive("codeBlock")}
-                            icon={<Code2Icon className="size-3.5" />}
-                            onClick={() => {
-                              editor.chain().focus().toggleCodeBlock().run();
-                              setBubblePanel("none");
-                            }}
-                          >
-                            <T>Code block</T>
-                          </BubbleDropdownItem>
-                        </div>
-                      ) : null}
-                    </div>
+                        <BoldIcon className="size-3.5" />
+                      </BubbleIconButton>
+                      <BubbleIconButton
+                        label={gt("Italic")}
+                        active={editor.isActive("italic")}
+                        onClick={() => editor.chain().focus().toggleItalic().run()}
+                      >
+                        <ItalicIcon className="size-3.5" />
+                      </BubbleIconButton>
+                      <BubbleIconButton
+                        label={gt("Underline")}
+                        active={editor.isActive("underline")}
+                        onClick={() => editor.chain().focus().toggleUnderline().run()}
+                      >
+                        <UnderlineIcon className="size-3.5" />
+                      </BubbleIconButton>
+                      <BubbleIconButton
+                        label={gt("Strikethrough")}
+                        active={editor.isActive("strike")}
+                        onClick={() => editor.chain().focus().toggleStrike().run()}
+                      >
+                        <StrikethroughIcon className="size-3.5" />
+                      </BubbleIconButton>
+                      <BubbleIconButton
+                        label={gt("Link")}
+                        active={hasExistingLink}
+                        onClick={openLinkPanel}
+                      >
+                        <Link2Icon className="size-3.5" />
+                      </BubbleIconButton>
+                      <BubbleIconButton
+                        label={gt("Inline code")}
+                        active={editor.isActive("code")}
+                        onClick={() => editor.chain().focus().toggleCode().run()}
+                      >
+                        <CodeIcon className="size-3.5" />
+                      </BubbleIconButton>
+                    </>
+                  ) : null}
+                </>
+              )}
+            </div>
+          </BubbleMenu>
 
-                    <BubbleIconButton
-                      label={gt("Bold")}
-                      active={editor.isActive("bold")}
-                      onClick={() => editor.chain().focus().toggleBold().run()}
-                    >
-                      <BoldIcon className="size-3.5" />
-                    </BubbleIconButton>
-                    <BubbleIconButton
-                      label={gt("Italic")}
-                      active={editor.isActive("italic")}
-                      onClick={() => editor.chain().focus().toggleItalic().run()}
-                    >
-                      <ItalicIcon className="size-3.5" />
-                    </BubbleIconButton>
-                    <BubbleIconButton
-                      label={gt("Underline")}
-                      active={editor.isActive("underline")}
-                      onClick={() => editor.chain().focus().toggleUnderline().run()}
-                    >
-                      <UnderlineIcon className="size-3.5" />
-                    </BubbleIconButton>
-                    <BubbleIconButton
-                      label={gt("Strikethrough")}
-                      active={editor.isActive("strike")}
-                      onClick={() => editor.chain().focus().toggleStrike().run()}
-                    >
-                      <StrikethroughIcon className="size-3.5" />
-                    </BubbleIconButton>
-                    <BubbleIconButton
-                      label={gt("Link")}
-                      active={hasExistingLink}
-                      onClick={openLinkPanel}
-                    >
-                      <Link2Icon className="size-3.5" />
-                    </BubbleIconButton>
-                    <BubbleIconButton
-                      label={gt("Inline code")}
-                      active={editor.isActive("code")}
-                      onClick={() => editor.chain().focus().toggleCode().run()}
-                    >
-                      <CodeIcon className="size-3.5" />
-                    </BubbleIconButton>
-                  </>
-                ) : null}
-              </>
-            )}
-          </div>
-        </BubbleMenu>
-
-        {headings.length >= 2 ? (
-          <div
-            className="absolute top-6 right-3 z-20 hidden @lg:block"
-            onMouseEnter={() => setOutlineOpen(true)}
-            onMouseLeave={() => setOutlineOpen(false)}
-          >
-            <button
-              type="button"
-              aria-label={gt("Document outline")}
-              aria-expanded={outlineOpen}
-              onClick={() => setOutlineOpen((open) => !open)}
-              className="flex cursor-pointer flex-col items-end gap-1.5 rounded-md p-1.5 opacity-45 transition-opacity hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
+          {headings.length >= 2 ? (
+            <div
+              className="absolute top-6 right-3 z-20 hidden @lg:block"
+              onMouseEnter={() => setOutlineOpen(true)}
+              onMouseLeave={() => setOutlineOpen(false)}
             >
-              {headings.slice(0, 18).map((heading) => (
-                <span
-                  key={heading.index}
-                  className={cn(
-                    "block h-0.5 rounded-full bg-foreground/70",
-                    heading.level === 1 ? "w-3.5" : heading.level === 2 ? "w-2.5" : "w-1.5",
-                  )}
-                />
-              ))}
-            </button>
-            {outlineOpen ? (
-              <nav
+              <button
+                type="button"
                 aria-label={gt("Document outline")}
-                className="dropdown-glass absolute top-0 right-0 z-30 max-h-80 w-56 overflow-y-auto rounded-lg border border-border/75 p-1.5 shadow-lg shadow-black/20 dark:shadow-black/55"
+                aria-expanded={outlineOpen}
+                onClick={() => setOutlineOpen((open) => !open)}
+                className="flex cursor-pointer flex-col items-end gap-1.5 rounded-md p-1.5 opacity-45 transition-opacity hover:opacity-100 focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
               >
-                {headings.map((heading) => (
-                  <button
+                {headings.slice(0, 18).map((heading) => (
+                  <span
                     key={heading.index}
-                    type="button"
-                    onClick={() => scrollToHeading(heading.index)}
                     className={cn(
-                      "block w-full cursor-pointer truncate rounded-sm py-1 pr-2 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
-                      heading.level === 1
-                        ? "pl-2 font-medium text-foreground"
-                        : heading.level === 2
-                          ? "pl-4"
-                          : "pl-6",
+                      "block h-0.5 rounded-full bg-foreground/70",
+                      heading.level === 1 ? "w-3.5" : heading.level === 2 ? "w-2.5" : "w-1.5",
                     )}
-                  >
-                    {heading.text}
-                  </button>
+                  />
                 ))}
-              </nav>
-            ) : null}
-          </div>
-        ) : null}
+              </button>
+              {outlineOpen ? (
+                <nav
+                  aria-label={gt("Document outline")}
+                  className="dropdown-glass absolute top-0 right-0 z-30 max-h-80 w-56 overflow-y-auto rounded-lg border border-border/75 p-1.5 shadow-lg shadow-black/20 dark:shadow-black/55"
+                >
+                  {headings.map((heading) => (
+                    <button
+                      key={heading.index}
+                      type="button"
+                      onClick={() => scrollToHeading(heading.index)}
+                      className={cn(
+                        "block w-full cursor-pointer truncate rounded-sm py-1 pr-2 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground",
+                        heading.level === 1
+                          ? "pl-2 font-medium text-foreground"
+                          : heading.level === 2
+                            ? "pl-4"
+                            : "pl-6",
+                      )}
+                    >
+                      {heading.text}
+                    </button>
+                  ))}
+                </nav>
+              ) : null}
+            </div>
+          ) : null}
 
-        <ScrollArea
-          ref={scrollContainerRef}
-          className="min-h-0 flex-1"
-          onScrollCapture={() => {
-            if (!editor || editor.state.selection.empty) return;
-            const viewport = scrollContainerRef.current;
-            const selection = window.getSelection();
-            if (viewport && selection && selection.rangeCount > 0) {
-              const selRect = selection.getRangeAt(0).getBoundingClientRect();
-              const viewRect = viewport.getBoundingClientRect();
-              if (selRect.bottom < viewRect.top || selRect.top > viewRect.bottom) {
-                editor.view.dispatch(editor.state.tr.setMeta(MARKDOWN_BUBBLE_MENU_KEY, "hide"));
-                return;
+          <ScrollArea
+            ref={scrollContainerRef}
+            className="min-h-0 flex-1"
+            onScrollCapture={() => {
+              if (!editor || editor.state.selection.empty) return;
+              const viewport = scrollContainerRef.current;
+              const selection = window.getSelection();
+              if (viewport && selection && selection.rangeCount > 0) {
+                const selRect = selection.getRangeAt(0).getBoundingClientRect();
+                const viewRect = viewport.getBoundingClientRect();
+                if (selRect.bottom < viewRect.top || selRect.top > viewRect.bottom) {
+                  editor.view.dispatch(editor.state.tr.setMeta(MARKDOWN_BUBBLE_MENU_KEY, "hide"));
+                  return;
+                }
               }
-            }
-            editor.view.dispatch(
-              editor.state.tr.setMeta(MARKDOWN_BUBBLE_MENU_KEY, "updatePosition"),
-            );
-          }}
-          onMouseDown={(event) => {
-            if (props.readOnly) return;
-            const target = event.target as HTMLElement;
-            if (target.closest("[data-markdown-editor]")) return;
-            event.preventDefault();
-            editor.commands.focus("end");
-          }}
-        >
-          <div className="relative mx-auto min-h-full w-full max-w-3xl px-6 py-7 sm:px-10 sm:py-9">
-            {!props.readOnly && isEmptyDocument ? (
-              <span
-                aria-hidden
-                className="markdown-document-placeholder pointer-events-none absolute top-7 left-6 text-placeholder select-none sm:top-9 sm:left-10"
-              >
-                {placeholderText}
-              </span>
-            ) : null}
-            <EditorContent editor={editor} />
-          </div>
-        </ScrollArea>
+              editor.view.dispatch(
+                editor.state.tr.setMeta(MARKDOWN_BUBBLE_MENU_KEY, "updatePosition"),
+              );
+            }}
+            onMouseDown={(event) => {
+              if (props.readOnly) return;
+              const target = event.target as HTMLElement;
+              if (target.closest("[data-markdown-editor]")) return;
+              event.preventDefault();
+              editor.commands.focus("end");
+            }}
+          >
+            <div className="relative mx-auto min-h-full w-full max-w-3xl px-6 py-7 sm:px-10 sm:py-9">
+              {!props.readOnly && isEmptyDocument ? (
+                <span
+                  aria-hidden
+                  className="markdown-document-placeholder pointer-events-none absolute top-7 left-6 text-placeholder select-none sm:top-9 sm:left-10"
+                >
+                  {placeholderText}
+                </span>
+              ) : null}
+              <EditorContent editor={editor} />
+            </div>
+          </ScrollArea>
 
-        <div
-          data-testid="markdown-document-footer"
-          className="flex h-7 shrink-0 items-center justify-between border-t border-border/40 bg-background px-4 text-2xs text-muted-foreground/75 tabular-nums select-none"
-        >
-          <span>{props.readOnly ? <T>Read-only</T> : null}</span>
-          <span>
-            {selectedChars > 0
-              ? gt("{selected} / {total} chars", {
-                  selected: selectedChars.toLocaleString(),
-                  total: totalChars.toLocaleString(),
-                })
-              : gt("{count} chars", { count: totalChars.toLocaleString() })}
-          </span>
+          <div
+            data-testid="markdown-document-footer"
+            className="flex h-7 shrink-0 items-center justify-between border-t border-border/40 bg-background px-4 text-2xs text-muted-foreground/75 tabular-nums select-none"
+          >
+            <span>{props.readOnly ? <T>Read-only</T> : null}</span>
+            <span>
+              {selectedChars > 0
+                ? gt("{selected} / {total} chars", {
+                    selected: selectedChars.toLocaleString(),
+                    total: totalChars.toLocaleString(),
+                  })
+                : gt("{count} chars", { count: totalChars.toLocaleString() })}
+            </span>
+          </div>
         </div>
-      </div>
-    </MarkdownDocumentAssetContext>
+      </MarkdownDocumentAssetContext>
+    </MarkdownReadOnlyContext>
   );
 }
 

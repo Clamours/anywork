@@ -99,6 +99,41 @@ describe("computeOfficeEditBarPosition", () => {
       }),
     ).toBeNull();
   });
+
+  it("centers horizontally over the selection when align is center while clamping inside viewport edges", () => {
+    const centered = computeOfficeEditBarPosition({
+      selectionRect: { left: 260, top: 200, width: 120, height: 22 },
+      viewportRect: { left: 0, top: 0, width: 720, height: 600 },
+      barWidth: 360,
+      barHeight: 38,
+      align: "center",
+    });
+    expect(centered).toEqual({
+      left: 140,
+      top: 200 - OFFICE_EDIT_BAR_GAP - 38,
+      maxWidth: 720 - OFFICE_EDIT_BAR_EDGE_INSET * 2,
+      placement: "above",
+    });
+
+    const clampedLeft = computeOfficeEditBarPosition({
+      selectionRect: { left: 20, top: 200, width: 40, height: 22 },
+      viewportRect: { left: 0, top: 0, width: 720, height: 600 },
+      barWidth: 360,
+      barHeight: 38,
+      align: "center",
+    });
+    expect(clampedLeft?.left).toBe(OFFICE_EDIT_BAR_EDGE_INSET);
+
+    const overflowingRight = computeOfficeEditBarPosition({
+      selectionRect: { left: 200, top: 200, width: 900, height: 22 },
+      viewportRect: { left: 0, top: 0, width: 720, height: 600 },
+      barWidth: 360,
+      barHeight: 38,
+      align: "center",
+    });
+    expect(overflowingRight?.left).toBe(280);
+    expect(overflowingRight!.left + 360).toBeLessThanOrEqual(720 - OFFICE_EDIT_BAR_EDGE_INSET);
+  });
 });
 
 describe("computeSelectionAnchorRect", () => {
