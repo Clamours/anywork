@@ -28,6 +28,7 @@ vi.mock("@react-navigation/native", () => ({
   usePreventRemove: () => {},
 }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
+vi.mock("expo-constants", () => ({ default: { expoConfig: { extra: {} } } }));
 vi.mock("@expo/ui/community/datetime-picker", () => ({ DateTimePicker: () => null }));
 vi.mock("../../components/ui/Dialog", () => ({ alert: mocks.alert }));
 vi.mock("../../components/ui/AppText", () => ({ AppText: Children }));
@@ -125,6 +126,11 @@ vi.mock("../../lib/modelOptions", () => ({
 vi.mock("../../state/session", () => ({
   readEnvironmentScope: () => true,
   usePreparedConnection: () => ({ _tag: "None" }),
+}));
+vi.mock("../../state/bots", () => ({
+  botsEnvironment: {
+    list: () => ({}),
+  },
 }));
 vi.mock("../../state/server", () => ({
   serverEnvironment: {

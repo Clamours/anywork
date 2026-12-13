@@ -43,6 +43,7 @@ import { useProjects, useQuietThreadShell } from "../../state/entities";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
+import { isBotsFeatureEnabled } from "../../env";
 import { botsEnvironment } from "../../state/bots";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
@@ -267,7 +268,7 @@ function ScheduledTaskRow(props: {
                 {messages(RUN_STATUS_LABELS[props.task.lastRunStatus])}
               </Badge>
             ) : null}
-            {props.task.botId ? (
+            {isBotsFeatureEnabled && props.task.botId ? (
               <Badge
                 size="sm"
                 variant="outline"
@@ -464,7 +465,7 @@ export function ScheduledWorkspacePage(props: {
   const connectedEnvIds = connectedEnvironments.map((env) => env.environmentId);
   const connectedEnvKey = environmentIdsKey(connectedEnvIds);
   const taskQueries = useAtomValue(workScheduledTasksListAtom(connectedEnvKey));
-  const botQueries = useAtomValue(workBotsListAtom(connectedEnvKey));
+  const botQueries = useAtomValue(workBotsListAtom(isBotsFeatureEnabled ? connectedEnvKey : ""));
   const writePermissions = useAtomValue(workScheduledTaskWritePermissionsAtom(connectedEnvKey));
   const botNameByKey = new Map<string, string>();
   for (let index = 0; index < connectedEnvironments.length; index += 1) {
@@ -547,13 +548,15 @@ export function ScheduledWorkspacePage(props: {
       return [];
     }
     if (queryResult._tag !== "Success") return [];
-    return queryResult.value.tasks.map((task) => ({
-      environmentId: env.environmentId,
-      environmentLabel:
-        environments.length > 1 ? settingsScopeEnvironmentLabel(env, environments) : null,
-      timeZone: queryResult.value.timeZone ?? null,
-      task,
-    }));
+    return queryResult.value.tasks
+      .filter((task) => isBotsFeatureEnabled || task.botId == null)
+      .map((task) => ({
+        environmentId: env.environmentId,
+        environmentLabel:
+          environments.length > 1 ? settingsScopeEnvironmentLabel(env, environments) : null,
+        timeZone: queryResult.value.timeZone ?? null,
+        task,
+      }));
   });
 
   const selectedSpace =

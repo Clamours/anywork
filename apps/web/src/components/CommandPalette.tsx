@@ -99,6 +99,7 @@ import type { LegendListRef } from "@legendapp/list/react";
 import { useAtomValue } from "@effect/atom-react";
 
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
+import { isBotsFeatureEnabled } from "../env";
 import { useDesktopLocalBootstraps } from "../connection/useDesktopLocalBootstraps";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { copyThreadReference } from "../lib/copyThreadReference";
@@ -1628,27 +1629,31 @@ function OpenCommandPaletteDialog(props: {
         await navigate({ to: "/spaces" });
       },
     },
-    {
-      kind: "action",
-      value: "action:bots",
-      searchTerms: ["bots", "assistants", "agents", "memory", "soul", "persistent"],
-      title: gt("Open bots"),
-      icon: <BotIcon className={ITEM_ICON_CLASS} />,
-      shortcutCommand: "work.bots",
-      run: async () => {
-        await navigate({ to: "/bots" });
-      },
-    },
-    {
-      kind: "action",
-      value: "action:new-bot",
-      searchTerms: ["new bot", "create bot", "assistant", "soul", "persistent"],
-      title: gt("New bot"),
-      icon: <PlusIcon className={ITEM_ICON_CLASS} />,
-      run: async () => {
-        await navigate({ to: "/bots", search: { create: "1" } });
-      },
-    },
+    ...(isBotsFeatureEnabled
+      ? [
+          {
+            kind: "action" as const,
+            value: "action:bots",
+            searchTerms: ["bots", "assistants", "agents", "memory", "soul", "persistent"],
+            title: gt("Open bots"),
+            icon: <BotIcon className={ITEM_ICON_CLASS} />,
+            shortcutCommand: "work.bots" as const,
+            run: async () => {
+              await navigate({ to: "/bots" });
+            },
+          },
+          {
+            kind: "action" as const,
+            value: "action:new-bot",
+            searchTerms: ["new bot", "create bot", "assistant", "soul", "persistent"],
+            title: gt("New bot"),
+            icon: <PlusIcon className={ITEM_ICON_CLASS} />,
+            run: async () => {
+              await navigate({ to: "/bots", search: { create: "1" } });
+            },
+          },
+        ]
+      : []),
     {
       kind: "action",
       value: "action:outputs",

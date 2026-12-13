@@ -14,6 +14,7 @@ import type {
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
+import { isBotsFeatureEnabled } from "../env";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
   allEnvironmentBotsAtom,
@@ -44,10 +45,18 @@ export interface GlobalBotSidebarBadge {
   readonly unreadCount: number;
 }
 
+const EMPTY_BOT_TRIAGE: AllEnvironmentBotTriage = { active: [], paused: [], archived: [] };
+const EMPTY_BOT_BY_PRIMARY_THREAD_KEY_ATOM = Atom.make<ReadonlyMap<string, EnvironmentBotEntry>>(
+  new Map(),
+).pipe(Atom.withLabel("web-bots:by-primary-thread-key:empty"));
+
 const allEnvironmentBotTriageAtom = Atom.make((get): AllEnvironmentBotTriage => {
+  if (!isBotsFeatureEnabled) {
+    return EMPTY_BOT_TRIAGE;
+  }
   const allBots = get(allEnvironmentBotsAtom);
   if (allBots.length === 0) {
-    return { active: [], paused: [], archived: [] };
+    return EMPTY_BOT_TRIAGE;
   }
   const shells = get(environmentThreadShells.threadShellsAtom);
   const botsByEnv = new Map<EnvironmentId, BotRecord[]>();
@@ -149,8 +158,10 @@ export function refreshEnvironmentBots(environmentId: EnvironmentId): void {
 }
 
 export function useBotForThread(ref: ScopedThreadRef | null): EnvironmentBotEntry | null {
-  const byThreadKey = useAtomValue(botByPrimaryThreadKeyAtom);
-  if (ref === null) return null;
+  const byThreadKey = useAtomValue(
+    isBotsFeatureEnabled ? botByPrimaryThreadKeyAtom : EMPTY_BOT_BY_PRIMARY_THREAD_KEY_ATOM,
+  );
+  if (!isBotsFeatureEnabled || ref === null) return null;
   return byThreadKey.get(botScopeThreadKey(ref.environmentId, ref.threadId)) ?? null;
 }
 

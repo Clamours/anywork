@@ -23,6 +23,7 @@ import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { isBotsFeatureEnabled } from "../../env";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
@@ -124,7 +125,7 @@ export function ScheduledTaskProposalCard(props: {
     messages,
     locale,
   );
-  const isBotRoutine = (liveTask?.botId ?? props.proposal.botId) != null;
+  const isBotRoutine = isBotsFeatureEnabled && (liveTask?.botId ?? props.proposal.botId) != null;
   const canCollapsePrompt = displayPrompt.length > 160 || displayPrompt.split("\n").length > 3;
 
   const activate = async () => {
@@ -214,7 +215,7 @@ export function ScheduledTaskProposalCard(props: {
       ) : null}
 
       <View className="flex-row flex-wrap items-center gap-x-3 gap-y-1">
-        {props.proposal.botName ? (
+        {isBotsFeatureEnabled && props.proposal.botName ? (
           <Text className="text-xs text-foreground-muted">
             <T>
               Bot: <Var>{props.proposal.botName}</Var>

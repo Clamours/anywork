@@ -194,3 +194,28 @@ const make: Effect.Effect<
 });
 
 export const layer = Layer.effect(ScheduledTaskRunHooks, make);
+
+const disabledHooks: ScheduledTaskRunHooksShape = {
+  checkRunnable: Effect.fn("BotRoutineHooks.disabled.checkRunnable")((task) =>
+    Effect.succeed(
+      task.botId == null
+        ? ({ runnable: true } as const)
+        : ({
+            runnable: false,
+            reason: "Bots are disabled in this build.",
+            manualMessage: "Bots are disabled in this build.",
+            rescheduleReason: "bots feature disabled",
+          } as const),
+    ),
+  ),
+  prepareRun: Effect.fn("BotRoutineHooks.disabled.prepareRun")(({ rawPrompt }) =>
+    Effect.succeed({ prompt: rawPrompt }),
+  ),
+  shouldInspectRunOutput: () => false,
+  onRunCompleted: Effect.fn("BotRoutineHooks.disabled.onRunCompleted")(() =>
+    Effect.succeed({ archivedThread: false }),
+  ),
+  onRunFailed: Effect.fn("BotRoutineHooks.disabled.onRunFailed")(() => Effect.void),
+};
+
+export const layerDisabled = Layer.succeed(ScheduledTaskRunHooks, disabledHooks);

@@ -16,6 +16,7 @@ interface ImportMetaEnv {
   readonly VITE_RELAY_OTLP_TRACES_TOKEN: string;
   readonly ANYWORK_DESKTOP_UPDATE_REPOSITORY: string;
   readonly ANYWORK_FEATURE_SECRETS: string;
+  readonly ANYWORK_FEATURE_BOTS: string;
   readonly APP_VERSION: string;
 }
 

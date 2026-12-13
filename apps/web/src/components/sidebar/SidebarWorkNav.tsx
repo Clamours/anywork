@@ -10,6 +10,7 @@ import {
 import { memo } from "react";
 
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "../ui/sidebar";
+import { isBotsFeatureEnabled } from "../../env";
 import { useBotSidebarBadge } from "../../state/bots";
 
 export const SidebarWorkNav = memo(function SidebarWorkNav() {
@@ -44,16 +45,20 @@ export const SidebarWorkNav = memo(function SidebarWorkNav() {
         void navigate({ to: "/spaces" });
       },
     },
-    {
-      key: "bots",
-      label: gt("Bots"),
-      icon: BotIcon,
-      active: pathname === "/bots" && !hasSpecificBotSelected,
-      onClick: () => {
-        closeMobile();
-        void navigate({ to: "/bots" });
-      },
-    },
+    ...(isBotsFeatureEnabled
+      ? [
+          {
+            key: "bots",
+            label: gt("Bots"),
+            icon: BotIcon,
+            active: pathname === "/bots" && !hasSpecificBotSelected,
+            onClick: () => {
+              closeMobile();
+              void navigate({ to: "/bots" });
+            },
+          } as const,
+        ]
+      : []),
     {
       key: "outputs",
       label: gt("Outputs"),

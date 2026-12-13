@@ -22,6 +22,7 @@ import {
 } from "lucide-react";
 import { memo, useState } from "react";
 
+import { isBotsFeatureEnabled } from "../../env";
 import { m } from "../../i18n/messages";
 import { useProjects } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
@@ -97,7 +98,7 @@ export const ScheduledTaskProposalCard = memo(function ScheduledTaskProposalCard
       project.id === (liveTask?.projectId ?? proposal.projectId),
   );
   const projectLabel = liveProject?.title ?? proposal.projectName ?? null;
-  const isBotRoutine = (liveTask?.botId ?? proposal.botId) != null;
+  const isBotRoutine = isBotsFeatureEnabled && (liveTask?.botId ?? proposal.botId) != null;
   const promptLines = displayPrompt.split("\n").length;
   const canCollapsePrompt = displayPrompt.length > 180 || promptLines > 3;
 
@@ -219,7 +220,7 @@ export const ScheduledTaskProposalCard = memo(function ScheduledTaskProposalCard
         ) : null}
 
         <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-2xs text-muted-foreground">
-          {proposal.botName ? (
+          {isBotsFeatureEnabled && proposal.botName ? (
             <span>
               <T>
                 Bot: <Var>{proposal.botName}</Var>

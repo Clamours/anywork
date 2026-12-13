@@ -5,6 +5,7 @@ import { T, useGT, useMessages } from "gt-react";
 import { ArrowUpRightIcon, Clock3Icon, PlusIcon } from "lucide-react";
 import { useState } from "react";
 
+import { isBotsFeatureEnabled } from "../../env";
 import { cn } from "../../lib/utils";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -53,7 +54,10 @@ export function SpaceScheduledPanel(props: {
 
   const projectIdSet = new Set(props.projectIds);
   const spaceTasks = (query.data?.tasks ?? []).filter(
-    (task) => task.projectId !== null && projectIdSet.has(task.projectId),
+    (task) =>
+      task.projectId !== null &&
+      projectIdSet.has(task.projectId) &&
+      (isBotsFeatureEnabled || task.botId == null),
   );
 
   return (

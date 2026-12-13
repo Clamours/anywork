@@ -64,6 +64,7 @@ import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { usePreparedConnection } from "../../state/session";
+import { isBotsFeatureEnabled } from "../../env";
 import { botsEnvironment } from "../../state/bots";
 import { buildModelOptions } from "../../lib/modelOptions";
 import { withImplicitFastModeSelection } from "../../lib/providerOptions";
@@ -796,11 +797,11 @@ function TaskForm({
     (target) => target.environmentId === environmentId,
   );
   const botsQuery = useEnvironmentQuery(
-    environmentUnavailable
+    environmentUnavailable || !isBotsFeatureEnabled
       ? null
       : botsEnvironment.list({ environmentId, input: { includeArchived: false } }),
   );
-  const availableBots = botsQuery.data?.bots ?? [];
+  const availableBots = isBotsFeatureEnabled ? (botsQuery.data?.bots ?? []) : [];
 
   const failure = (title: string, result: AtomCommandResult<unknown, unknown>) => {
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -989,7 +990,7 @@ function TaskForm({
         </SettingsSection>
 
         <SettingsSection title={gt("Context", { $context: "section heading: project and model" })}>
-          {availableBots.length > 0 || draft.botId !== null ? (
+          {isBotsFeatureEnabled && (availableBots.length > 0 || draft.botId !== null) ? (
             <SelectRow
               label={gt("Bot")}
               value={
@@ -1020,7 +1021,7 @@ function TaskForm({
           ) : null}
           <SelectRow
             label={gt("Project")}
-            borderTop={availableBots.length > 0 || draft.botId !== null}
+            borderTop={isBotsFeatureEnabled && (availableBots.length > 0 || draft.botId !== null)}
             value={
               projects.find((project) => project.id === draft.projectId)?.title ??
               (projects.length ? gt("Choose project") : gt("No projects available"))
@@ -1669,7 +1670,9 @@ function EnvironmentTasks({
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
   const visibleTasks = tasks.data?.tasks.filter(
-    (task) => projectIds === null || projectIds.includes(task.projectId),
+    (task) =>
+      (isBotsFeatureEnabled || task.botId == null) &&
+      (projectIds === null || projectIds.includes(task.projectId)),
   );
   const canOperate = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),

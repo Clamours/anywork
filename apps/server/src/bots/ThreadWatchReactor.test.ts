@@ -267,4 +267,109 @@ describe("ThreadWatchReactor", () => {
         }).pipe(Effect.provide(testLayer));
       }),
   );
+
+  it.effect(
+    "layerWithoutBotWatchers skips active bot watchers while still waking standalone threads",
+    () =>
+      Effect.gen(function* () {
+        const dispatched = yield* Ref.make<ReadonlyArray<OrchestrationV2Command>>([]);
+        const botWatcherThreadId = ThreadId.make("thread_active_bot");
+        const standaloneWatcherThreadId = ThreadId.make("thread_standalone_watcher");
+        const watchedThreadId = ThreadId.make("thread_watched_worker_2");
+        const now = DateTime.makeUnsafe("2026-11-30T00:00:00.000Z");
+        const nowIso = IsoDateTime.make("2026-11-30T00:00:00.000Z");
+
+        const testLayer = ThreadWatchReactor.layerWithoutBotWatchers.pipe(
+          Layer.provideMerge(BotStore.layer),
+          Layer.provideMerge(ThreadWatchStore.layer),
+          Layer.provideMerge(SqlitePersistence.layerMemory),
+          Layer.provideMerge(
+            Layer.succeed(Orchestrator.OrchestratorV2, {
+              dispatch: (command: OrchestrationV2Command) =>
+                Ref.update(dispatched, (items) => [...items, command]).pipe(
+                  Effect.as({ sequence: 1 }),
+                ),
+              streamDomainEvents: Stream.empty,
+            } as unknown as Orchestrator.OrchestratorV2["Service"]),
+          ),
+          Layer.provideMerge(
+            Layer.succeed(ProjectionStore.ProjectionStoreV2, {
+              getThread: (threadId: ThreadId) =>
+                Effect.succeed({
+                  id: threadId,
+                  projectId: ProjectId.make("proj_1"),
+                  title: "Thread",
+                  deletedAt: null,
+                  archivedAt: null,
+                }),
+            } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
+          ),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const bots = yield* BotStore.BotStore;
+          const watches = yield* ThreadWatchStore.ThreadWatchStore;
+          const reactor = yield* ThreadWatchReactor.ThreadWatchReactor;
+
+          yield* bots.upsert({
+            id: BotId.make("bot_active"),
+            slug: BotSlug.make("active-bot"),
+            name: "active-bot",
+            description: "",
+            avatar: DEFAULT_BOT_AVATAR,
+            status: "active",
+            homeProjectId: null,
+            managedWorkspaceProjectId: null,
+            primaryThreadId: botWatcherThreadId,
+            lastReadAt: null,
+            modelSelection: null,
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            connectorPolicy: DEFAULT_BOT_CONNECTOR_POLICY,
+            toolkitPolicy: DEFAULT_BOT_TOOLKIT_POLICY,
+            isolateNativeMcp: true,
+            autoMemory: true,
+            browserProfileId: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          });
+          yield* bots.bindThread({
+            threadId: botWatcherThreadId,
+            botId: BotId.make("bot_active"),
+            role: "primary",
+          });
+
+          const botWatch = yield* watches.create({
+            watcherThreadId: botWatcherThreadId,
+            watchedThreadId,
+            watchedProjectId: ProjectId.make("proj_1"),
+            triggers: ["completed"],
+          });
+          yield* watches.create({
+            watcherThreadId: standaloneWatcherThreadId,
+            watchedThreadId,
+            watchedProjectId: ProjectId.make("proj_1"),
+            triggers: ["completed"],
+          });
+
+          yield* reactor.handle({
+            eventId: EventId.make("evt_done_2"),
+            threadId: watchedThreadId,
+            runId: RunId.make("run_done_2"),
+            occurredAt: now,
+            type: "run.updated",
+            payload: { id: RunId.make("run_done_2"), status: "completed" },
+          } as unknown as OrchestrationV2DomainEvent);
+
+          const commands = yield* Ref.get(dispatched);
+          expect(commands).toHaveLength(1);
+          expect(commands[0]?.type === "message.dispatch" ? commands[0].threadId : null).toBe(
+            standaloneWatcherThreadId,
+          );
+          const botWatchAfter = yield* watches.getById(botWatch.id);
+          expect(botWatchAfter._tag === "Some" && botWatchAfter.value.active).toBe(true);
+        }).pipe(Effect.provide(testLayer));
+      }),
+  );
 });

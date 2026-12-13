@@ -2,6 +2,7 @@ import { BotId, EnvironmentId } from "@t3tools/contracts";
 import { createFileRoute, redirect } from "@tanstack/react-router";
 
 import { BotsPage, type BotsDetailTab, type BotsRouteSearch } from "../components/work/BotsPage";
+import { isBotsFeatureEnabled } from "../env";
 
 function normalizeBotsTab(raw: unknown): BotsDetailTab | undefined {
   if (raw === "profile" || raw === "memory" || raw === "capabilities" || raw === "activity") {
@@ -60,6 +61,9 @@ function BotsRouteView() {
 export const Route = createFileRoute("/bots")({
   validateSearch: validateBotsSearch,
   beforeLoad: async ({ context }) => {
+    if (!isBotsFeatureEnabled) {
+      throw redirect({ to: "/", replace: true });
+    }
     if (
       context.authGateState.status !== "authenticated" &&
       context.authGateState.status !== "hosted-static"

@@ -103,7 +103,9 @@ export class ThreadWatchReactor extends Context.Service<
   }
 >()("t3/bots/ThreadWatchReactor") {}
 
-const make = Effect.gen(function* () {
+const make = Effect.fn("ThreadWatchReactor.make")(function* (options: {
+  readonly allowBotWatchers: boolean;
+}) {
   const engine = yield* Orchestrator.OrchestratorV2;
   const projections = yield* ProjectionStore.ProjectionStoreV2;
   const watches = yield* ThreadWatchStore.ThreadWatchStore;
@@ -146,7 +148,7 @@ const make = Effect.gen(function* () {
               yield* watches.cancel(watch.id).pipe(Effect.ignore);
               continue;
             }
-            if (watcherBotOpt.value.status === "paused") {
+            if (!options.allowBotWatchers || watcherBotOpt.value.status === "paused") {
               continue;
             }
           }
@@ -216,4 +218,8 @@ const make = Effect.gen(function* () {
   return ThreadWatchReactor.of({ start, handle });
 });
 
-export const layer = Layer.effect(ThreadWatchReactor, make);
+export const layer = Layer.effect(ThreadWatchReactor, make({ allowBotWatchers: true }));
+export const layerWithoutBotWatchers = Layer.effect(
+  ThreadWatchReactor,
+  make({ allowBotWatchers: false }),
+);

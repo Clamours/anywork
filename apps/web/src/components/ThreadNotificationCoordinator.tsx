@@ -27,6 +27,7 @@ import {
   subscribeClientSettings,
   subscribeClientSettingsHydration,
 } from "../hooks/useSettings";
+import { isBotsFeatureEnabled } from "../env";
 import { isWindowsPlatform } from "../lib/utils";
 import { botByPrimaryThreadKeyAtom, botScopeThreadKey } from "../state/bots";
 import { environmentSummaries } from "../state/presentation";
@@ -111,6 +112,7 @@ export function startThreadNotifications(
       threadId?: ThreadId;
     };
   const activeBotSelection = () => {
+    if (!isBotsFeatureEnabled) return null;
     const location = router.state.location;
     if (location?.pathname !== "/bots") return null;
     const search = (location.search ?? {}) as { bot?: string; env?: string };
@@ -187,6 +189,9 @@ export function startThreadNotifications(
     const botEntry = registry
       .get(botByPrimaryThreadKeyAtom)
       .get(botScopeThreadKey(environmentId, thread.id));
+    if (!isBotsFeatureEnabled && (state.raw.botOwnership !== undefined || botEntry !== undefined)) {
+      return;
+    }
     const bot = botEntry?.bot ?? null;
     const isViewingTarget =
       (active.environmentId === environmentId && active.threadId === thread.id) ||
@@ -322,6 +327,9 @@ export function startThreadNotifications(
     for (const rawThread of threads) {
       if (
         rawThread.botOwnership?.role === "scheduled" ||
+        (!isBotsFeatureEnabled &&
+          (rawThread.botOwnership !== undefined ||
+            botByPrimaryThreadKey.has(botScopeThreadKey(environmentId, rawThread.id)))) ||
         isShownUnderParent(
           { environmentId, threadId: rawThread.id },
           rawThread.lineage,

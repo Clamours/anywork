@@ -32,6 +32,7 @@ import { useGT, useLocale, useMessages } from "gt-react";
 import { CalendarClockIcon, PackageIcon, PlugIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
+import { isBotsFeatureEnabled } from "../env";
 import { useClientSettings } from "../hooks/useSettings";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useTheme } from "../hooks/useTheme";
@@ -542,47 +543,50 @@ export function useCommandPaletteWorkItems(input: {
         const envLabel =
           environments.length > 1 ? settingsScopeEnvironmentLabel(env, environments) : null;
         const timeZone = result.value.timeZone ?? undefined;
-        return result.value.tasks.map((task): CommandPaletteActionItem => {
-          const spaceName = projectNameByKey.get(`${env.environmentId}:${task.projectId}`) ?? null;
-          const scheduleText = scheduleLabel(
-            task.schedule,
-            timeZone,
-            task.nextRunAt,
-            messages,
-            locale,
-          );
-          const statusLabel = !task.enabled ? gt("Paused") : null;
-          const description = [spaceName, scheduleText, statusLabel, envLabel]
-            .filter((part): part is string => Boolean(part))
-            .join(" · ");
-          const timestampSource = task.lastRunAt ?? task.nextRunAt;
-          return {
-            kind: "action",
-            value: `scheduled-task:${env.environmentId}:${task.id}`,
-            searchTerms: [
-              task.title,
-              truncateSearchTerm(task.prompt),
-              spaceName ?? "",
-              scheduleText,
-              envLabel ?? "",
-            ].filter((term) => term.length > 0),
-            title: task.title,
-            description,
-            ...(timestampSource
-              ? { timestamp: formatRelativeTimeLabel(timestampSource, input.now, messages) }
-              : {}),
-            icon: <CalendarClockIcon className={ITEM_ICON_CLASS} aria-hidden />,
-            run: async () => {
-              await navigate({
-                to: "/scheduled",
-                search: {
-                  environmentId: env.environmentId,
-                  taskId: task.id,
-                },
-              });
-            },
-          };
-        });
+        return result.value.tasks
+          .filter((task) => isBotsFeatureEnabled || task.botId == null)
+          .map((task): CommandPaletteActionItem => {
+            const spaceName =
+              projectNameByKey.get(`${env.environmentId}:${task.projectId}`) ?? null;
+            const scheduleText = scheduleLabel(
+              task.schedule,
+              timeZone,
+              task.nextRunAt,
+              messages,
+              locale,
+            );
+            const statusLabel = !task.enabled ? gt("Paused") : null;
+            const description = [spaceName, scheduleText, statusLabel, envLabel]
+              .filter((part): part is string => Boolean(part))
+              .join(" · ");
+            const timestampSource = task.lastRunAt ?? task.nextRunAt;
+            return {
+              kind: "action",
+              value: `scheduled-task:${env.environmentId}:${task.id}`,
+              searchTerms: [
+                task.title,
+                truncateSearchTerm(task.prompt),
+                spaceName ?? "",
+                scheduleText,
+                envLabel ?? "",
+              ].filter((term) => term.length > 0),
+              title: task.title,
+              description,
+              ...(timestampSource
+                ? { timestamp: formatRelativeTimeLabel(timestampSource, input.now, messages) }
+                : {}),
+              icon: <CalendarClockIcon className={ITEM_ICON_CLASS} aria-hidden />,
+              run: async () => {
+                await navigate({
+                  to: "/scheduled",
+                  search: {
+                    environmentId: env.environmentId,
+                    taskId: task.id,
+                  },
+                });
+              },
+            };
+          });
       })
     : [];
 
@@ -648,81 +652,100 @@ export function useCommandPaletteWorkItems(input: {
 
   const skillSearchItems: CommandPaletteActionItem[] = reconciledSkills
     ? [
-        ...reconciledSkills.managed.map(({ skill }): CommandPaletteActionItem => ({
-          kind: "action",
-          value: `skill:managed:${skill.id}`,
-          searchTerms: [
-            skill.displayName,
-            skill.slug,
-            `/${skill.slug}`,
-            truncateSearchTerm(skill.description),
-            skill.pluginId ?? "",
-          ].filter((term) => term.length > 0),
-          title: skill.displayName,
-          description: [`/${skill.slug}`, skill.description || null]
-            .filter((part): part is string => Boolean(part))
-            .join(" · "),
-          icon: (
-            <SkillIcon
-              skill={{
-                name: skill.slug,
-                displayName: skill.displayName,
-                description: skill.description,
-                path: skill.filePath,
-                icon: skill.icon,
-                brandColor: skill.brandColor,
-                iconPath: skill.iconPath,
-                iconUrl: skill.iconUrl,
-              }}
-              environmentId={activeEnvId}
-              size="sm"
-            />
-          ),
-          run: async () => {
-            await navigate({
-              to: "/customize",
-              search: {
-                tab: "skills",
-                q: skill.slug,
-                ...(activeEnvId ? { env: activeEnvId } : {}),
+        ...[...reconciledSkills.anywork, ...reconciledSkills.userManaged].map(
+          ({ skill }): CommandPaletteActionItem => {
+            const isAnyWork = skill.origin === "anywork";
+            return {
+              kind: "action",
+              value: `skill:managed:${skill.id}`,
+              searchTerms: [
+                skill.displayName,
+                skill.slug,
+                `$${skill.slug}`,
+                `/${skill.slug}`,
+                isAnyWork ? "AnyWork" : "",
+                truncateSearchTerm(skill.description),
+                skill.pluginId ?? "",
+              ].filter((term) => term.length > 0),
+              title: skill.displayName,
+              description: [
+                `$${skill.slug}`,
+                isAnyWork ? gt("AnyWork") : null,
+                skill.description || null,
+              ]
+                .filter((part): part is string => Boolean(part))
+                .join(" · "),
+              icon: (
+                <SkillIcon
+                  skill={{
+                    name: skill.slug,
+                    displayName: skill.displayName,
+                    description: skill.description,
+                    path: skill.filePath,
+                    icon: skill.icon,
+                    brandColor: skill.brandColor,
+                    iconPath: skill.iconPath,
+                    iconUrl: skill.iconUrl,
+                  }}
+                  environmentId={activeEnvId}
+                  size="sm"
+                />
+              ),
+              run: async () => {
+                await navigate({
+                  to: "/customize",
+                  search: {
+                    tab: "skills",
+                    q: skill.slug,
+                    ...(activeEnvId ? { env: activeEnvId } : {}),
+                  },
+                });
               },
-            });
+            };
           },
-        })),
-        ...reconciledSkills.discovered.map((entry): CommandPaletteActionItem => {
-          const displayName = humanizeSkillDisplayName(entry.skill);
-          const providerNames = entry.providers
-            .map((provider) => provider.providerDisplayName)
-            .join(" · ");
-          const desc =
-            entry.skill.shortDescription?.trim() ||
-            entry.skill.description?.trim() ||
-            providerNames;
-          return {
-            kind: "action",
-            value: `skill:discovered:${entry.id}`,
-            searchTerms: [
-              displayName,
-              entry.skill.name,
-              `/${entry.skill.name}`,
-              truncateSearchTerm(desc),
-              ...entry.providers.map((provider) => provider.providerDisplayName),
-            ].filter((term) => term.length > 0),
-            title: displayName,
-            description: `/${entry.skill.name} · ${desc}`,
-            icon: <SkillIcon skill={entry.skill} environmentId={entry.environmentId} size="sm" />,
-            run: async () => {
-              await navigate({
-                to: "/customize",
-                search: {
-                  tab: "skills",
-                  q: entry.skill.name,
-                  env: entry.environmentId,
-                },
-              });
-            },
-          };
-        }),
+        ),
+        ...[...reconciledSkills.userDiscovered, ...reconciledSkills.providerExclusive].map(
+          (entry): CommandPaletteActionItem => {
+            const displayName = humanizeSkillDisplayName(entry.skill);
+            const desc =
+              entry.skill.shortDescription?.trim() || entry.skill.description?.trim() || "";
+            return {
+              kind: "action",
+              value: `skill:discovered:${entry.id}`,
+              searchTerms: [
+                displayName,
+                entry.skill.name,
+                `$${entry.skill.name}`,
+                `/${entry.skill.name}`,
+                truncateSearchTerm(desc),
+                ...entry.providers.map((provider) => provider.providerDisplayName),
+              ].filter((term) => term.length > 0),
+              title: displayName,
+              description: [
+                `$${entry.skill.name}`,
+                entry.exclusiveProvider
+                  ? gt("{provider} only", {
+                      provider: entry.exclusiveProvider.providerDisplayName,
+                    })
+                  : null,
+                desc || null,
+              ]
+                .filter((part): part is string => Boolean(part))
+                .join(" · "),
+              icon: <SkillIcon skill={entry.skill} environmentId={entry.environmentId} size="sm" />,
+              run: async () => {
+                await navigate({
+                  to: "/customize",
+                  search: {
+                    tab: "skills",
+                    q: entry.skill.name,
+                    env: entry.environmentId,
+                  },
+                });
+              },
+            };
+          },
+        ),
       ]
     : [];
 
@@ -814,7 +837,9 @@ export function useCommandPaletteWorkItems(input: {
       environmentLabelById.set(env.environmentId, settingsScopeEnvironmentLabel(env, environments));
     }
   }
-  const allBotEntries = [...botTriage.active, ...botTriage.paused, ...botTriage.archived];
+  const allBotEntries = isBotsFeatureEnabled
+    ? [...botTriage.active, ...botTriage.paused, ...botTriage.archived]
+    : [];
   const botSearchItems: CommandPaletteActionItem[] = allBotEntries.map(
     (entry): CommandPaletteActionItem => {
       const envLabel = environmentLabelById.get(entry.environmentId) ?? null;

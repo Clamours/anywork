@@ -25,6 +25,7 @@ import {
   ScheduledTaskRunHooks,
   type ScheduledTaskRunThreadActions,
 } from "../scheduledTasks/ScheduledTaskRunHooks.ts";
+import { isServerBotsFeatureEnabled } from "./botFeatureFlag.ts";
 import * as BotNotificationService from "./BotNotificationService.ts";
 import * as BotRoutineHooks from "./BotRoutineHooks.ts";
 import * as BotStore from "./BotStore.ts";
@@ -236,4 +237,39 @@ it.effect(
         ]);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("BotRoutineHooks.layerDisabled blocks bot tasks and allows standalone tasks", () =>
+  Effect.gen(function* () {
+    const hooks = yield* ScheduledTaskRunHooks;
+    assert.deepEqual(yield* hooks.checkRunnable(makeTask({ botId: null })), { runnable: true });
+    const botResult = yield* hooks.checkRunnable(makeTask({ botId: BOT_ID }));
+    assert.equal(botResult.runnable, false);
+    assert.equal(hooks.shouldInspectRunOutput({ botId: BOT_ID }), false);
+    assert.deepEqual(
+      yield* hooks.prepareRun({ task: makeTask({ botId: BOT_ID }), rawPrompt: "ping" }),
+      { prompt: "ping" },
+    );
+
+    assert.equal(isServerBotsFeatureEnabled({ devUrl: undefined }, {}), false);
+    assert.equal(
+      isServerBotsFeatureEnabled({ devUrl: new URL("http://127.0.0.1:5173") }, {}),
+      true,
+    );
+    assert.equal(
+      isServerBotsFeatureEnabled({ devUrl: undefined }, { ANYWORK_BUILT_DEV: "1" }),
+      true,
+    );
+    assert.equal(
+      isServerBotsFeatureEnabled({ devUrl: undefined }, { ANYWORK_FEATURE_BOTS: "1" }),
+      true,
+    );
+    assert.equal(
+      isServerBotsFeatureEnabled(
+        { devUrl: new URL("http://127.0.0.1:5173") },
+        { ANYWORK_FEATURE_BOTS: "0" },
+      ),
+      false,
+    );
+  }).pipe(Effect.provide(BotRoutineHooks.layerDisabled)),
 );

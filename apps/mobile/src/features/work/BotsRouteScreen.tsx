@@ -10,7 +10,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Platform, ScrollView as HorizontalScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useResolveClassNames } from "uniwind";
@@ -31,6 +31,7 @@ import {
   ScreenScrollViewSurface,
 } from "../../components/ui/ScreenScrollView";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { isBotsFeatureEnabled } from "../../env";
 import { cn } from "../../lib/cn";
 import { botsEnvironment, refreshEnvironmentBots } from "../../state/bots";
 import { useAllQuietThreadShells, useProjects } from "../../state/entities";
@@ -63,7 +64,27 @@ function mobileStatusDotForEntry(entry: BotTriageEntry): MobileBotAvatarStatusDo
   return null;
 }
 
-export function BotsRouteScreen({ route }: StaticScreenProps<BotsRouteParams | undefined>) {
+function BotsDisabledRedirect() {
+  const navigation = useNavigation();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- imperative router redirect when a disabled Bots screen is mounted
+  useEffect(() => {
+    if (navigation.canGoBack()) {
+      navigation.goBack();
+    } else {
+      navigation.dispatch(StackActions.replace("Home"));
+    }
+  }, [navigation]);
+  return null;
+}
+
+export function BotsRouteScreen(props: StaticScreenProps<BotsRouteParams | undefined>) {
+  if (!isBotsFeatureEnabled) {
+    return <BotsDisabledRedirect />;
+  }
+  return <EnabledBotsRouteScreen {...props} />;
+}
+
+function EnabledBotsRouteScreen({ route }: StaticScreenProps<BotsRouteParams | undefined>) {
   const gt = useGT();
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();

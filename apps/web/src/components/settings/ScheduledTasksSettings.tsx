@@ -60,6 +60,7 @@ import { useAllProjects, useThreadShell, useVisibleThreadShells } from "../../st
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { usePaginatedBranches } from "../../state/queries";
 import { useEnvironmentQuery } from "../../state/query";
+import { isBotsFeatureEnabled } from "../../env";
 import { botsEnvironment } from "../../state/bots";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { threadFamilies } from "../../state/threads";
@@ -919,10 +920,12 @@ function ScheduledTaskEditorForm({
     messages,
   );
   const botsQuery = useEnvironmentQuery(
-    connected ? botsEnvironment.list({ environmentId, input: { includeArchived: false } }) : null,
+    connected && isBotsFeatureEnabled
+      ? botsEnvironment.list({ environmentId, input: { includeArchived: false } })
+      : null,
     messages,
   );
-  const availableBots = botsQuery.data?.bots ?? [];
+  const availableBots = isBotsFeatureEnabled ? (botsQuery.data?.bots ?? []) : [];
   const allProjects = useAllProjects();
   const projectsOn = (id: EnvironmentId) =>
     allProjects.filter(
@@ -1304,7 +1307,7 @@ function ScheduledTaskEditorForm({
             }
           />
 
-          {availableBots.length > 0 || draft.botId ? (
+          {isBotsFeatureEnabled && (availableBots.length > 0 || draft.botId) ? (
             <Field label={gt("Bot")} hint={gt("optional")} htmlFor="scheduled-task-bot">
               <Select
                 value={draft.botId || NO_BOT_SENTINEL}
