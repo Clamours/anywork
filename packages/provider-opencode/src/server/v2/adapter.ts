@@ -439,7 +439,8 @@ export const t3McpServerName = Effect.fn("t3McpServerName")(function* (threadId:
 });
 
 // Last match wins: deny all threads' T3 servers, allow this thread's built-in T3 tools,
-// and require approval for external MCP Hub proxy tools (`ext__*`) outside full-access mode.
+// and require approval for external MCP Hub proxy tools (`ext__*`) and deferred `tool_call`
+// outside full-access mode so proxied calls cannot bypass external connector approvals.
 const mcpRules = (mcpServerName: string | null, fullAccess: boolean): ReadonlyArray<Rule> =>
   mcpServerName === null
     ? []
@@ -448,7 +449,10 @@ const mcpRules = (mcpServerName: string | null, fullAccess: boolean): ReadonlyAr
         { action: `${mcpServerName}_*`, resource: "*", effect: "allow" },
         ...(fullAccess
           ? []
-          : [{ action: `${mcpServerName}_ext__*`, resource: "*", effect: "ask" as const }]),
+          : [
+              { action: `${mcpServerName}_ext__*`, resource: "*", effect: "ask" as const },
+              { action: `${mcpServerName}_tool_call`, resource: "*", effect: "ask" as const },
+            ]),
       ];
 
 const sessionRules = (
@@ -4410,7 +4414,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             config: new Mcp.RemoteConfig({
               type: "remote",
               url: mcpSession!.endpoint,
-              headers: { Authorization: wanted.credential },
+              headers: {
+                Authorization: wanted.credential,
+                [McpProviderSession.MCP_TOOL_EXPOSURE_HEADER]: "deferred-proxy",
+              },
               oauth: false,
             }),
           })
@@ -4440,6 +4447,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           mcpAvailable,
           mcpSession?.capabilities?.has("device") === true,
           yield* McpProviderSession.hasActiveOfficeTools(mcpSession),
+          "deferred-proxy",
         ),
         mcpAvailable
           ? "To wait for a background shell you started (tests, a build), call `t3_background_wait` with its shell ID before you end your turn. Do not mark work you leave running, or PRs."

@@ -214,6 +214,7 @@ const openFxSession = Effect.fn("openFxSession")(function* (input: {
       providerInstanceId: instanceId,
       endpoint: "http://127.0.0.1:43123/mcp",
       authorizationHeader: "Bearer fx-secret",
+      browserToolsAvailable: false,
       isolateNativeMcp: true,
     });
   }

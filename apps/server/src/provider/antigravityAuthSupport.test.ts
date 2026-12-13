@@ -23,10 +23,14 @@ import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 import {
   ANTIGRAVITY_AUTH_BROWSER_MARKER,
   ANTIGRAVITY_AUTH_STDOUT_PREFIX,
+  ANTIGRAVITY_CLI_TOKEN_FILENAME,
+  ANTIGRAVITY_LEGACY_TOKEN_FILENAME,
   ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
   type AntigravityAuthConfig,
   type AntigravityProfile,
   buildAntigravityAcpSpawnInput,
+  hasStoredAntigravityOAuthToken,
+  isAntigravityRevokedAuthError,
   isAntigravitySignInRequiredError,
   makeAntigravityStderrHandler,
   makeAntigravityStdoutTransform,
@@ -319,10 +323,26 @@ describe("Antigravity sign-in errors", () => {
     ).toBe(true);
   });
 
-  it("does not treat other failures or arbitrary text as missing authentication", () => {
+  it("does not treat other failures, network errors, or arbitrary text as missing authentication", () => {
     const otherErrors = [
       new AcpErrors.AcpTransportError({ detail: "The process stopped.", cause: undefined }),
       AcpErrors.AcpRequestError.internalError(ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE),
+      new AcpErrors.AcpRequestError({
+        code: -32000,
+        errorMessage: "Authentication failed: getaddrinfo ENOTFOUND oauth2.googleapis.com",
+      }),
+      new AcpErrors.AcpRequestError({
+        code: -32000,
+        errorMessage: "Authentication required",
+        data: {
+          details:
+            "ConnectionError: Failed to establish a new connection: [Errno -3] Temporary failure in name resolution",
+        },
+      }),
+      new AcpErrors.AcpRequestError({
+        code: -32000,
+        errorMessage: "Network is unreachable",
+      }),
       new Error(ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE),
       { detail: ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE },
       ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE,
@@ -330,6 +350,54 @@ describe("Antigravity sign-in errors", () => {
     ];
     for (const error of otherErrors) expect(isAntigravitySignInRequiredError(error)).toBe(false);
   });
+
+  it("recognizes explicit OAuth revocation errors", () => {
+    expect(
+      isAntigravityRevokedAuthError(
+        new AcpErrors.AcpRequestError({
+          code: -32000,
+          errorMessage: "OAuth refresh failed: invalid_grant (Token has been expired or revoked).",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isAntigravityRevokedAuthError(
+        new AcpErrors.AcpRequestError({
+          code: -32000,
+          errorMessage: "Authentication required",
+          data: { details: "error: invalid_grant" },
+        }),
+      ),
+    ).toBe(true);
+    expect(isAntigravityRevokedAuthError(AcpErrors.AcpRequestError.authRequired())).toBe(false);
+  });
+
+  it.effect("detects non-empty stored OAuth token files in the profile directory", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ag-token-check-" });
+      const acpDir = path.join(profile, "antigravity-acp");
+      yield* fs.makeDirectory(acpDir, { recursive: true });
+
+      expect(yield* hasStoredAntigravityOAuthToken(profile)).toBe(false);
+
+      const cliToken = path.join(acpDir, ANTIGRAVITY_CLI_TOKEN_FILENAME);
+      yield* fs.writeFileString(cliToken, "  {} \n");
+      expect(yield* hasStoredAntigravityOAuthToken(profile)).toBe(false);
+
+      yield* fs.writeFileString(cliToken, '{"token":{"access_token":"tok"}}');
+      expect(yield* hasStoredAntigravityOAuthToken(profile)).toBe(true);
+
+      yield* fs.remove(cliToken);
+      const legacyToken = path.join(acpDir, ANTIGRAVITY_LEGACY_TOKEN_FILENAME);
+      yield* fs.writeFileString(legacyToken, "null");
+      expect(yield* hasStoredAntigravityOAuthToken(profile)).toBe(false);
+
+      yield* fs.writeFileString(legacyToken, '{"refresh_token":"ref"}');
+      expect(yield* hasStoredAntigravityOAuthToken(profile)).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });
 
 describe("Antigravity stdout compatibility", () => {
@@ -660,6 +728,7 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         const cliLink = path.join(profileDirectory, "antigravity-cli", "skills");
         expect(yield* fs.readLink(configLink)).toBe(configSkills);
         expect(yield* isLink(cliLink)).toBe(false);
+        expect(yield* isLink(path.join(profileDirectory, "skills"))).toBe(false);
         expect(yield* fs.exists(path.join(configLink, "review"))).toBe(true);
         expect(yield* fs.exists(path.join(profileDirectory, "config", "mcp_config.json"))).toBe(
           false,
@@ -686,6 +755,51 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         yield* fs.remove(cliSkills, { recursive: true });
         yield* prepareAntigravityProfile({ profileDirectory, userHome });
         expect(yield* isLink(cliLink)).toBe(false);
+
+        // ~/.gemini wins a name clash, but agy ranks <gemini-dir>/skills above it.
+        const agentsSkills = path.join(userHome, ".agents", "skills");
+        const writeSkill = (directory: string, contents: string) =>
+          fs
+            .makeDirectory(directory, { recursive: true })
+            .pipe(Effect.andThen(fs.writeFileString(path.join(directory, "SKILL.md"), contents)));
+        yield* writeSkill(path.join(configSkills, "gemini-review"), "---\nname: review\n---\n");
+        yield* writeSkill(path.join(agentsSkills, "agents-review"), "---\nname: review\n---\n");
+        yield* writeSkill(path.join(agentsSkills, "shared"), "---\nname: shared\n---\n");
+        // A legacy symlink at <profile>/skills must be replaced rather than written through.
+        const profileSkills = path.join(profileDirectory, "skills");
+        const unrelatedTarget = path.join(temporaryDirectory, "unrelated-skills");
+        yield* fs.makeDirectory(unrelatedTarget, { recursive: true });
+        yield* fs.symlink(unrelatedTarget, profileSkills);
+
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(
+          yield* fs.readLink(profileSkills).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          ),
+        ).toBe(false);
+        expect((yield* fs.stat(profileSkills)).type).toBe("Directory");
+        expect(yield* fs.readDirectory(unrelatedTarget)).toEqual([]);
+        expect(yield* fs.readLink(path.join(profileSkills, "shared"))).toBe(
+          path.join(agentsSkills, "shared"),
+        );
+        expect(yield* fs.exists(path.join(profileSkills, "agents-review"))).toBe(false);
+
+        // A discovery error must preserve existing valid links instead of wiping them.
+        yield* writeSkill(
+          path.join(agentsSkills, "oversized"),
+          `---\nname: oversized\ndescription: ${"x".repeat(1_000_000)}\n---\n`,
+        );
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(yield* fs.readLink(path.join(profileSkills, "shared"))).toBe(
+          path.join(agentsSkills, "shared"),
+        );
+
+        // Once discovery succeeds again, removed skills are unlinked cleanly.
+        yield* fs.remove(path.join(agentsSkills, "oversized"), { recursive: true });
+        yield* fs.remove(path.join(agentsSkills, "shared"), { recursive: true });
+        yield* prepareAntigravityProfile({ profileDirectory, userHome });
+        expect(yield* fs.readDirectory(profileSkills)).toEqual([]);
       }),
   );
 

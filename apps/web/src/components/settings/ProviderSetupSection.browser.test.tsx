@@ -1,3 +1,4 @@
+import * as Cause from "effect/Cause";
 import {
   EnvironmentId,
   ProviderDriverKind,
@@ -21,6 +22,8 @@ const setup = vi.hoisted(() => ({
   respondAuth: vi.fn(),
   cancelAuth: vi.fn(),
   logoutAuth: vi.fn(),
+  refreshProviders: vi.fn(),
+  canRefresh: true,
   startInstall: vi.fn(),
   cancelInstall: vi.fn(),
   removeInstall: vi.fn(),
@@ -29,6 +32,7 @@ const setup = vi.hoisted(() => ({
 
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
+  const { Atom } = await import("effect/reactivity");
   return {
     ...actual,
     serverEnvironment: {
@@ -40,6 +44,9 @@ vi.mock(import("../../state/server"), async (original) => {
       respondProviderAuth: setup.respondAuth as never,
       cancelProviderAuth: setup.cancelAuth as never,
       logoutProviderAuth: setup.logoutAuth as never,
+      refreshProviders: Object.assign(setup.refreshProviders, {
+        permissionAtom: Atom.family(() => Atom.make(() => setup.canRefresh)),
+      }) as never,
       startProviderInstall: setup.startInstall as never,
       cancelProviderInstall: setup.cancelInstall as never,
       removeProviderInstallation: setup.removeInstall as never,
@@ -171,12 +178,14 @@ function resetSetup() {
     setup.completeAuth,
     setup.cancelAuth,
     setup.logoutAuth,
+    setup.refreshProviders,
     setup.startInstall,
     setup.cancelInstall,
     setup.removeInstall,
   ]) {
     command.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
   }
+  setup.canRefresh = true;
   setup.confirm.mockReset().mockResolvedValue(false);
 }
 
@@ -280,5 +289,30 @@ describe("Antigravity setup", () => {
     });
     expect(screen.button("Sign in")?.disabled).toBe(true);
     expect(setup.startAuth).not.toHaveBeenCalled();
+  });
+
+  it("offers direct model refresh when Antigravity sign-in is unchecked and reports refresh errors", async () => {
+    resetSetup();
+    setup.canRefresh = true;
+    setup.auth = authState({ phase: "idle", flowId: null, authorizationUrl: null });
+    setup.refreshProviders.mockResolvedValueOnce({
+      _tag: "Failure",
+      cause: Cause.fail(new Error("Still offline.")),
+    });
+    await using screen = await renderSetup({
+      provider: { ...provider, installed: true, status: "warning", auth: { status: "unknown" } },
+    });
+
+    await expect
+      .element(screen.getByRole("status").filter({ hasText: "Account access is not checked yet." }))
+      .toBeVisible();
+    await screen.click("Refresh");
+    expect(setup.refreshProviders).toHaveBeenCalledWith({
+      environmentId,
+      input: { instanceId, refreshModels: true },
+    });
+    await expect
+      .element(screen.getByRole("alert").filter({ hasText: "Still offline." }))
+      .toBeVisible();
   });
 });

@@ -1648,6 +1648,55 @@ describe("extractMcpToolCallIdentity", () => {
       tool: "office_document_preview",
       input: { path: "/tmp/deck.pptx" },
     });
+
+    const kiroProxy = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "kiro-proxy-1",
+      title: "tool_call",
+      kind: "other",
+      status: "completed",
+      _meta: { kiro: { serverName: "t3-code" } },
+      rawInput: {
+        tool_id: "t3-code::tool_call",
+        arguments: { name: "html_render", arguments: htmlArgs },
+      },
+    });
+    expect(extractMcpToolCallIdentity(kiroProxy)).toEqual({
+      server: "t3-code",
+      tool: "html_render",
+      input: htmlArgs,
+    });
+
+    const ompProxy = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "omp-proxy-1",
+      title: "write",
+      kind: "edit",
+      status: "completed",
+      rawInput: {
+        path: "xd://mcp__t3-code_tool_call",
+        content: JSON.stringify({ name: "html_render", arguments: htmlArgs }),
+      },
+    });
+    expect(extractMcpToolCallIdentity(ompProxy)).toEqual({
+      server: "t3-code",
+      tool: "html_render",
+      input: htmlArgs,
+    });
+
+    const hermesProxy = toolCallFromUpdate({
+      sessionUpdate: "tool_call",
+      toolCallId: "hermes-proxy-1",
+      title: "mcp__editor_t3_code_a1b2c3d4__tool_call",
+      kind: "other",
+      status: "completed",
+      rawInput: { name: "html_render", arguments: htmlArgs },
+    });
+    expect(extractMcpToolCallIdentity(hermesProxy)).toEqual({
+      server: "t3-code",
+      tool: "html_render",
+      input: htmlArgs,
+    });
   });
 
   it("does not claim an agent's own tool that shares a T3 tool name", () => {

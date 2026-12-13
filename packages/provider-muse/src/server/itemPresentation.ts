@@ -1,4 +1,5 @@
 import type { OrchestrationV2TurnItem, OrchestrationV2TurnItemStatus } from "@t3tools/contracts";
+import { unwrapT3McpToolCall } from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
@@ -85,6 +86,18 @@ export function museToolPresentation(
     item.objective ??
     "";
   const output = detail ? [detail, text].filter(Boolean).join("\n") : text;
+
+  const unwrapped = item.kind === "toolCall" ? unwrapT3McpToolCall(toolName, args) : undefined;
+  if (unwrapped !== undefined) {
+    return {
+      status,
+      title: detail ? `${unwrapped.tool}: ${detail}` : unwrapped.tool,
+      type: "dynamic_tool",
+      toolName: `mcp__t3-code__${unwrapped.tool}`,
+      input: unwrapped.input,
+      output,
+    };
+  }
 
   if (item.kind === "userShell" || /shell|bash|exec_command/i.test(item.tool ?? "")) {
     return {

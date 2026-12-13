@@ -5,6 +5,7 @@ import {
   BotMemoryDistillationOutput,
   type ChatAttachment,
   type ModelSelection,
+  SkillGroupingOutput,
   TextGenerationError,
 } from "@t3tools/contracts";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
@@ -198,6 +199,18 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
       });
     });
 
+  const generateSkillGrouping: ProviderTextGeneration["generateSkillGrouping"] = Effect.fn(
+    `${name}.generateSkillGrouping`,
+  )(function* (input) {
+    return yield* run({
+      operation: "generateSkillGrouping",
+      cwd: input.cwd,
+      prompt: input.prompt,
+      outputSchema: SkillGroupingOutput,
+      modelSelection: input.modelSelection,
+    });
+  });
+
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = Effect.fn(
     `${name}.generateReviewGuide`,
   )(function* (input) {
@@ -218,5 +231,6 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     generateReviewGuide,
     generateTranscriptionPostProcessing,
     generateBotMemoryDistillation,
+    generateSkillGrouping,
   } satisfies ProviderTextGeneration;
 }

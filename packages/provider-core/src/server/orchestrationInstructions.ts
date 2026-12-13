@@ -65,7 +65,7 @@ const officeToolInstructions = (loadTools: string) => `
 
 When the user is working in Microsoft Office (Excel, Word, or PowerPoint), call \`office_status\` first and use T3's live \`office_*\` / \`excel_*\` / \`word_*\` / \`ppt_*\` tools instead of screen sharing, Computer Use, external add-ins, or disk writes: live edits avoid file locks and preserve Undo / Track Changes.${loadTools} Read before writing, pass \`expectedChecksum\`, and treat the active selection as editing focus, NOT a reading boundary (inspect surrounding context, outlines, and referenced sections before editing; never ask for content already in the open file).
 - Excel: inspect with \`excel_read\` (\`selection\`, \`outline\`, \`range\` with optional \`includeFormatting\`, \`search\`, \`audit\`, \`trace\` for cross-sheet formula dependencies, \`comments\`), batch changes with \`excel_edit\` (prefer \`formulas\` for calculated cells and fix any reported \`formulaErrors\`), and manage comments via \`excel_review\`.
-- Word: inspect with \`word_read\` (\`selection\`, \`outline\`, \`blocks\`, \`table\`, \`search\`, \`review\`), batch edits with \`word_edit\` (keep Track Changes on unless asked otherwise; use \`update_table_cells\` with explicit \`(tableIndex, rowIndex, cellIndex)\`, never targeting \`mergedContinuation\`), and manage comments/revisions via \`word_review\`.
+- Word: inspect with \`word_read\` (\`selection\`, \`outline\`, \`blocks\`, \`table\`, \`search\`, \`review\`), batch edits with \`word_edit\` (follow Track Changes preference; pass \`useTrackChanges: false\` when OFF; edit tables via \`update_table_cells\` \`(tableIndex, rowIndex, cellIndex)\`, never paragraph ops or \`mergedContinuation\`), and manage comments/revisions via \`word_review\`.
 - PowerPoint: inspect with \`ppt_read\` (\`slide\` with recursive Group shapes & \`placeholderType\`, \`outline\`, \`search\`), batch shape/paragraph/table/notes/slide edits or \`.pptx\` slide injection (\`insert_slides_from_base64\` via \`pptxFilePath\`) with \`ppt_edit\`, and fix reported \`layoutWarnings\`.
 - Cross-app: when \`<office_context>\` lists other connected Office hosts in the same environment, you can read/edit across Excel, Word, and PowerPoint directly in one turn (pass \`clientId\` if multiple hosts of the same app are open).
 - Use \`*_execute_script\` (approval-gated) only for Office.js APIs not covered by the declarative tools.
@@ -98,11 +98,19 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
   ` Load them with ToolSearch \`select:${T3_CODE_DEVICE_TOOLS.map((tool) => `mcp__t3-code__${tool}`).join(",")}\`.`,
 );
 
-const T3_CODE_ACP_DEFERRED_INSTRUCTIONS =
+const T3_CODE_DEFERRED_INSTRUCTIONS =
   "Deferred AnyWork tools: only core tools (`orchestrator_capabilities`, `delegate_task`, `task_status`, `present_files`) and `tool_search` are listed initially. For any other AnyWork or external connector tool (including `html_preview`, `html_render`, `office_document_preview`, `office_document_check`, `preview_*`, `t3_thread_*`, `t3_project_*`, `schedule_task`, `propose_scheduled_task`, `request_secret`, `ext__*`, etc.), call `tool_search` first to load it, then call it by name.";
 
-const T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS =
+const T3_CODE_DEFERRED_PROXY_INSTRUCTIONS =
   "Deferred AnyWork tools: only core tools (`orchestrator_capabilities`, `delegate_task`, `task_status`, `present_files`), `tool_search`, and `tool_call` are declared directly. For any other AnyWork or external connector tool (including `html_preview`, `html_render`, `office_document_preview`, `office_document_check`, `preview_*`, `t3_thread_*`, `t3_project_*`, `schedule_task`, `propose_scheduled_task`, `request_secret`, `ext__*`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
+
+function deferredToolInstructions(
+  toolExposure: McpToolExposureMode | undefined,
+): string | undefined {
+  if (toolExposure === "deferred-proxy") return T3_CODE_DEFERRED_PROXY_INSTRUCTIONS;
+  if (toolExposure === "deferred") return T3_CODE_DEFERRED_INSTRUCTIONS;
+  return undefined;
+}
 
 // ACP only: some ACP agents accept the injected MCP server but never expose
 // its tools, so they need the terminal transport other harnesses never use.
@@ -158,11 +166,9 @@ export function t3AcpInstructionsBlock(input: {
           ...(input.state.hasOfficeTools ? [T3_WORK_OFFICE_TOOL_INSTRUCTIONS.trim()] : []),
           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
           T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
-          ...(input.state.toolExposure === "deferred-proxy"
-            ? [T3_CODE_ACP_DEFERRED_PROXY_INSTRUCTIONS]
-            : input.state.toolExposure === "deferred"
-              ? [T3_CODE_ACP_DEFERRED_INSTRUCTIONS]
-              : []),
+          ...(input.state.toolExposure !== undefined
+            ? [deferredToolInstructions(input.state.toolExposure)!]
+            : []),
           T3_CODE_ACP_MCP_FALLBACK_INSTRUCTIONS,
         ]
       : []),
@@ -181,12 +187,19 @@ export function t3AcpPromptWithInstructions(input: {
   return input.prompt.length === 0 ? block : `${input.prompt}\n\n${block}`;
 }
 
-const orchestrationInstructions = (hasDeviceTools: boolean, hasOfficeTools = false) =>
-  [
+const orchestrationInstructions = (
+  hasDeviceTools: boolean,
+  hasOfficeTools = false,
+  toolExposure?: McpToolExposureMode,
+) => {
+  const deferred = deferredToolInstructions(toolExposure);
+  return [
     T3_CODE_ORCHESTRATION_INSTRUCTIONS,
     ...(hasOfficeTools ? [T3_WORK_OFFICE_TOOL_INSTRUCTIONS] : []),
     ...(hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
+    ...(deferred !== undefined ? [deferred] : []),
   ].join("\n");
+};
 
 function prependT3OrchestrationInstructions(prompt: string, instructions: string): string {
   return `<t3_code_orchestration_instructions>${instructions.trim()}</t3_code_orchestration_instructions>\n\n<user_request>\n${prompt}\n</user_request>`;
@@ -198,9 +211,11 @@ export function t3OrchestrationPrompt(input: {
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
   readonly hasOfficeTools?: boolean;
+  readonly toolExposure?: McpToolExposureMode | undefined;
   readonly orchestrationDelivered: boolean;
   readonly deviceInstructionsDelivered: boolean;
   readonly officeInstructionsDelivered?: boolean;
+  readonly toolExposureDelivered?: McpToolExposureMode | undefined;
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
@@ -209,13 +224,18 @@ export function t3OrchestrationPrompt(input: {
   const hasOfficeTools = input.hasOfficeTools === true;
   const instructions = [
     !input.orchestrationDelivered
-      ? orchestrationInstructions(input.hasDeviceTools, hasOfficeTools)
+      ? orchestrationInstructions(input.hasDeviceTools, hasOfficeTools, input.toolExposure)
       : undefined,
     input.orchestrationDelivered && input.hasDeviceTools && !input.deviceInstructionsDelivered
       ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
       : undefined,
     input.orchestrationDelivered && hasOfficeTools && input.officeInstructionsDelivered !== true
       ? T3_WORK_OFFICE_TOOL_INSTRUCTIONS
+      : undefined,
+    input.orchestrationDelivered &&
+    input.toolExposure !== undefined &&
+    input.toolExposureDelivered !== input.toolExposure
+      ? deferredToolInstructions(input.toolExposure)
       : undefined,
     input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
   ].flatMap((part) => (part === undefined ? [] : [part.trim()]));
@@ -228,6 +248,9 @@ export function t3OrchestrationSystemPrompt(
   hasT3Mcp: boolean,
   hasDeviceTools: boolean,
   hasOfficeTools = false,
+  toolExposure?: McpToolExposureMode,
 ): string | undefined {
-  return hasT3Mcp ? orchestrationInstructions(hasDeviceTools, hasOfficeTools) : undefined;
+  return hasT3Mcp
+    ? orchestrationInstructions(hasDeviceTools, hasOfficeTools, toolExposure)
+    : undefined;
 }

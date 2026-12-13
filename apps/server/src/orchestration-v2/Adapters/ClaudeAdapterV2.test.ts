@@ -384,6 +384,7 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
       resume: false,
       cwd: "/workspace",
       attachmentsDir: "/attachments",
+      sharedSkillsDir: "/state/claude-shared-skills/claudeAgent",
       settings: {
         ...AUTO_COMPACT_CLAUDE_SETTINGS,
         launchArgs:
@@ -396,6 +397,7 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
       "../apps",
       "../lib",
       "/shared",
+      "/state/claude-shared-skills/claudeAgent",
     ]);
     assert.isUndefined(options.extraArgs?.["add-dir"]);
     assert.deepEqual(options.plugins, [
@@ -877,6 +879,7 @@ describe("ClaudeAdapterV2 native protocol logging", () => {
       providerInstanceId: ProviderInstanceId.make("claudeAgent"),
       endpoint: "http://127.0.0.1:43123/mcp",
       authorizationHeader: "Bearer secret-claude-token",
+      browserToolsAvailable: true,
       isolateNativeMcp: true,
     };
 

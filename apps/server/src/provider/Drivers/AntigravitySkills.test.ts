@@ -30,40 +30,88 @@ const makeWorkspace = Effect.fn("makeWorkspace")(function* () {
 });
 
 it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
-  it.effect("does not read user skills from a nested project or from ~/.agents", () =>
+  it.effect("does not read a nested project's ancestors as projects", () =>
     Effect.gen(function* () {
       const path = yield* Path.Path;
       const input = yield* makeWorkspace();
       const nested = { ...input, cwd: path.join(input.userHome, "AI", "Projects", "Something") };
-      const skillPath = yield* writeSkill(
-        path.join(input.userHome, ".gemini", "config", "skills", "review"),
-        "---\nname: review\ndescription: Review changes.\n---\n",
+      yield* writeSkill(
+        path.join(input.userHome, ".gemini", "skills", "ancestor"),
+        "---\nname: ancestor\n---\n",
       );
       yield* writeSkill(
-        path.join(input.userHome, ".agents", "skills", "ignored"),
-        "---\nname: ignored\n---\n",
+        path.join(input.userHome, ".agents", "skills", "shared"),
+        "---\nname: shared\n---\n",
       );
 
-      assert.deepEqual(yield* discoverAntigravitySkills(nested), [
-        {
-          name: "review",
-          description: "Review changes.",
-          path: skillPath,
-          scope: "user",
-          enabled: true,
-        },
-      ]);
+      assert.deepEqual(
+        (yield* discoverAntigravitySkills(nested)).map((skill) => [skill.name, skill.scope]),
+        [["shared", "user"]],
+      );
       assert.deepEqual(
         (yield* discoverAntigravitySkills({ ...input, cwd: input.userHome })).map((skill) => [
           skill.name,
           skill.scope,
         ]),
         [
-          ["ignored", "project"],
-          ["review", "user"],
+          ["ancestor", "project"],
+          ["shared", "project"],
         ],
       );
     }),
+  );
+
+  it.effect(
+    "reads user skills from ~/.agents/skills, below ~/.gemini and plugins on name collisions",
+    () =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const input = yield* makeWorkspace();
+        const geminiReview = yield* writeSkill(
+          path.join(input.userHome, ".gemini", "config", "skills", "review"),
+          "---\nname: review\ndescription: From ~/.gemini.\n---\n",
+        );
+        const pluginDeploy = yield* writeSkill(
+          path.join(input.profileDirectory, "config", "plugins", "kit", "skills", "deploy"),
+          "---\nname: deploy\ndescription: From plugin.\n---\n",
+        );
+        yield* writeSkill(
+          path.join(input.userHome, ".agents", "skills", "agents-review"),
+          "---\nname: review\ndescription: From ~/.agents.\n---\n",
+        );
+        yield* writeSkill(
+          path.join(input.userHome, ".agents", "skills", "agents-deploy"),
+          "---\nname: deploy\ndescription: From ~/.agents.\n---\n",
+        );
+        const shared = yield* writeSkill(
+          path.join(input.userHome, ".agents", "skills", "shared"),
+          "---\nname: shared\ndescription: Cross-tool skill.\n---\n",
+        );
+
+        assert.deepEqual(yield* discoverAntigravitySkills(input), [
+          {
+            name: "deploy",
+            description: "From plugin.",
+            path: pluginDeploy,
+            scope: "user",
+            enabled: true,
+          },
+          {
+            name: "review",
+            description: "From ~/.gemini.",
+            path: geminiReview,
+            scope: "user",
+            enabled: true,
+          },
+          {
+            name: "shared",
+            description: "Cross-tool skill.",
+            path: shared,
+            scope: "user",
+            enabled: true,
+          },
+        ]);
+      }),
   );
 
   it.effect("reads skill names, descriptions and paths from the current native roots", () =>
@@ -132,6 +180,7 @@ it.layer(NodeServices.layer)("discoverAntigravitySkills", (it) => {
         path.join(input.userHome, ".gemini", "antigravity-cli", "skills"),
         path.join(input.cwd, ".agents", "skills"),
         path.join(input.cwd, ".agent", "skills"),
+        path.join(input.userHome, ".agents", "skills"),
       ];
       for (const [index, root] of roots.entries()) {
         yield* writeSkill(

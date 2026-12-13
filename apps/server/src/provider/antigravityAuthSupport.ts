@@ -10,6 +10,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import type * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -21,6 +22,7 @@ import { collectUint8StreamText } from "@t3tools/provider-core/server/collectStr
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
   antigravityUserSkillDirectories,
+  discoverAntigravitySkills,
   resolveAntigravityUserHome,
 } from "./Drivers/AntigravitySkills.ts";
 
@@ -29,6 +31,8 @@ export const ANTIGRAVITY_AUTH_STDOUT_PREFIX =
 export const ANTIGRAVITY_AUTH_BROWSER_MARKER = "__T3_ANTIGRAVITY_AUTH_URL__";
 export const ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE =
   "Sign in to Antigravity in Settings before you continue.";
+export const ANTIGRAVITY_CLI_TOKEN_FILENAME = "antigravity-oauth-token";
+export const ANTIGRAVITY_LEGACY_TOKEN_FILENAME = "acp_token.json";
 
 const maxAuthorizationUrlLength = 16_384;
 const maxBrowserHelperLineLength =
@@ -166,15 +170,61 @@ function authSupportError(detail: string) {
 
 // The 1.5 CLI answers `authenticate` with this internal error when it has no sign-in and no display.
 const NATIVE_CLI_NO_BROWSER_PREFIX = "No browser is available here";
+const TRANSIENT_NETWORK_ERROR_PATTERN =
+  /\b(?:enotfound|eai_again|econnrefused|econnreset|etimedout|enetunreach|ehostunreach|offline|getaddrinfo)\b|socket hang up|fetch failed|network (?:is )?unreachable|network error|temporary failure in name resolution|name or service not known|failed to establish a new connection|connection timed out/iu;
+const REVOKED_OAUTH_ERROR_PATTERN =
+  /\binvalid_grant\b|token has been expired or revoked|token (?:was |is )?revoked/iu;
+
+function acpRequestErrorText(error: AcpErrors.AcpRequestError): string {
+  const parts = [error.errorMessage];
+  if (typeof error.data === "string") {
+    parts.push(error.data);
+  } else if (Predicate.isObject(error.data)) {
+    for (const key of ["details", "error", "message"] as const) {
+      const value = error.data[key];
+      if (typeof value === "string") parts.push(value);
+    }
+  }
+  return parts.join("\n");
+}
 
 export function isAntigravitySignInRequiredError(error: unknown): boolean {
-  return (
-    (isAcpRequestError(error) &&
-      (error.code === -32000 ||
-        (error.code === -32603 && error.errorMessage.startsWith(NATIVE_CLI_NO_BROWSER_PREFIX)))) ||
-    (isAcpTransportError(error) && error.detail === ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE)
-  );
+  if (isAcpRequestError(error)) {
+    if (TRANSIENT_NETWORK_ERROR_PATTERN.test(acpRequestErrorText(error))) {
+      return false;
+    }
+    return (
+      error.code === -32000 ||
+      (error.code === -32603 && error.errorMessage.startsWith(NATIVE_CLI_NO_BROWSER_PREFIX))
+    );
+  }
+  return isAcpTransportError(error) && error.detail === ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE;
 }
+
+export function isAntigravityRevokedAuthError(error: unknown): boolean {
+  return isAcpRequestError(error) && REVOKED_OAUTH_ERROR_PATTERN.test(acpRequestErrorText(error));
+}
+
+export const hasStoredAntigravityOAuthToken = Effect.fn("hasStoredAntigravityOAuthToken")(
+  function* (profileDirectory: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const acpDirectory = path.join(path.resolve(profileDirectory), "antigravity-acp");
+    for (const filename of [ANTIGRAVITY_CLI_TOKEN_FILENAME, ANTIGRAVITY_LEGACY_TOKEN_FILENAME]) {
+      const candidate = path.join(acpDirectory, filename);
+      const info = yield* fs.stat(candidate).pipe(Effect.option);
+      if (Option.isNone(info) || info.value.type !== "File" || info.value.size === 0n) {
+        continue;
+      }
+      const content = yield* fs.readFileString(candidate).pipe(Effect.orElseSucceed(() => ""));
+      const trimmed = content.trim();
+      if (trimmed.length > 0 && trimmed !== "{}" && trimmed !== "null") {
+        return true;
+      }
+    }
+    return false;
+  },
+);
 
 export interface AntigravityInstanceDirectories {
   readonly profile: string;
@@ -244,6 +294,63 @@ function antigravityEnvironment(
   };
 }
 
+/** Bundled Python may look for certificates at paths absent on this Linux distribution. */
+export const resolveAntigravityCaBundle = Effect.fn("resolveAntigravityCaBundle")(function* (
+  platform: NodeJS.Platform,
+  baseEnv: NodeJS.ProcessEnv,
+) {
+  if (platform !== "linux") return undefined;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  // Relative paths would resolve differently when the agent runs in the project directory.
+  for (const candidate of [
+    baseEnv.NIX_SSL_CERT_FILE,
+    "/etc/ssl/certs/ca-bundle.crt",
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/cert.pem",
+  ]) {
+    if (
+      candidate &&
+      path.isAbsolute(candidate) &&
+      (yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false)))
+    ) {
+      return candidate;
+    }
+  }
+  return undefined;
+});
+
+/**
+ * `agy usage` ignores GEMINI_HOME and reads its sign-in under `$HOME/.gemini`, so `home` points it
+ * at a private copy of the instance's token. Without `home` the CLI reads the sign-in it stores
+ * itself: macOS finds the Keychain through the real HOME.
+ */
+export function antigravityUsageEnvironment(
+  baseEnv: NodeJS.ProcessEnv,
+  home: string | undefined,
+  caBundlePath: string | undefined,
+) {
+  const environment: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (!removedEnvironmentKeys.has(key.toUpperCase())) environment[key] = value;
+  }
+  return {
+    ...environment,
+    ...(caBundlePath !== undefined &&
+    baseEnv.SSL_CERT_FILE === undefined &&
+    baseEnv.SSL_CERT_DIR === undefined
+      ? { SSL_CERT_FILE: caBundlePath }
+      : {}),
+    ...(home === undefined ? {} : { HOME: home, USERPROFILE: home }),
+    // The session's storage hint, so the read uses the same store: a token file where the CLI
+    // honors the hint, else the keyring entry every profile shares.
+    SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
+    AGY_ACP_FORCE_FILE_STORAGE: "1",
+    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+  };
+}
+
 class AntigravitySkillLinkError extends Schema.TaggedError<AntigravitySkillLinkError>()(
   "AntigravitySkillLinkError",
   { link: Schema.String, cause: Schema.Defect() },
@@ -255,7 +362,74 @@ class AntigravitySkillLinkError extends Schema.TaggedError<AntigravitySkillLinkE
 
 const antigravityUserRuleFiles = ["AGENTS.md", "GEMINI.md"] as const;
 
-/** Private GEMINI_HOME isolates credentials/hooks/MCP; link global skills and rules from the real ~/.gemini. */
+/**
+ * agy reads ~/.agents/skills only beside a gemini dir named .gemini. Its stand-in, <gemini-dir>/skills,
+ * outranks ~/.gemini, so only ~/.agents skills that win discovery's name resolution are linked.
+ */
+const linkableAgentSkills = Effect.fn("linkableAgentSkills")(function* (input: {
+  readonly profileDirectory: string;
+  readonly userHome: string;
+}): Effect.fn.Return<
+  ReadonlyArray<readonly [string, string]>,
+  never,
+  FileSystem.FileSystem | Path.Path
+> {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const agentsSkills = path.resolve(input.userHome, ".agents", "skills");
+  const profileSkills = path.join(input.profileDirectory, "skills");
+  const isLink = (link: string) =>
+    fs.readLink(link).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+  // The profile has no project skills, so only user skills compete for a name.
+  // On discovery errors, skip reconciliation so existing valid links are preserved.
+  const discovered = yield* discoverAntigravitySkills({
+    cwd: input.profileDirectory,
+    userHome: input.userHome,
+    profileDirectory: input.profileDirectory,
+  }).pipe(Effect.result);
+  if (discovered._tag === "Failure") {
+    yield* Effect.logWarning(
+      "Antigravity user skills from ~/.agents/skills could not be reconciled into the profile.",
+      { profileDirectory: input.profileDirectory, error: discovered.failure },
+    );
+    return [];
+  }
+  // Links are made inside this folder, so it must not lead into the user's own.
+  if (yield* isLink(profileSkills)) {
+    const removed = yield* fs.remove(profileSkills).pipe(Effect.result);
+    if (removed._tag === "Failure") {
+      yield* Effect.logWarning("Antigravity profile skills symlink could not be replaced.", {
+        profileSkills,
+        error: removed.failure,
+      });
+      return [];
+    }
+  }
+  const wanted = new Set(
+    discovered.success.flatMap((skill) =>
+      path.dirname(path.dirname(skill.path)) === agentsSkills
+        ? [path.basename(path.dirname(skill.path))]
+        : [],
+    ),
+  );
+  const existing = yield* fs
+    .readDirectory(profileSkills)
+    .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+  for (const name of existing) {
+    const link = path.join(profileSkills, name);
+    if (!wanted.has(name) && (yield* isLink(link))) {
+      yield* fs.remove(link).pipe(Effect.ignore);
+    }
+  }
+  return [...wanted].map(
+    (name) => [path.join(profileSkills, name), path.join(agentsSkills, name)] as const,
+  );
+});
+
+/** Private GEMINI_HOME isolates credentials/hooks/MCP; link global skills and rules from the real home. */
 const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(function* (input: {
   readonly profileDirectory: string;
   readonly userHome: string;
@@ -267,9 +441,11 @@ const linkAntigravityUserConfig = Effect.fn("linkAntigravityUserConfig")(functio
   const links = antigravityUserSkillDirectories(path, input.profileDirectory);
   const targets = antigravityUserSkillDirectories(path, userGemini);
   const directoryType = input.platform === "win32" ? "junction" : "dir";
+  const agentSkillLinks = yield* linkableAgentSkills(input);
   for (const [link, target, type] of [
     [links[0], targets[0], directoryType],
     [links[1], targets[1], directoryType],
+    ...agentSkillLinks.map(([link, target]) => [link, target, directoryType] as const),
     // File symlinks need elevation or Developer Mode on Windows, so rules are copied there.
     ...(input.platform === "win32"
       ? []
@@ -429,32 +605,12 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   const geminiHome = path.resolve(input.profileDirectory);
   const acpDirectory = path.join(geminiHome, "antigravity-acp");
   const tempDirectory = input.tempDirectory ?? path.join(acpDirectory, "tmp");
-  let caBundlePath: string | undefined;
-  if (platform === "linux") {
-    // Bundled Python may look for certificates at paths absent on this distribution.
-    // Relative paths would resolve differently when the agent runs in the project directory.
-    for (const candidate of [
-      (input.baseEnv ?? process.env).NIX_SSL_CERT_FILE,
-      "/etc/ssl/certs/ca-bundle.crt",
-      "/etc/ssl/certs/ca-certificates.crt",
-      "/etc/pki/tls/certs/ca-bundle.crt",
-      "/etc/ssl/cert.pem",
-    ]) {
-      if (
-        candidate &&
-        path.isAbsolute(candidate) &&
-        (yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false)))
-      ) {
-        caBundlePath = candidate;
-        break;
-      }
-    }
-  }
+  const caBundlePath = yield* resolveAntigravityCaBundle(platform, input.baseEnv ?? process.env);
   const profile: AntigravityProfile = {
     platform,
     geminiHome,
     acpDirectory,
-    tokenPath: path.join(acpDirectory, "acp_token.json"),
+    tokenPath: path.join(acpDirectory, ANTIGRAVITY_LEGACY_TOKEN_FILENAME),
     tempDirectory,
     browserCommand,
     ...(caBundlePath === undefined ? {} : { caBundlePath }),

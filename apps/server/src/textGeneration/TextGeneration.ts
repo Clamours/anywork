@@ -33,6 +33,8 @@ export type {
   PrContentGenerationResult,
   ReviewGuideGenerationInput,
   ReviewGuideGenerationResult,
+  SkillGroupingGenerationInput,
+  SkillGroupingGenerationResult,
   ThreadTitleGenerationInput,
   ThreadTitleGenerationResult,
   TranscriptionPostProcessingInput,
@@ -50,7 +52,8 @@ type TextGenerationOp =
   | "generateThreadTitle"
   | "generateReviewGuide"
   | "generateTranscriptionPostProcessing"
-  | "generateBotMemoryDistillation";
+  | "generateBotMemoryDistillation"
+  | "generateSkillGrouping";
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -217,6 +220,14 @@ export const make = Effect.gen(function* () {
         );
       },
     ),
+    generateSkillGrouping: Effect.fn("TextGeneration.generateSkillGrouping")(function (input) {
+      return generate(
+        "generateSkillGrouping",
+        input.modelSelection,
+        input.projectId,
+        (service, modelSelection) => service.generateSkillGrouping({ ...input, modelSelection }),
+      );
+    }),
     generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function (input) {
       return generate(
         "generateThreadTitle",

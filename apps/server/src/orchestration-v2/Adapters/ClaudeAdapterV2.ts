@@ -175,6 +175,7 @@ import {
   customClaudeApiEndpointHost,
   discoverClaudeSkills,
   readClaudeSettingsEnv,
+  reconcileClaudeSharedAgentSkillsDir,
 } from "../../provider/Drivers/ClaudeSkills.ts";
 import {
   compileClaudeModelSelection,
@@ -2278,6 +2279,7 @@ export function makeClaudeQueryOptions(input: {
   readonly resumeSessionAt?: string;
   readonly cwd: string | null;
   readonly attachmentsDir?: string;
+  readonly sharedSkillsDir?: string;
   readonly settings?: ClaudeSettings;
   readonly promptSuggestions?: boolean;
   readonly sdkSettings?: string | ClaudeSdkSettings;
@@ -2506,6 +2508,7 @@ export function makeClaudeQueryOptions(input: {
     ...(input.cwd === null ? [] : [input.cwd]),
     ...(input.attachmentsDir === undefined ? [] : [input.attachmentsDir]),
     ...claudeLaunchArgDirectories(input.settings?.launchArgs),
+    ...(input.sharedSkillsDir === undefined ? [] : [input.sharedSkillsDir]),
   ];
   const withDirectories =
     additionalDirectories.length === 0 ? options : { ...options, additionalDirectories };
@@ -5780,6 +5783,7 @@ export interface ClaudeAdapterV2Options {
   readonly modelCatalog?: Effect.Effect<ClaudeModelCatalog>;
   readonly environment: NodeJS.ProcessEnv;
   readonly attachmentsDir: string;
+  readonly stateDir?: string;
   readonly fileSystem: FileSystem.FileSystem;
   readonly path: Path.Path;
   readonly random: SecureRandom.SecureRandom["Service"];
@@ -5841,6 +5845,33 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   ).pipe(Effect.provideService(Path.Path, path));
   const hostEnvironment = yield* HostProcess.Environment;
   const hostPlatform = yield* HostProcess.Platform;
+  const hostHome = yield* HostProcess.HomeDirectory;
+  const sharedSkillsSemaphore = yield* Semaphore.make(1);
+  const sharedSkillsBridgeRoot =
+    adapterOptions.stateDir === undefined
+      ? undefined
+      : path.join(
+          adapterOptions.stateDir,
+          "claude-shared-skills",
+          encodeURIComponent(adapterOptions.instanceId).replace(/^\.+$/, (dots) =>
+            dots.replace(/\./g, "%2E"),
+          ) || "default",
+        );
+  const resolveSharedSkillsDir = () =>
+    sharedSkillsBridgeRoot === undefined
+      ? Effect.undefined
+      : sharedSkillsSemaphore.withPermits(1)(
+          reconcileClaudeSharedAgentSkillsDir({
+            bridgeRoot: sharedSkillsBridgeRoot,
+            config: adapterOptions.settings,
+            environment: adapterOptions.environment,
+          }).pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.provideService(HostProcess.Platform, hostPlatform),
+            Effect.provideService(HostProcess.HomeDirectory, hostHome),
+          ),
+        );
   const customHome =
     adapterOptions.settings.homePath.trim().length > 0 ||
     adapterOptions.environment.CLAUDE_CONFIG_DIR !== hostEnvironment.CLAUDE_CONFIG_DIR;
@@ -6047,6 +6078,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
       ),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
+      Effect.provideService(HostProcess.Platform, hostPlatform),
+      Effect.provideService(HostProcess.HomeDirectory, hostHome),
     );
 
   return ProviderAdapter.ProviderAdapterV2.of({
@@ -13219,6 +13252,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               )
             : false;
           const officeToolsAvailable = yield* McpProviderSession.hasActiveOfficeTools(mcpSession);
+          const sharedSkillsDir = yield* resolveSharedSkillsDir();
           const queryOptions = makeClaudeQueryOptions({
             modelSelection: turnInput.modelSelection,
             modelCatalog: catalog,
@@ -13228,6 +13262,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
             cwd: turnInput.runtimePolicy.cwd,
             attachmentsDir,
+            ...(sharedSkillsDir === undefined ? {} : { sharedSkillsDir }),
             settings: adapterOptions.settings,
             // Delegated threads have no one typing, so they never ask for suggestions.
             promptSuggestions:
@@ -15056,6 +15091,7 @@ export const createClaudeAdapterV2 = Effect.fn("ClaudeAdapterV2Driver.create")(
       settings: { ...config, enabled, binaryPath },
       environment: claudeEnvironment,
       attachmentsDir: serverConfig.attachmentsDir,
+      stateDir: serverConfig.stateDir,
       fileSystem,
       path,
       random,

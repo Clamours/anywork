@@ -84,6 +84,35 @@ describe("T3 device instructions", () => {
     assert.include(providerRun(false), "Mark awaited shells.");
     assert.notInclude(providerRun(false), T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim());
     assert.equal(providerRun(true), "Check the login screen.");
+
+    assert.include(
+      t3OrchestrationSystemPrompt(true, false, false, "deferred-proxy"),
+      "tool_call({ name, arguments })",
+    );
+    assert.notInclude(t3OrchestrationSystemPrompt(true, false, false), "Deferred AnyWork tools:");
+    const deferredMidThread = t3OrchestrationPrompt({
+      prompt: "Show a chart.",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      toolExposure: "deferred-proxy",
+      orchestrationDelivered: true,
+      deviceInstructionsDelivered: false,
+      toolExposureDelivered: undefined,
+    });
+    assert.include(deferredMidThread, "tool_call({ name, arguments })");
+    assert.notInclude(deferredMidThread, T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim());
+    assert.equal(
+      t3OrchestrationPrompt({
+        prompt: "Show a chart.",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        toolExposure: "deferred-proxy",
+        orchestrationDelivered: true,
+        deviceInstructionsDelivered: false,
+        toolExposureDelivered: "deferred-proxy",
+      }),
+      "Show a chart.",
+    );
   });
 
   it("reach ACP agents again when device, browser, or office access changes mid-thread", () => {
@@ -129,6 +158,8 @@ describe("T3 device instructions", () => {
     });
     assert.isDefined(withOffice);
     assert.include(withOffice!, T3_WORK_OFFICE_TOOL_INSTRUCTIONS.trim());
+    assert.include(withOffice!, "useTrackChanges: false");
+    assert.include(withOffice!, "never paragraph ops or `mergedContinuation`");
 
     assert.notInclude(initial, "Deferred AnyWork tools:");
 

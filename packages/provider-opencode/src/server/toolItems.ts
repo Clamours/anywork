@@ -1,5 +1,10 @@
 import type { OrchestrationV2TurnItem } from "@t3tools/contracts";
 import { HTML_RENDER_TOOL_NAME } from "@t3tools/shared/htmlRender";
+import {
+  T3_MCP_TOOL_CALL_PROXY,
+  unwrapT3McpToolCall,
+  unwrapT3ToolCallProxyInput,
+} from "@t3tools/provider-core/server/mcpToolPresentation";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { formatReadToolLabel, formatSearchToolLabel } from "@t3tools/shared/toolActivity";
 import {
@@ -134,12 +139,17 @@ export function openCodeCodeModeHtmlRenders(
   return toolCalls.flatMap((call: unknown, index) => {
     if (typeof call !== "object" || call === null) return [];
     const { tool, status, input } = call as Record<string, unknown>;
-    return tool === `${mcpServerName}.${HTML_RENDER_TOOL_NAME}` &&
-      status === "completed" &&
-      typeof input === "object" &&
-      input !== null
-      ? [{ index, input: input as Record<string, unknown> }]
-      : [];
+    if (status !== "completed" || typeof input !== "object" || input === null) return [];
+    if (tool === `${mcpServerName}.${HTML_RENDER_TOOL_NAME}`) {
+      return [{ index, input: input as Record<string, unknown> }];
+    }
+    if (tool === `${mcpServerName}.${T3_MCP_TOOL_CALL_PROXY}`) {
+      const unwrapped = unwrapT3ToolCallProxyInput(input);
+      if (unwrapped?.tool === HTML_RENDER_TOOL_NAME) {
+        return [{ index, input: unwrapped.input }];
+      }
+    }
+    return [];
   });
 }
 
@@ -154,6 +164,18 @@ export function openCodeToolTurnItem(
   },
 ): OrchestrationV2TurnItem {
   const { input, output } = tool;
+  const unwrapped = unwrapT3McpToolCall(tool.name, input);
+  if (unwrapped !== undefined) {
+    return {
+      ...base,
+      type: "dynamic_tool",
+      toolName: `mcp__t3-code__${unwrapped.tool}`,
+      input: unwrapped.input,
+      ...(output === undefined && !tool.files?.length
+        ? {}
+        : { output: openCodeToolOutput(output, tool.files) }),
+    };
+  }
   switch (openCodeToolProjectionKind(tool.name)) {
     case "command_execution": {
       const exitCode = recordNumber(tool.completedMetadata, "exit", "exitCode");

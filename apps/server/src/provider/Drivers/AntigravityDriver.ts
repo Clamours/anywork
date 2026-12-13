@@ -24,7 +24,6 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { HttpClient } from "effect/http";
 import * as AcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
@@ -41,6 +40,8 @@ import {
   antigravityAuthLabel,
   antigravityAuthUsesBrowser,
   buildAntigravityAcpSpawnInput,
+  hasStoredAntigravityOAuthToken,
+  isAntigravityRevokedAuthError,
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
   resolveAntigravityInstanceDirectories,
@@ -107,7 +108,6 @@ export type AntigravityDriverEnv =
   | Digest.Digest
   | SecureRandom.SecureRandom
   | FileSystem.FileSystem
-  | HttpClient.HttpClient
   | IdAllocator.IdAllocatorV2
   | McpProviderSessions.McpProviderSessions
   | ModelCatalog.ModelCatalog
@@ -135,7 +135,6 @@ export const AntigravityDriver: ProviderDriver<
     const digest = yield* Digest.Digest;
     const random = yield* SecureRandom.SecureRandom;
     const fileSystem = yield* FileSystem.FileSystem;
-    const httpClient = yield* HttpClient.HttpClient;
     const path = yield* Path.Path;
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const host = yield* ProviderHost.ProviderHost;
@@ -348,7 +347,7 @@ export const AntigravityDriver: ProviderDriver<
             Effect.tapError((cause): Effect.Effect<void> =>
               runtimeInput.onAuthorizationUrl === undefined &&
               isAntigravitySignInRequiredError(cause)
-                ? provider.onAuthRequired
+                ? clearAccountUnlessStoredToken(cause).pipe(Effect.asVoid)
                 : Effect.void,
             ),
           ),
@@ -559,11 +558,12 @@ export const AntigravityDriver: ProviderDriver<
     const usage = yield* makeAntigravityUsageProbe({
       profileDirectory,
       authMethod: auth.authMethod,
+      environment: processEnvironment,
+      executable: installation.acquire(settings.binaryPath, processEnvironment),
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
-      Effect.provideService(Digest.Digest, digest),
-      Effect.provideService(HttpClient.HttpClient, httpClient),
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );
     const provider = yield* makeAntigravityProvider(settings, {
       environment: processEnvironment,
@@ -571,6 +571,7 @@ export const AntigravityDriver: ProviderDriver<
       probe,
       probeUsage: usage.probe,
       clearUsage: usage.clear,
+      readAccountEmail: usage.accountEmail,
       auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
       supportsTextGeneration: isAntigravityTextGenerationAvailable(profileDirectory).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -630,6 +631,29 @@ export const AntigravityDriver: ProviderDriver<
         }),
     });
 
+    // Offline token refresh failures can make `agy` fall back to interactive sign-in errors even
+    // while the saved OAuth token file is intact; preserve cached auth/models unless revoked.
+    const shouldPreserveStoredAuth = Effect.fn("AntigravityDriver.shouldPreserveStoredAuth")(
+      function* (cause: unknown) {
+        if (!antigravityAuthUsesBrowser(auth.authMethod) || isAntigravityRevokedAuthError(cause)) {
+          return false;
+        }
+        return yield* hasStoredAntigravityOAuthToken(profileDirectory).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.provideService(Path.Path, path),
+        );
+      },
+    );
+    const clearAccountUnlessStoredToken = Effect.fn(
+      "AntigravityDriver.clearAccountUnlessStoredToken",
+    )(function* (cause: unknown) {
+      if (yield* shouldPreserveStoredAuth(cause)) {
+        return false;
+      }
+      yield* provider.onAuthRequired;
+      return true;
+    });
+
     const refreshModels = Effect.fn("AntigravityDriver.refreshModels")(
       function* () {
         const processScope = yield* Scope.make();
@@ -657,27 +681,31 @@ export const AntigravityDriver: ProviderDriver<
             }),
           ),
       }),
-      Effect.tapError((cause) =>
-        isAntigravitySignInRequiredError(cause) ? provider.onAuthRequired : Effect.void,
-      ),
-      Effect.mapError((cause) =>
-        cause._tag === "ProviderDriverError"
-          ? cause
-          : new ProviderDriverError({
-              driver: DRIVER,
-              instanceId,
-              detail: isAntigravitySignInRequiredError(cause)
+      Effect.catch((cause) =>
+        Effect.gen(function* () {
+          if (cause._tag === "ProviderDriverError") {
+            return yield* cause;
+          }
+          const signInRequired = isAntigravitySignInRequiredError(cause);
+          const clearedAuth = signInRequired ? yield* clearAccountUnlessStoredToken(cause) : false;
+          return yield* new ProviderDriverError({
+            driver: DRIVER,
+            instanceId,
+            detail: signInRequired
+              ? clearedAuth
                 ? "Sign in to Antigravity in provider settings before refreshing models."
-                : cause._tag === "ProviderSetupError" &&
-                    (cause.operation === "configure" || cause.operation === "start")
-                  ? cause.detail
-                  : cause._tag === "AcpTransportError" &&
-                      isProviderSetupError(cause.cause) &&
-                      cause.cause.operation === "runtime"
-                    ? cause.cause.detail
-                    : refreshFailureDetail(cause),
-              cause,
-            }),
+                : "Could not verify Antigravity sign-in. Check your network connection or sign in again in provider settings."
+              : cause._tag === "ProviderSetupError" &&
+                  (cause.operation === "configure" || cause.operation === "start")
+                ? cause.detail
+                : cause._tag === "AcpTransportError" &&
+                    isProviderSetupError(cause.cause) &&
+                    cause.cause.operation === "runtime"
+                  ? cause.cause.detail
+                  : refreshFailureDetail(cause),
+            cause,
+          });
+        }),
       ),
     );
 

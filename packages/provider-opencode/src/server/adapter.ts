@@ -1089,7 +1089,10 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
               config: {
                 type: "remote",
                 url: mcpSession.endpoint,
-                headers: { Authorization: mcpSession.authorizationHeader },
+                headers: {
+                  Authorization: mcpSession.authorizationHeader,
+                  [McpProviderSession.MCP_TOOL_EXPOSURE_HEADER]: "deferred-proxy",
+                },
                 oauth: false,
               },
             }),
@@ -3498,6 +3501,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             hasT3Mcp,
             effectiveMcpSession?.capabilities?.has("device") === true,
             yield* McpProviderSession.hasActiveOfficeTools(effectiveMcpSession),
+            "deferred-proxy",
           );
           const agent =
             getModelSelectionStringOptionValue(turn.modelSelection, "agent") ??

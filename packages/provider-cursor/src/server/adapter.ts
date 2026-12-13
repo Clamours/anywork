@@ -47,7 +47,11 @@ import * as Stream from "effect/Stream";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { backgroundWorkNotification } from "@t3tools/provider-core/server/notification";
-import { mcpToolPresentation } from "@t3tools/provider-core/server/mcpToolPresentation";
+import {
+  mcpToolPresentation,
+  T3_MCP_TOOL_CALL_PROXY,
+  unwrapT3ToolCallProxyInput,
+} from "@t3tools/provider-core/server/mcpToolPresentation";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import { CursorTransportFailure } from "./transportFailure.ts";
@@ -225,6 +229,7 @@ export function cursorMcpServers(
       url: session.endpoint,
       headers: {
         Authorization: session.authorizationHeader,
+        [McpProviderSession.MCP_TOOL_EXPOSURE_HEADER]: "deferred-proxy",
       },
     },
   };
@@ -436,13 +441,33 @@ function cursorToolOutputText(toolCall: ToolCall): string {
   return typeof output === "string" ? output : stableJson(output);
 }
 
+function resolveCursorMcpTool(toolCall: Extract<ToolCall, { readonly type: "mcp" }>): {
+  readonly serverName: string;
+  readonly toolName: string;
+  readonly input: unknown;
+} {
+  const serverName = toolCall.args.providerIdentifier ?? "mcp";
+  const toolName = toolCall.args.toolName ?? "unknown";
+  const input = toolCall.args.args ?? {};
+  if (/^t3[-_ ]?(?:code|work)$/i.test(serverName) && toolName === T3_MCP_TOOL_CALL_PROXY) {
+    const unwrapped = unwrapT3ToolCallProxyInput(input);
+    if (unwrapped !== undefined) {
+      return {
+        serverName: "t3-code",
+        toolName: unwrapped.tool,
+        input: unwrapped.input,
+      };
+    }
+  }
+  return { serverName, toolName, input };
+}
+
 function cursorToolName(toolCall: ToolCall): string {
   if (toolCall.type !== "mcp") {
     return toolCall.type;
   }
-  const provider = toolCall.args.providerIdentifier ?? "mcp";
-  const tool = toolCall.args.toolName ?? "unknown";
-  return `mcp__${provider}__${tool}`;
+  const resolved = resolveCursorMcpTool(toolCall);
+  return `mcp__${resolved.serverName}__${resolved.toolName}`;
 }
 
 function cursorToolFileName(toolCall: ToolCall): string {
@@ -1090,6 +1115,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           readonly orchestration: boolean;
           readonly device: boolean;
           readonly office: boolean;
+          readonly toolExposure: McpProviderSession.McpToolExposureMode | undefined;
           readonly backgroundWait: boolean;
           readonly runtime: string | undefined;
         } | null>(null);
@@ -1653,22 +1679,27 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               };
               break;
             }
-            default:
+            default: {
+              const resolvedMcp = toolCall.type === "mcp" ? resolveCursorMcpTool(toolCall) : null;
               turnItem = {
                 ...base,
                 type: "dynamic_tool",
-                ...(toolCall.type === "mcp"
+                ...(resolvedMcp !== null
                   ? mcpToolPresentation({
-                      serverName: toolCall.args.providerIdentifier,
-                      toolName: toolCall.args.toolName,
+                      serverName: resolvedMcp.serverName,
+                      toolName: resolvedMcp.toolName,
                     })
                   : {}),
-                toolName: cursorToolName(toolCall),
-                input: toolCall.type === "mcp" ? (toolCall.args.args ?? {}) : toolCall.args,
+                toolName:
+                  resolvedMcp !== null
+                    ? `mcp__${resolvedMcp.serverName}__${resolvedMcp.toolName}`
+                    : cursorToolName(toolCall),
+                input: resolvedMcp !== null ? resolvedMcp.input : toolCall.args,
                 ...(cursorToolOutput(toolCall) === undefined
                   ? {}
                   : { output: cursorToolOutput(toolCall) }),
               };
+            }
           }
           yield* emitProviderEvent({
             type: "node.updated",
@@ -2456,6 +2487,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                   orchestration: false,
                   device: false,
                   office: false,
+                  toolExposure: undefined,
                   backgroundWait: false,
                   runtime: undefined,
                 });
@@ -2823,6 +2855,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             readonly orchestration: boolean;
             readonly device: boolean;
             readonly office: boolean;
+            readonly toolExposure: McpProviderSession.McpToolExposureMode | undefined;
             readonly backgroundWait: boolean;
             readonly runtime: string | undefined;
           },
@@ -2848,9 +2881,11 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             hasT3Mcp: mcpServers !== undefined,
             hasDeviceTools,
             hasOfficeTools,
+            toolExposure: "deferred-proxy",
             orchestrationDelivered: delivered.orchestration,
             deviceInstructionsDelivered: delivered.device,
             officeInstructionsDelivered: delivered.office,
+            toolExposureDelivered: delivered.toolExposure,
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
             providerInstructionsDelivered: delivered.backgroundWait,
           });
@@ -2948,6 +2983,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                     orchestration: turnInput.nativeThreadHasTurns ?? turnInput.runOrdinal > 1,
                     device: false,
                     office: false,
+                    toolExposure: undefined,
                     backgroundWait: false,
                     runtime: undefined,
                   };
@@ -3046,6 +3082,11 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 orchestration: !compacted && (delivered.orchestration || mcpServers !== undefined),
                 device: !compacted && hasDeviceTools,
                 office: !compacted && hasOfficeTools,
+                toolExposure: compacted
+                  ? undefined
+                  : mcpServers !== undefined
+                    ? "deferred-proxy"
+                    : delivered.toolExposure,
                 backgroundWait:
                   !compacted && (delivered.backgroundWait || mcpServers !== undefined),
                 runtime: compacted ? undefined : delivered.runtime,
@@ -3561,6 +3602,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                     orchestration: false,
                     device: false,
                     office: false,
+                    toolExposure: undefined,
                     backgroundWait: false,
                     runtime: undefined,
                   }),

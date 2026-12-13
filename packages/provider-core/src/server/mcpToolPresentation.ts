@@ -1,6 +1,53 @@
 import type { ToolActivityIcon, ToolActivitySource } from "@t3tools/contracts";
 import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
 
+export const T3_MCP_TOOL_CALL_PROXY = "tool_call";
+const T3_MCP_TOOL_SEARCH = "tool_search";
+
+const T3_TOOL_CALL_PROXY_NAME =
+  /^(?:(?:mcp[-_]{1,2})?t3[-_ ]?(?:code|work)(?:[-_]direct)?(?:__|::|[-_.:/ ])|(?:mcp__)?t3-(?:code|work)-[a-z0-9_-]+(?:__|::|[._:/]))tool_call$/i;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Unwraps the `{ name, arguments }` payload of AnyWork's deferred-proxy `tool_call` tool
+ * (including ACP's nested `{ arguments: { name, arguments } }` wrapper).
+ */
+export function unwrapT3ToolCallProxyInput(
+  rawInput: unknown,
+): { readonly tool: string; readonly input: Record<string, unknown> } | undefined {
+  if (!isPlainRecord(rawInput)) return undefined;
+  const inner =
+    typeof rawInput.name === "string"
+      ? rawInput
+      : isPlainRecord(rawInput.arguments)
+        ? rawInput.arguments
+        : undefined;
+  const delegated = typeof inner?.name === "string" ? inner.name.trim() : "";
+  if (
+    delegated.length === 0 ||
+    delegated === T3_MCP_TOOL_CALL_PROXY ||
+    delegated === T3_MCP_TOOL_SEARCH
+  ) {
+    return undefined;
+  }
+  return {
+    tool: delegated,
+    input: isPlainRecord(inner?.arguments) ? inner.arguments : {},
+  };
+}
+
+/** Unwraps a qualified AnyWork `t3-code` `tool_call` proxy invocation into its target tool and arguments. */
+export function unwrapT3McpToolCall(
+  toolName: string,
+  rawInput: unknown,
+): { readonly tool: string; readonly input: Record<string, unknown> } | undefined {
+  if (!T3_TOOL_CALL_PROXY_NAME.test(toolName.trim())) return undefined;
+  return unwrapT3ToolCallProxyInput(rawInput);
+}
+
 export function normalizeMcpText(value: unknown, maxLength = 160): string | undefined {
   if (typeof value !== "string") return undefined;
   const text = value.trim().replace(/\s+/gu, " ");

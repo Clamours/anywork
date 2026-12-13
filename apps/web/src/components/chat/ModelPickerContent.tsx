@@ -10,8 +10,13 @@ import {
 } from "@t3tools/contracts";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { formatProviderUpdateRequiredNotice } from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import { groupModelsBySubProvider } from "@t3tools/client-runtime/providerSubProviders";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import { useNavigate } from "@tanstack/react-router";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
 import {
@@ -47,7 +52,8 @@ import {
 import { ModelEsque } from "./providerIconUtils";
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { registerModelPickerContent } from "../../modelPickerVisibility";
-import { primaryServerKeybindingsAtom } from "../../state/server";
+import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
 import {
   modelPickerJumpCommandForIndex,
   modelPickerJumpIndexFromCommand,
@@ -201,12 +207,14 @@ function modelJumpLabelsByKey(
 }
 
 function ModelPickerProviderNotices({
+  environmentId,
   setupEntries,
   updateRequiredNotices,
   emptyLabel,
   onRequestClose,
   onOpenProviderSetup,
 }: {
+  environmentId: EnvironmentId | null;
   setupEntries: ReadonlyArray<ProviderInstanceEntry>;
   emptyLabel: string;
   updateRequiredNotices: ReadonlyArray<{ instanceId: ProviderInstanceId; notice: string }>;
@@ -216,28 +224,93 @@ function ModelPickerProviderNotices({
   const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
+  const canRefresh =
+    useAtomValue(serverEnvironment.refreshProviders.permissionAtom(environmentId)) === true;
+  const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
+    label: "Refresh provider status",
+    reportFailure: false,
+  });
+  const refreshingRef = useRef<Set<ProviderInstanceId>>(new Set());
+  const [refreshingIds, setRefreshingIds] = useState<ReadonlySet<ProviderInstanceId>>(
+    () => new Set(),
+  );
+  const [refreshErrors, setRefreshErrors] = useState<ReadonlyMap<ProviderInstanceId, string>>(
+    () => new Map(),
+  );
+
+  async function refreshInstance(instanceId: ProviderInstanceId) {
+    if (environmentId === null || !canRefresh || refreshingRef.current.has(instanceId)) return;
+    refreshingRef.current.add(instanceId);
+    setRefreshingIds((previous) => new Set(previous).add(instanceId));
+    setRefreshErrors((previous) => {
+      if (!previous.has(instanceId)) return previous;
+      const next = new Map(previous);
+      next.delete(instanceId);
+      return next;
+    });
+    try {
+      const result = await refreshProviders({
+        environmentId,
+        input: { instanceId, refreshModels: true },
+      });
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const failure = squashAtomCommandFailure(result);
+        const detail =
+          failure instanceof Error
+            ? (thrownErrorMessage(failure, messages) ?? failure.message)
+            : gt("Refresh failed.");
+        setRefreshErrors((previous) => new Map(previous).set(instanceId, detail));
+      }
+    } finally {
+      refreshingRef.current.delete(instanceId);
+      setRefreshingIds((previous) => {
+        const next = new Set(previous);
+        next.delete(instanceId);
+        return next;
+      });
+    }
+  }
+
   return (
     <>
       {setupEntries.length > 0 ? (
         <div className="max-h-44 shrink-0 overflow-y-auto border-t border-border/70 p-2">
-          {setupEntries.map((entry) => (
-            <div key={entry.instanceId} className="px-1 py-1.5 text-xs leading-snug">
-              <p className="line-clamp-3 text-muted-foreground">
-                {getProviderStatusMessage(entry.snapshot, messages)}
-              </p>
-              <InlineButton
-                className="mt-1"
-                onClick={() => {
-                  onRequestClose?.();
-                  onOpenProviderSetup?.(entry.instanceId);
-                }}
-              >
-                {setupEntries.length > 1
-                  ? gt("Set up {provider}", { provider: entry.displayName })
-                  : gt("Open provider setup")}
-              </InlineButton>
-            </div>
-          ))}
+          {setupEntries.map((entry) => {
+            const isRefreshing = refreshingIds.has(entry.instanceId);
+            const refreshError = refreshErrors.get(entry.instanceId);
+            return (
+              <div key={entry.instanceId} className="px-1 py-1.5 text-xs leading-snug">
+                <p className="line-clamp-3 text-muted-foreground">
+                  {getProviderStatusMessage(entry.snapshot, messages)}
+                </p>
+                <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  {entry.installed && environmentId !== null && canRefresh ? (
+                    <InlineButton
+                      disabled={isRefreshing}
+                      onClick={() => void refreshInstance(entry.instanceId)}
+                    >
+                      {isRefreshing ? gt("Refreshing...") : gt("Refresh")}
+                    </InlineButton>
+                  ) : null}
+                  <InlineButton
+                    onClick={() => {
+                      onRequestClose?.();
+                      onOpenProviderSetup?.(entry.instanceId);
+                    }}
+                  >
+                    {setupEntries.length > 1
+                      ? gt("Set up {provider}", { provider: entry.displayName })
+                      : gt("Open provider setup")}
+                  </InlineButton>
+                </div>
+                {refreshError ? (
+                  <p role="alert" className="mt-1 text-destructive [overflow-wrap:anywhere]">
+                    {refreshError}
+                  </p>
+                ) : null}
+              </div>
+            );
+          })}
         </div>
       ) : (
         <ComboboxEmpty className="empty:h-0">{emptyLabel}</ComboboxEmpty>
@@ -1220,6 +1293,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               }}
             />
             <ModelPickerProviderNotices
+              environmentId={props.environmentId}
               setupEntries={providerSetupEntries}
               updateRequiredNotices={updateRequiredNotices}
               emptyLabel={

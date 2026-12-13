@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import {
@@ -53,10 +54,14 @@ export function ProviderAuthenticationSection({
   const complete = useAtomCommand(serverEnvironment.completeProviderAuth, commands);
   const cancel = useAtomCommand(serverEnvironment.cancelProviderAuth, commands);
   const logout = useAtomCommand(serverEnvironment.logoutProviderAuth, commands);
+  const refresh = useAtomCommand(serverEnvironment.refreshProviders, commands);
+  const canRefresh =
+    useAtomValue(serverEnvironment.refreshProviders.permissionAtom(environmentId)) === true;
   const [methodId, setMethodId] = useState("");
   const [draft, setDraft] = useState({ id: "", values: {} as Record<string, string> });
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const pendingRef = useRef(false);
   const terminalQueue = useRef<ProviderAuthRespondInput[]>([]);
   const terminalSending = useRef(false);
@@ -101,7 +106,9 @@ export function ProviderAuthenticationSection({
           ? gt("No in-app sign-in advertised. Follow the provider's docs to finish setup.")
           : usesCredentials
             ? gt("Connect on {environment} to load models.", { environment: environmentLabel })
-            : gt("Sign in on {environment}.", { environment: environmentLabel });
+            : provider.driver === "antigravity" && provider.auth.status === "unknown"
+              ? gt("Account access is not checked yet.")
+              : gt("Sign in on {environment}.", { environment: environmentLabel });
   const statusMessage = auth?.phase === "failed" ? auth.message : null;
   const disabled = readOnly || pending || query.error !== null || isDiscovering;
   const draftId = `${auth?.flowId ?? ""}:${interaction?.id ?? ""}`;
@@ -111,12 +118,16 @@ export function ProviderAuthenticationSection({
       ? interaction.url
       : auth?.authorizationUrl;
 
-  async function run(command: () => Promise<AtomCommandResult<unknown, unknown>>) {
+  async function run(
+    command: () => Promise<AtomCommandResult<unknown, unknown>>,
+    fallbackError?: string,
+  ) {
     if (pendingRef.current) return false;
     pendingRef.current = true;
     setPending(true);
     setError(null);
     let succeeded = false;
+    const defaultError = fallbackError ?? gt("Provider sign-in failed. Try again.");
     try {
       const result = await command();
       if (result._tag === "Success") succeeded = true;
@@ -125,15 +136,28 @@ export function ProviderAuthenticationSection({
         setError(
           failure instanceof Error
             ? (thrownErrorMessage(failure, m) ?? failure.message)
-            : gt("Provider sign-in failed. Try again."),
+            : defaultError,
         );
       }
     } catch {
-      setError(gt("Provider sign-in failed. Try again."));
+      setError(defaultError);
     }
     pendingRef.current = false;
     setPending(false);
     return succeeded;
+  }
+
+  async function refreshStatus() {
+    if (pendingRef.current) return;
+    setRefreshing(true);
+    try {
+      await run(
+        () => refresh({ environmentId, input: { instanceId, refreshModels: true } }),
+        gt("Refresh failed."),
+      );
+    } finally {
+      setRefreshing(false);
+    }
   }
 
   async function send(response: ProviderAuthResponse) {
@@ -302,34 +326,50 @@ export function ProviderAuthenticationSection({
                 <T>Cancel</T>
               </Button>
             ) : !active && !needsExternalSetup && provider.setup?.canAuthenticate !== false ? (
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={disabled || !provider.enabled || !provider.installed || !auth}
-                onClick={() =>
-                  void run(() =>
-                    start({
-                      environmentId,
-                      input: {
-                        instanceId,
-                        ...(methodId && auth?.methods?.some((method) => method.id === methodId)
-                          ? { methodId }
-                          : {}),
-                      },
-                    }),
-                  )
-                }
-              >
-                {signedIn
-                  ? gt("Change account")
-                  : auth?.phase === "failed" || auth?.phase === "cancelled"
-                    ? usesCredentials
-                      ? gt("Retry connection")
-                      : gt("Retry sign-in")
-                    : usesCredentials
-                      ? gt("Connect")
-                      : gt("Sign in")}
-              </Button>
+              <>
+                {!signedIn &&
+                provider.enabled &&
+                provider.installed &&
+                canRefresh &&
+                (provider.driver === "antigravity" || provider.auth.status === "unknown") ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={disabled}
+                    onClick={() => void refreshStatus()}
+                  >
+                    {refreshing ? gt("Refreshing...") : gt("Refresh")}
+                  </Button>
+                ) : null}
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={disabled || !provider.enabled || !provider.installed || !auth}
+                  onClick={() =>
+                    void run(() =>
+                      start({
+                        environmentId,
+                        input: {
+                          instanceId,
+                          ...(methodId && auth?.methods?.some((method) => method.id === methodId)
+                            ? { methodId }
+                            : {}),
+                        },
+                      }),
+                    )
+                  }
+                >
+                  {signedIn
+                    ? gt("Change account")
+                    : auth?.phase === "failed" || auth?.phase === "cancelled"
+                      ? usesCredentials
+                        ? gt("Retry connection")
+                        : gt("Retry sign-in")
+                      : usesCredentials
+                        ? gt("Connect")
+                        : gt("Sign in")}
+                </Button>
+              </>
             ) : null}
             {!active && signedIn && (provider.auth.canLogout ?? provider.setup?.canAuthenticate) ? (
               <Button

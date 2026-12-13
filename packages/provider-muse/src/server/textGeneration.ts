@@ -4,6 +4,7 @@ import {
   MUSE_DEFAULT_MODEL,
   type ModelSelection,
   type ServerProviderModel,
+  SkillGroupingOutput,
   TextGenerationError,
 } from "@t3tools/contracts";
 import type { MuseSettings } from "../settings.ts";
@@ -402,6 +403,16 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
         modelSelection: input.modelSelection,
       });
     });
+  const generateSkillGrouping: ProviderTextGeneration["generateSkillGrouping"] = Effect.fn(
+    "MuseTextGeneration.generateSkillGrouping",
+  )(function* (input) {
+    return yield* runMuseJson({
+      operation: "generateSkillGrouping",
+      prompt: input.prompt,
+      outputSchema: SkillGroupingOutput,
+      modelSelection: input.modelSelection,
+    });
+  });
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = () =>
     Effect.fail(investigationUnsupported("generateReviewGuide", "Muse Code"));
   return {
@@ -412,5 +423,6 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateReviewGuide,
     generateTranscriptionPostProcessing,
     generateBotMemoryDistillation,
+    generateSkillGrouping,
   } satisfies ProviderTextGeneration;
 });

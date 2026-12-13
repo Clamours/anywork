@@ -10,6 +10,7 @@ import {
   paceOf,
   paceRemainingPercent,
   remainingPercent,
+  sortUsageWindows,
 } from "@t3tools/shared/usageLimits";
 import { formatDuration, limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 import { Link } from "@tanstack/react-router";
@@ -57,10 +58,13 @@ export function ThreadDetailsUsage({
       : null;
   // Only this instance's data: the report keeps one instance per login, and any other entry may be
   // a different login or workspace, so fall back to the instance's own snapshot.
-  const limits =
+  const selectedProvider = providers.find((provider) => provider.instanceId === providerInstanceId);
+  const rawLimits =
     report?.accounts.find((entry) => entry.instanceId === providerInstanceId)?.limits ??
-    providers.find((provider) => provider.instanceId === providerInstanceId)?.usageLimits;
-  if (!limits) return null;
+    selectedProvider?.usageLimits;
+  if (!rawLimits) return null;
+  const windows = sortUsageWindows(selectedProvider?.driver, rawLimits.windows);
+  const limits = windows === rawLimits.windows ? rawLimits : { ...rawLimits, windows };
   const notice = limitsNotice(limits, m);
 
   return (

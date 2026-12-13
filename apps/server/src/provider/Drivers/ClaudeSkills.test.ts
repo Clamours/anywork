@@ -5,15 +5,19 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
-import { discoverClaudeSkills as discoverSkills } from "./ClaudeSkills.ts";
+import {
+  discoverClaudeSkills as discoverSkills,
+  reconcileClaudeSharedAgentSkillsDir,
+} from "./ClaudeSkills.ts";
 import { planClaudeSkillDispatch } from "./ClaudeSkillDispatch.ts";
 
-// Windows makes the managed directory fixture-controlled without reading host policy or skills.
+// Isolate both platform managed policy/skills and the host user's ~/.agents/skills by default.
 const discoverClaudeSkills = (
   ...[config, cwd, environment = {}]: Parameters<typeof discoverSkills>
 ) =>
   discoverSkills(config, cwd, environment).pipe(
     Effect.provideService(HostProcess.Platform, "win32"),
+    Effect.provideService(HostProcess.HomeDirectory, ""),
   );
 
 const writeSkill = Effect.fn(function* (
@@ -1313,5 +1317,123 @@ it.layer(NodeServices.layer)("discoverClaudeSkills", (it) => {
         ],
       );
     }),
+  );
+
+  it.effect(
+    "discovers ~/.agents/skills below native Claude roots and reconciles an isolated --add-dir bridge",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-claude-shared-skills-" });
+        const userHome = path.join(tempDir, "home");
+        const configDir = path.join(userHome, ".claude");
+        const agentsSkillsDir = path.join(userHome, ".agents", "skills");
+        const workspace = path.join(tempDir, "workspace");
+        const extraDir = path.join(tempDir, "extra");
+        const bridgeRoot = path.join(tempDir, "state", "claude-shared-skills", "claudeAgent");
+        const outsideTarget = path.join(tempDir, "outside");
+
+        yield* writeSkill(
+          path.join(configDir, "skills"),
+          "user-wins",
+          "---\ndescription: Claude user copy.\n---",
+        );
+        yield* writeSkill(
+          path.join(workspace, ".claude", "skills"),
+          "project-wins",
+          "---\ndescription: Project copy.\n---",
+        );
+        yield* writeSkill(
+          path.join(extraDir, ".claude", "skills"),
+          "add-dir-wins",
+          "---\ndescription: Add-dir copy.\n---",
+        );
+        for (const [slug, desc] of [
+          ["user-wins", "Agents user-wins copy."],
+          ["project-wins", "Agents project-wins copy."],
+          ["add-dir-wins", "Agents add-dir-wins copy."],
+          ["disabled-shared", "Disabled shared skill."],
+          ["aws-compute", "EC2 helper from ~/.agents."],
+        ] as const) {
+          yield* writeSkill(agentsSkillsDir, slug, `---\ndescription: ${desc}\n---`);
+        }
+        yield* fs.writeFileString(
+          path.join(configDir, "settings.json"),
+          JSON.stringify({ skillOverrides: { "disabled-shared": "off" } }),
+        );
+
+        const settings = { homePath: configDir, launchArgs: `--add-dir "${extraDir}"` };
+        const discovered = yield* discoverSkills(settings, workspace, {}).pipe(
+          Effect.provideService(HostProcess.Platform, "win32"),
+          Effect.provideService(HostProcess.HomeDirectory, userHome),
+        );
+        assert.deepEqual(
+          discovered.map((skill) => [skill.name, skill.scope, skill.enabled, skill.description]),
+          [
+            ["add-dir-wins", "project", true, "Add-dir copy."],
+            ["aws-compute", "user", true, "EC2 helper from ~/.agents."],
+            ["disabled-shared", "user", false, "Disabled shared skill."],
+            ["project-wins", "project", true, "Project copy."],
+            ["user-wins", "user", true, "Claude user copy."],
+          ],
+        );
+        assert.equal(
+          discovered.find((skill) => skill.name === "aws-compute")?.path,
+          path.join(agentsSkillsDir, "aws-compute", "SKILL.md"),
+        );
+
+        // Pre-plant a symlink at `.claude/skills` to ensure reconciliation replaces it instead of escaping.
+        yield* fs.makeDirectory(outsideTarget, { recursive: true });
+        yield* fs.makeDirectory(path.join(bridgeRoot, ".claude"), { recursive: true });
+        yield* fs.symlink(outsideTarget, path.join(bridgeRoot, ".claude", "skills"));
+
+        const hostPlatform = yield* HostProcess.Platform;
+        const testPlatform: NodeJS.Platform = hostPlatform === "win32" ? "win32" : "linux";
+        const reconcile = () =>
+          reconcileClaudeSharedAgentSkillsDir({
+            bridgeRoot,
+            config: settings,
+            environment: {},
+          }).pipe(
+            Effect.provideService(HostProcess.Platform, testPlatform),
+            Effect.provideService(HostProcess.HomeDirectory, userHome),
+          );
+
+        const mounted = yield* reconcile();
+        assert.equal(mounted, bridgeRoot);
+        assert.deepEqual(yield* fs.readDirectory(outsideTarget), []);
+
+        const bridgeSkillsDir = path.join(bridgeRoot, ".claude", "skills");
+        // User-level bridge includes unshadowed enabled skills (`aws-compute` and `project-wins`),
+        // excludes skills shadowed by ~/.claude (`user-wins`), absolute --add-dir (`add-dir-wins`),
+        // or disabled via skillOverrides (`disabled-shared`).
+        assert.deepEqual((yield* fs.readDirectory(bridgeSkillsDir)).sort(), [
+          "aws-compute",
+          "project-wins",
+        ]);
+        assert.equal(
+          path.resolve(
+            bridgeSkillsDir,
+            yield* fs.readLink(path.join(bridgeSkillsDir, "aws-compute")),
+          ),
+          path.join(agentsSkillsDir, "aws-compute"),
+        );
+        // ~/.claude/skills itself is untouched.
+        assert.deepEqual((yield* fs.readDirectory(path.join(configDir, "skills"))).sort(), [
+          "user-wins",
+        ]);
+
+        // Removing `aws-compute` and shadowing `project-wins` cleans up stale links and drops the bridge.
+        yield* fs.remove(path.join(agentsSkillsDir, "aws-compute"), { recursive: true });
+        yield* writeSkill(
+          path.join(configDir, "skills"),
+          "project-wins",
+          "---\ndescription: Now shadowed in ~/.claude.\n---",
+        );
+        const mountedAfter = yield* reconcile();
+        assert.isUndefined(mountedAfter);
+        assert.deepEqual(yield* fs.readDirectory(bridgeSkillsDir), []);
+      }),
   );
 });

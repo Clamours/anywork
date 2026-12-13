@@ -92,4 +92,23 @@ describe("Muse item presentation", () => {
       results: [{ url: "https://nodejs.org/en/about", snippet: "About Node.js" }],
     });
   });
+
+  it("unwraps AnyWork deferred-proxy tool_call invocations as dynamic tools", () => {
+    const proxied = item({
+      tool: "t3-code.tool_call",
+      args: JSON.stringify({
+        name: "word_edit",
+        arguments: { path: "report.docx", operations: [] },
+      }),
+      visibleOutput: "Updated",
+    });
+    expect(museToolPresentation(proxied)).toEqual({
+      status: "completed",
+      title: "word_edit",
+      type: "dynamic_tool",
+      toolName: "mcp__t3-code__word_edit",
+      input: { path: "report.docx", operations: [] },
+      output: "Updated",
+    });
+  });
 });

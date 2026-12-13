@@ -321,6 +321,7 @@ function createTextGeneration(
     generateTranscriptionPostProcessing: () =>
       Effect.succeed({ transcription: "processed transcript" }),
     generateBotMemoryDistillation: () => Effect.succeed({}),
+    generateSkillGrouping: () => Effect.succeed({ groups: [] }),
     ...overrides,
   };
 
@@ -373,6 +374,7 @@ function createTextGeneration(
     generateTranscriptionPostProcessing: (input) =>
       implementation.generateTranscriptionPostProcessing(input),
     generateBotMemoryDistillation: (input) => implementation.generateBotMemoryDistillation(input),
+    generateSkillGrouping: (input) => implementation.generateSkillGrouping(input),
   };
 }
 

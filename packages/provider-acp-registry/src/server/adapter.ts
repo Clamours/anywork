@@ -248,6 +248,15 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
       /^claude-agent-acp(\.exe|\.cmd)?$/i.test(
         options.settings.commandPath.split(/[\\/]/).pop() ?? "",
       ));
+  const isCodex =
+    registryAgentId === "codex-acp" ||
+    (options.settings.source === "local" &&
+      /^codex-acp(\.exe|\.cmd)?$/i.test(options.settings.commandPath.split(/[\\/]/).pop() ?? ""));
+  const isPi =
+    registryAgentId === "pi-acp" ||
+    (options.settings.source === "local" &&
+      /^pi-acp(\.exe|\.cmd)?$/i.test(options.settings.commandPath.split(/[\\/]/).pop() ?? ""));
+  const hasNativeToolSearch = isClaude || isCodex || isPi;
   const isDroid =
     registryAgentId === "factory-droid" ||
     (options.settings.source === "local" &&
@@ -372,8 +381,6 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
             "cognition.ai/subagentSupport": true,
             "cognition.ai/messageGrouping": true,
           },
-          // Devin CLI has no native ToolSearch and truncates large tool lists; expose tool_search + tool_call over the stdio bridge.
-          deferMcpTools: "proxy",
           normalizeSessionUpdate: normalizeDevinSessionUpdate,
           normalizeToolCall: normalizeDevinToolCall,
           extractSubagentUpdate: extractDevinSubagentUpdate,
@@ -381,7 +388,9 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
         }
       : {}),
     ...(copilotRouting === undefined
-      ? {}
+      ? hasNativeToolSearch
+        ? {}
+        : { deferMcpTools: "proxy" as const }
       : {
           clientCapabilitiesMeta: copilotClientCapabilitiesMeta,
           deferMcpTools: true,

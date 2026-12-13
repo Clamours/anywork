@@ -22,6 +22,7 @@ import {
   exhaustedUsageWindow,
   paceOf,
   paceRemainingPercent,
+  sortUsageWindows,
   usesChatGptSharing,
   resolveNewThreadModelSelection,
 } from "./usageLimits.ts";
@@ -1215,6 +1216,70 @@ describe("pooled account columns", () => {
     expect(visible.map((window) => window.id)).toEqual(ids);
     expect(visible.map((window) => window.remainingPercent)).toEqual(remaining);
     expect(cursorUsageWindowDetails(ids.at(-1)!, pool)?.label).toBe(label);
+  });
+
+  it("groups Antigravity windows by model family with Gemini ahead of Claude and GPT", () => {
+    const antigravity = ProviderDriverKind.make("antigravity");
+    const interleaved = [
+      {
+        id: "3p-5h",
+        kind: "session" as const,
+        label: "Claude and GPT models · 5-hour",
+        usedPercent: 10,
+      },
+      {
+        id: "gemini-5h",
+        kind: "session" as const,
+        label: "Gemini Models · 5-hour",
+        usedPercent: 20,
+      },
+      {
+        id: "3p-weekly",
+        kind: "weekly" as const,
+        label: "Claude and GPT models · Weekly",
+        usedPercent: 30,
+      },
+      {
+        id: "gemini-weekly",
+        kind: "weekly" as const,
+        label: "Gemini Models · Weekly",
+        usedPercent: 40,
+      },
+    ];
+    expect(sortUsageWindows(antigravity, interleaved).map((w) => w.id)).toEqual([
+      "gemini-5h",
+      "gemini-weekly",
+      "3p-5h",
+      "3p-weekly",
+    ]);
+    const pool = collectLimitPools(
+      [{ ...account("ag", interleaved), driver: antigravity }],
+      now,
+    )[0]!;
+    expect(displayLimitWindows(pool).map((w) => w.id)).toEqual([
+      "gemini-5h",
+      "gemini-weekly",
+      "3p-5h",
+      "3p-weekly",
+    ]);
+    const report = collectProviderUsageLimits(
+      ProviderInstanceId.make("antigravity"),
+      [
+        provider({
+          driver: antigravity,
+          instanceId: ProviderInstanceId.make("antigravity"),
+          usageLimits: { checkedAt: "2026-09-03T11:00:00.000Z", windows: interleaved },
+        }),
+      ],
+      [],
+      now,
+    );
+    expect(report?.accounts[0]?.limits.windows.map((w) => w.id)).toEqual([
+      "gemini-5h",
+      "gemini-weekly",
+      "3p-5h",
+      "3p-weekly",
+    ]);
   });
 
   // regression: #20349 sessions stay visible while the weekly quota is exhausted

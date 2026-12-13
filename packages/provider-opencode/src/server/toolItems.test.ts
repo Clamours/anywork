@@ -7,7 +7,11 @@ import {
   toolOutputImages,
 } from "@t3tools/shared/toolOutput";
 
-import { openCodeToolOutput, openCodeToolTurnItem } from "./toolItems.ts";
+import {
+  openCodeCodeModeHtmlRenders,
+  openCodeToolOutput,
+  openCodeToolTurnItem,
+} from "./toolItems.ts";
 
 describe("openCodeToolOutput", () => {
   it("preserves inline raster file content and leaves other files unserved", () => {
@@ -90,5 +94,52 @@ describe("openCodeToolTurnItem", () => {
       },
     );
     expect(item).toMatchObject({ type: "file_change", fileName: "src/index.ts", ...expected });
+  });
+
+  it("unwraps deferred-proxy tool_call items and Code Mode html_render calls", () => {
+    const item = openCodeToolTurnItem(
+      {
+        id: TurnItemId.make("tool-item"),
+        threadId: ThreadId.make("thread"),
+        runId: null,
+        nodeId: null,
+        providerThreadId: null,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 0,
+        status: "completed",
+        title: "t3-code-thread_1_tool_call",
+        startedAt: null,
+        completedAt: null,
+        updatedAt: DateTime.makeUnsafe("2026-11-04T00:00:00Z"),
+      },
+      {
+        name: "t3-code-thread_1_tool_call",
+        input: { name: "ext__notion__search", arguments: { query: "Q4" } },
+        output: "ok",
+        completedMetadata: undefined,
+      },
+    );
+    expect(item).toMatchObject({
+      type: "dynamic_tool",
+      toolName: "mcp__t3-code__ext__notion__search",
+      input: { query: "Q4" },
+      output: "ok",
+    });
+    expect(
+      openCodeCodeModeHtmlRenders(
+        {
+          toolCalls: [
+            {
+              tool: "t3-code-thread_1.tool_call",
+              status: "completed",
+              input: { name: "html_render", arguments: { html: "<div>hi</div>" } },
+            },
+          ],
+        },
+        "t3-code-thread_1",
+      ),
+    ).toEqual([{ index: 0, input: { html: "<div>hi</div>" } }]);
   });
 });

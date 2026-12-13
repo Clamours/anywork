@@ -398,7 +398,7 @@ describe("MuseAdapterV2", () => {
       for (const nativeId of [undefined, "saved-native-session"]) {
         const fake = yield* makeFakeMuse();
         fake.host.initializeResult.grantedCapabilities.push("sessionMcp");
-        yield* makeHarness(fake, INSTANCE_ID, nativeId);
+        const harness = yield* makeHarness(fake, INSTANCE_ID, nativeId);
         const call = yield* fake.takeCall(nativeId ? "session/resume" : "session/start");
         assert.deepStrictEqual(call.params.config, {
           mcpServers: {
@@ -406,10 +406,29 @@ describe("MuseAdapterV2", () => {
               transport: "streamableHttp",
               mode: "optional",
               url: "http://127.0.0.1:43210/mcp",
-              headers: { Authorization: "Bearer thread-scoped-test-token" },
+              headers: {
+                Authorization: "Bearer thread-scoped-test-token",
+                "t3-tool-exposure": "deferred-proxy",
+              },
             },
           },
         });
+        if (nativeId === undefined) {
+          const first = yield* startConversation(harness, fake, 1);
+          const firstInput = fake.calls.find((entry) => entry.commandId === first.nativeId)?.params
+            .input as ReadonlyArray<{ readonly text?: string }>;
+          assert.include(firstInput[0]?.text ?? "", "## AnyWork orchestration");
+          assert.include(firstInput[0]?.text ?? "", "tool_call({ name, arguments })");
+          yield* fake.emit("turn/completed", { turnId: first.nativeId, terminal: "completed" });
+          yield* harness.takeEvent("turn.terminal");
+
+          const second = yield* startConversation(harness, fake, 2);
+          const secondInput = fake.calls.find((entry) => entry.commandId === second.nativeId)
+            ?.params.input as ReadonlyArray<{ readonly text?: string }>;
+          assert.notInclude(secondInput[0]?.text ?? "", "## AnyWork orchestration");
+          yield* fake.emit("turn/completed", { turnId: second.nativeId, terminal: "completed" });
+          yield* harness.takeEvent("turn.terminal");
+        }
       }
     }).pipe(Effect.scoped, Effect.provide(testLayer)),
   );

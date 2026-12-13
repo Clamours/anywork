@@ -42,6 +42,7 @@ import * as Stream from "effect/Stream";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import { t3OrchestrationSystemPrompt } from "@t3tools/provider-core/server/orchestrationInstructions";
 import {
   buildRuntimeInstructions,
   workspaceRuntimeEnvironment,
@@ -358,6 +359,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
       // Only idle host failures can be retried on this runtime.
       let relaunchable = false;
       let nativeSessionId: string | undefined;
+      let deliveredOrchestration: string | undefined;
       let thread: OrchestrationV2ProviderThread | undefined;
       let active: ActiveTurn | undefined;
       let lastProviderTurn: OrchestrationV2ProviderTurn | undefined;
@@ -1934,6 +1936,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         let missingNativeSession = false;
         return yield* Effect.gen(function* () {
           nativeSessionId = requestedId ?? host.connection.mintCommandId();
+          deliveredOrchestration = undefined;
           const mcpSession = yield* mcpSessions.read(args.threadId);
           if (mcpSession && !host.initializeResult.grantedCapabilities.includes("sessionMcp"))
             return yield* protocolError(
@@ -1947,7 +1950,10 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                     transport: "streamableHttp",
                     mode: "optional",
                     url: mcpSession.endpoint,
-                    headers: { Authorization: mcpSession.authorizationHeader },
+                    headers: {
+                      Authorization: mcpSession.authorizationHeader,
+                      [McpProviderSession.MCP_TOOL_EXPOSURE_HEADER]: "deferred-proxy",
+                    },
                   },
                 },
               }
@@ -2183,22 +2189,39 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
               ),
               Effect.catch((error) => (broken ? Effect.fail(error) : Effect.succeed(error.detail))),
             );
-            if (declined !== undefined)
+            if (declined !== undefined) {
               yield* eventPermit.withPermits(1)(finish(turn, "failed", declined));
+            } else {
+              deliveredOrchestration = undefined;
+            }
           } else {
+            const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+            const hasOfficeTools = yield* McpProviderSession.hasActiveOfficeTools(mcpSession);
+            const orchestrationInstructions = t3OrchestrationSystemPrompt(
+              mcpSession !== undefined,
+              mcpSession?.capabilities?.has("device") === true,
+              hasOfficeTools,
+              "deferred-proxy",
+            );
+            const sendOrchestration =
+              orchestrationInstructions !== undefined &&
+              orchestrationInstructions !== deliveredOrchestration;
+            const runtimeInstructions = buildRuntimeInstructions({
+              harness: "Muse Code",
+              model: session.model ?? undefined,
+              reasoningEffort: effort,
+              pullRequestLinking: turnInput.runtimePolicy.isGitRepository !== false,
+              nonGitWorkspace: turnInput.runtimePolicy.isGitRepository === false,
+            });
             const result = yield* request(
               "turn/start",
               {
                 input: [
                   {
                     type: "text",
-                    text: buildRuntimeInstructions({
-                      harness: "Muse Code",
-                      model: session.model ?? undefined,
-                      reasoningEffort: effort,
-                      pullRequestLinking: turnInput.runtimePolicy.isGitRepository !== false,
-                      nonGitWorkspace: turnInput.runtimePolicy.isGitRepository === false,
-                    }),
+                    text: sendOrchestration
+                      ? `${runtimeInstructions}\n\n${orchestrationInstructions.trim()}`
+                      : runtimeInstructions,
                   },
                   ...parts,
                 ],
@@ -2216,6 +2239,9 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                 failHost(new Error("Muse admitted an unowned turn")),
               );
               return yield* protocolError("Muse admitted the turn under an unexpected identity");
+            }
+            if (sendOrchestration) {
+              deliveredOrchestration = orchestrationInstructions;
             }
           }
         }).pipe(

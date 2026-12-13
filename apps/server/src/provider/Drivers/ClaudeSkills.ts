@@ -1,3 +1,6 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - Effect's symlink has no type argument, and Windows needs a junction to link without elevation.
+import * as NodeFSP from "node:fs/promises";
+
 import type { ClaudeSettings, ServerProviderSkill } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -724,7 +727,25 @@ export function claudeLaunchArgDirectories(launchArgs?: string): ReadonlyArray<s
   return directories;
 }
 
-/** First name wins: managed skills, then user skills, then project skills. */
+class ClaudeSharedSkillLinkError extends Schema.TaggedError<ClaudeSharedSkillLinkError>()(
+  "ClaudeSharedSkillLinkError",
+  {
+    link: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
+
+const resolveUserAgentsSkillsDir = Effect.fnUntraced(function* (): Effect.fn.Return<
+  string | undefined,
+  never,
+  Path.Path
+> {
+  const path = yield* Path.Path;
+  const home = (yield* HostProcess.HomeDirectory).trim();
+  return home.length > 0 ? path.resolve(home, ".agents", "skills") : undefined;
+});
+
+/** First name wins: managed, user (~/.claude), project, --add-dir, then shared ~/.agents/skills. */
 export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* (
   config: Pick<ClaudeSettings, "homePath"> & Partial<Pick<ClaudeSettings, "launchArgs">>,
   cwd?: string,
@@ -756,18 +777,30 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
     managedPluginNames,
   );
 
+  const launchArgSkillDirs = claudeLaunchArgDirectories(config.launchArgs)
+    .filter((directory) => directory && (cwd || path.isAbsolute(directory)))
+    .map((directory) => path.join(path.resolve(cwd ?? ".", directory), ".claude", "skills"));
+  const userAgentsSkillsDir = yield* resolveUserAgentsSkillsDir();
+  const seenNativeDirs = new Set<string>([
+    ...(managedDirectory ? [path.resolve(managedDirectory, ".claude", "skills")] : []),
+    path.resolve(configDirPath, "skills"),
+    ...(cwd ? [path.resolve(cwd, ".claude", "skills")] : []),
+    ...launchArgSkillDirs.map((directory) => path.resolve(directory)),
+  ]);
+
   const roots: ReadonlyArray<ClaudeSkillRoot> = [
     ...(managedDirectory
       ? [{ directory: path.join(managedDirectory, ".claude", "skills"), scope: "user" as const }]
       : []),
     { directory: path.join(configDirPath, "skills"), scope: "user" },
     ...(cwd ? [{ directory: path.join(cwd, ".claude", "skills"), scope: "project" as const }] : []),
-    ...claudeLaunchArgDirectories(config.launchArgs)
-      .filter((directory) => directory && (cwd || path.isAbsolute(directory)))
-      .map((directory) => ({
-        directory: path.join(path.resolve(cwd ?? ".", directory), ".claude", "skills"),
-        scope: "project" as const,
-      })),
+    ...launchArgSkillDirs.map((directory) => ({
+      directory,
+      scope: "project" as const,
+    })),
+    ...(userAgentsSkillsDir !== undefined && !seenNativeDirs.has(userAgentsSkillsDir)
+      ? [{ directory: userAgentsSkillsDir, scope: "user" as const }]
+      : []),
     ...inlinePlugins.roots,
     ...(yield* discoverPluginSkillRoots(
       configDirPath,
@@ -858,4 +891,147 @@ export const discoverClaudeSkills = Effect.fn("discoverClaudeSkills")(function* 
   }
 
   return [...skillsByName.values()].sort((left, right) => left.name.localeCompare(right.name));
+});
+
+/**
+ * Mirrors unshadowed, enabled `~/.agents/skills/*` entries into `<bridgeRoot>/.claude/skills`
+ * so Claude Code loads them via trailing `--add-dir` without mutating `~/.claude/skills`.
+ * Compares user-level roots only (`cwd = undefined`) so sessions across workspaces share one bridge.
+ */
+export const reconcileClaudeSharedAgentSkillsDir = Effect.fn(
+  "ClaudeSkills.reconcileSharedAgentSkillsDir",
+)(function* (input: {
+  readonly bridgeRoot: string;
+  readonly config: Pick<ClaudeSettings, "homePath"> & Partial<Pick<ClaudeSettings, "launchArgs">>;
+  readonly environment?: NodeJS.ProcessEnv;
+}): Effect.fn.Return<string | undefined, never, FileSystem.FileSystem | Path.Path> {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const bridgeRoot = path.resolve(input.bridgeRoot);
+  const bridgeClaudeDir = path.join(bridgeRoot, ".claude");
+  const bridgeSkillsDir = path.join(bridgeClaudeDir, "skills");
+  const userAgentsSkillsDir = yield* resolveUserAgentsSkillsDir();
+
+  const isSymlink = (candidate: string) =>
+    fileSystem.readLink(candidate).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+
+  // Links are managed inside bridgeRoot; never follow symlinks out of it.
+  for (const dir of [bridgeClaudeDir, bridgeSkillsDir]) {
+    if (yield* isSymlink(dir)) {
+      const removed = yield* fileSystem.remove(dir).pipe(Effect.result);
+      if (removed._tag === "Failure") {
+        yield* Effect.logWarning("Claude shared skills bridge symlink could not be replaced.", {
+          dir,
+          error: removed.failure,
+        });
+        return undefined;
+      }
+    }
+  }
+
+  const discovered =
+    userAgentsSkillsDir === undefined
+      ? []
+      : yield* discoverClaudeSkills(input.config, undefined, input.environment);
+  const wanted = new Set<string>();
+  if (userAgentsSkillsDir !== undefined) {
+    for (const skill of discovered) {
+      if (!skill.enabled) continue;
+      const skillDir = path.dirname(skill.path);
+      if (path.dirname(skillDir) !== userAgentsSkillsDir) continue;
+      const dirName = path.basename(skillDir);
+      if (
+        !dirName ||
+        dirName === "." ||
+        dirName === ".." ||
+        dirName.includes("/") ||
+        dirName.includes("\\")
+      ) {
+        continue;
+      }
+      wanted.add(dirName);
+    }
+  }
+
+  const existingEntries = yield* fileSystem
+    .readDirectory(bridgeSkillsDir)
+    .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+  for (const entry of existingEntries) {
+    if (wanted.has(entry)) continue;
+    const candidate = path.join(bridgeSkillsDir, entry);
+    if (yield* isSymlink(candidate)) {
+      yield* fileSystem.remove(candidate).pipe(Effect.ignore);
+    }
+  }
+
+  if (userAgentsSkillsDir === undefined || wanted.size === 0) {
+    return undefined;
+  }
+
+  const ensured = yield* fileSystem
+    .makeDirectory(bridgeSkillsDir, { recursive: true })
+    .pipe(Effect.result);
+  if (ensured._tag === "Failure") {
+    yield* Effect.logWarning("Claude shared skills bridge directory could not be created.", {
+      bridgeSkillsDir,
+      error: ensured.failure,
+    });
+    return undefined;
+  }
+
+  const directoryType = platform === "win32" ? "junction" : "dir";
+  let linkedCount = 0;
+  for (const dirName of [...wanted].sort()) {
+    const target = path.join(userAgentsSkillsDir, dirName);
+    const link = path.join(bridgeSkillsDir, dirName);
+    if (path.dirname(target) !== userAgentsSkillsDir || path.dirname(link) !== bridgeSkillsDir) {
+      continue;
+    }
+    const linked = yield* Effect.gen(function* () {
+      if (!(yield* fileSystem.exists(target))) {
+        if (yield* isSymlink(link)) {
+          yield* fileSystem.remove(link);
+        }
+        return false;
+      }
+      const existingTarget = yield* fileSystem.readLink(link).pipe(
+        Effect.map((value): string | undefined => path.resolve(path.dirname(link), value)),
+        Effect.catchReason("PlatformError", "NotFound", () => Effect.undefined),
+        // Remove an empty placeholder directory if present; refuse non-empty user content.
+        Effect.catch((error) =>
+          Effect.tryPromise({
+            try: () => NodeFSP.rmdir(link),
+            catch: (cause) => new ClaudeSharedSkillLinkError({ link, cause }),
+          }).pipe(
+            Effect.as(undefined),
+            Effect.mapError(() => error),
+          ),
+        ),
+      );
+      if (existingTarget === target) return true;
+      if (existingTarget !== undefined) {
+        yield* fileSystem.remove(link);
+      }
+      yield* Effect.tryPromise({
+        try: () => NodeFSP.symlink(target, link, directoryType),
+        catch: (cause) => new ClaudeSharedSkillLinkError({ link, cause }),
+      });
+      return true;
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("Could not link shared ~/.agents skill for Claude.", {
+          link,
+          target,
+          error,
+        }).pipe(Effect.as(false)),
+      ),
+    );
+    if (linked) linkedCount += 1;
+  }
+
+  return linkedCount > 0 ? bridgeRoot : undefined;
 });

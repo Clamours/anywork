@@ -11,6 +11,10 @@ import {
   mergeToolActivityData,
 } from "@t3tools/shared/toolActivity";
 import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
+import {
+  T3_MCP_TOOL_CALL_PROXY,
+  unwrapT3ToolCallProxyInput,
+} from "@t3tools/provider-core/server/mcpToolPresentation";
 import type {
   OrchestrationV2ProviderThreadNativeMetadata,
   ThreadTokenUsageSnapshot,
@@ -1129,8 +1133,6 @@ const ANTIGRAVITY_TOOL_TITLE = /^Run(?:ning)? (?<name>[^\s?]+)\??$/;
 const DEVIN_T3_MCP_TITLE_CALL =
   /^(?:Call(?:ed|ing)?|Failed to call)\s+(?<tool>[A-Za-z0-9][A-Za-z0-9_.-]*)\s+from\s+t3[-_ ]?code$/i;
 
-const T3_MCP_TOOL_CALL_PROXY = "tool_call";
-
 function unwrapT3ToolCallProxy(
   identity: AcpMcpToolCallIdentity,
   rawInput: Record<string, unknown> | undefined,
@@ -1138,26 +1140,14 @@ function unwrapT3ToolCallProxy(
   if (!/^t3[-_ ]?code$/i.test(identity.server) || identity.tool !== T3_MCP_TOOL_CALL_PROXY) {
     return identity;
   }
-  // Native MCP wrappers pass `{ name, arguments }` directly; `is_mcp_tool_call` nests them under `arguments`.
-  const innerRaw =
-    typeof rawInput?.name === "string"
-      ? rawInput
-      : isRecord(rawInput?.arguments)
-        ? rawInput.arguments
-        : undefined;
-  const delegated = typeof innerRaw?.name === "string" ? innerRaw.name.trim() : "";
-  if (
-    delegated.length === 0 ||
-    delegated === T3_MCP_TOOL_CALL_PROXY ||
-    delegated === "tool_search"
-  ) {
+  const unwrapped = unwrapT3ToolCallProxyInput(rawInput);
+  if (unwrapped === undefined) {
     return identity;
   }
-  const delegatedInput = isRecord(innerRaw?.arguments) ? innerRaw.arguments : {};
   return {
     server: "t3-code",
-    tool: delegated,
-    input: delegatedInput,
+    tool: unwrapped.tool,
+    input: unwrapped.input,
   };
 }
 
@@ -1196,7 +1186,10 @@ export function extractMcpToolCallIdentity(
     kiroToolId.startsWith(`${kiroServer}::`) &&
     kiroToolId.length > kiroServer.length + 2
   ) {
-    return { server: kiroServer, tool: kiroToolId.slice(kiroServer.length + 2) };
+    return unwrapT3ToolCallProxy(
+      { server: kiroServer, tool: kiroToolId.slice(kiroServer.length + 2) },
+      rawInput,
+    );
   }
   const claudeCode = isRecord(meta?.claudeCode) ? meta.claudeCode : undefined;
   const gooseToolCall = isRecord(meta?.goose)
@@ -1245,6 +1238,17 @@ export function extractMcpToolCallIdentity(
   const devicePath = typeof rawInput?.path === "string" ? rawInput.path : "";
   if (devicePath.startsWith("xd://") && typeof rawInput?.content === "string") {
     const deviceTool = T3_MCP_TITLE_CALL.exec(devicePath.slice("xd://".length))?.groups?.tool;
+    if (deviceTool === T3_MCP_TOOL_CALL_PROXY) {
+      const input = acpMcpFallbackInput(rawInput.content);
+      return unwrapT3ToolCallProxy(
+        {
+          server: "t3-code",
+          tool: T3_MCP_TOOL_CALL_PROXY,
+          ...(input === undefined ? {} : { input }),
+        },
+        input,
+      );
+    }
     if (deviceTool !== undefined && T3_MCP_TOOL_NAMES.has(deviceTool)) {
       const input = acpMcpFallbackInput(rawInput.content);
       return { server: "t3-code", tool: deviceTool, ...(input === undefined ? {} : { input }) };
@@ -1260,13 +1264,13 @@ export function extractMcpToolCallIdentity(
     const trimmed = candidate.trim();
     const qualified = /^mcp__(.+?)__(.+)$/i.exec(trimmed);
     // Hermes renames client MCP servers to editor_<sanitized name>_<8 hex of a per-session hash>.
-    if (
-      qualified?.[1] &&
-      qualified[2] &&
-      /^editor_t3_?code_[0-9a-f]{8}$/.test(qualified[1]) &&
-      T3_MCP_TOOL_NAMES.has(qualified[2])
-    ) {
-      return { server: "t3-code", tool: qualified[2] };
+    if (qualified?.[1] && qualified[2] && /^editor_t3_?code_[0-9a-f]{8}$/.test(qualified[1])) {
+      if (qualified[2] === T3_MCP_TOOL_CALL_PROXY) {
+        return unwrapT3ToolCallProxy({ server: "t3-code", tool: T3_MCP_TOOL_CALL_PROXY }, rawInput);
+      }
+      if (T3_MCP_TOOL_NAMES.has(qualified[2])) {
+        return { server: "t3-code", tool: qualified[2] };
+      }
     }
     if (qualified?.[1] && qualified[2] && !/^t3[-_ ]?code$/i.test(qualified[1]))
       return { server: qualified[1], tool: qualified[2] };

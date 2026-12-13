@@ -87,6 +87,7 @@ function makeDistillerTestLayer(input: {
     } as unknown as ServerSettings.ServerSettingsService["Service"]),
     Layer.succeed(TextGeneration.TextGeneration, {
       generateTranscriptionPostProcessing: () => Effect.die("unused"),
+      generateSkillGrouping: () => Effect.die("unused"),
       generateBotMemoryDistillation: () => {
         input.onTextGenCall?.();
         return Effect.succeed(
@@ -172,6 +173,7 @@ describe("BotMemoryDistiller", () => {
           } as unknown as ServerSettings.ServerSettingsService["Service"]),
           Layer.succeed(TextGeneration.TextGeneration, {
             generateTranscriptionPostProcessing: () => Effect.die("unused"),
+            generateSkillGrouping: () => Effect.die("unused"),
             generateBotMemoryDistillation: () => {
               textGenCalls += 1;
               return Effect.succeed({

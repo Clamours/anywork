@@ -101,6 +101,7 @@ const mcpRules = [
 const supervisedMcpRules = [
   ...mcpRules,
   { action: "t3-code-thread_opencode2-adapter_ext__*", resource: "*", effect: "ask" },
+  { action: "t3-code-thread_opencode2-adapter_tool_call", resource: "*", effect: "ask" },
 ];
 const t3Rules = [{ action: "*", resource: "*", effect: "allow" }, ...mcpRules];
 const TITLE = "Prime check";

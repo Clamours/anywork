@@ -5,6 +5,7 @@ import type {
   ModelSelection,
   ProjectId,
   PullRequestReviewGuide,
+  SkillGroupingOutput,
   TextGenerationError,
 } from "@t3tools/contracts";
 import type * as Effect from "effect/Effect";
@@ -124,6 +125,15 @@ export interface BotMemoryDistillationInput {
 
 export type BotMemoryDistillationResult = BotMemoryDistillationOutput;
 
+export interface SkillGroupingGenerationInput {
+  cwd: string;
+  prompt: string;
+  modelSelection: ModelSelection;
+  projectId?: ProjectId | null | undefined;
+}
+
+export type SkillGroupingGenerationResult = SkillGroupingOutput;
+
 export interface ProviderTextGeneration {
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
@@ -132,6 +142,10 @@ export interface ProviderTextGeneration {
   readonly generateBotMemoryDistillation: (
     input: BotMemoryDistillationInput,
   ) => Effect.Effect<BotMemoryDistillationResult, TextGenerationError>;
+
+  readonly generateSkillGrouping: (
+    input: SkillGroupingGenerationInput,
+  ) => Effect.Effect<SkillGroupingGenerationResult, TextGenerationError>;
 
   readonly generateCommitMessage: (
     input: CommitMessageGenerationInput,

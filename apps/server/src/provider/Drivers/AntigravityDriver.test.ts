@@ -17,8 +17,8 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { HttpClient } from "effect/http";
 
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../../config.ts";
@@ -66,8 +66,12 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     readonly enabled?: boolean;
     /** Extra instance variables, such as ones a parent T3 turn already exported. */
     readonly environment?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
+    readonly signedIn?: boolean;
+    readonly usageStdout?: string;
+    readonly usageVersion?: string;
   } = {},
 ) {
+  const { usageStdout } = options;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const config = yield* ServerConfig.ServerConfig;
@@ -104,6 +108,9 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       executablePath,
       [
         "#!/bin/sh",
+        usageStdout === undefined
+          ? `if [ "$1" = "usage" ]; then echo 'Error: unexpected argument "usage".' >&2; exit 1; fi`
+          : `if [ "$1" = "usage" ]; then printf '%s\\n' ${shellQuote(usageStdout)}; exit 0; fi`,
         ...(options.loginRequired
           ? [`printf '%s\\n' ${shellQuote(ANTIGRAVITY_AUTH_STDOUT_PREFIX + authorizationUrl)}`]
           : []),
@@ -138,8 +145,12 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     failResolution: boolean;
     beforeAcquire: Effect.Effect<void>;
   } = { selected: first, failResolution: false, beforeAcquire: Effect.void };
+  if (options.usageVersion !== undefined) {
+    controls.selected = { ...controls.selected, version: options.usageVersion };
+  }
   const acquisitions: Array<{ binaryPath: string | undefined; path: string | undefined }> = [];
   const releases: Array<string | null> = [];
+  let activeAcquisitions = 0;
   const launches: Array<{
     command: string;
     args: ReadonlyArray<string>;
@@ -185,8 +196,10 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
           });
         }
         const selected = controls.selected;
+        activeAcquisitions += 1;
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {
+            activeAcquisitions -= 1;
             releases.push(selected.version);
           }),
         );
@@ -215,12 +228,27 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
           blockedCredentialKeys.has(key.toUpperCase()),
         ),
         geminiApiKey: env("GEMINI_API_KEY"),
-        tempDirectory: agentExecutables.has(command.command) ? env("TMPDIR") : undefined,
+        tempDirectory:
+          agentExecutables.has(command.command) && command.args[0] !== "usage"
+            ? env("TMPDIR")
+            : undefined,
         handle,
       });
       return handle;
     }),
   );
+  if (options.signedIn) {
+    const tokenPath = path.join(profileDirectory, "antigravity-acp", "antigravity-oauth-token");
+    yield* fs.makeDirectory(path.dirname(tokenPath), { recursive: true });
+    yield* fs.writeFileString(
+      tokenPath,
+      JSON.stringify({
+        token: { access_token: "fixture-token", refresh_token: "fixture-refresh" },
+        auth_method: "oauth-personal",
+        id_token_email: "person@example.com",
+      }),
+    );
+  }
   const instance = yield* AntigravityDriver.create({
     instanceId,
     displayName: "Google test account",
@@ -255,9 +283,13 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     for (const launch of launches) {
       yield* launch.handle.exitCode.pipe(Effect.ignore);
       expect(yield* launch.handle.isRunning).toBe(false);
-      if (launch.cwd) expect(yield* fs.exists(launch.cwd)).toBe(false);
+      // `agy usage` keeps its home so later reads reuse the copied token.
+      if (launch.cwd && launch.args[0] !== "usage") {
+        expect(yield* fs.exists(launch.cwd)).toBe(false);
+      }
       if (launch.tempDirectory) expect(yield* fs.exists(launch.tempDirectory)).toBe(false);
     }
+    expect(activeAcquisitions).toBe(0);
   });
   return {
     instance,
@@ -284,12 +316,6 @@ const layerDeps = ServerConfig.layerTest(process.cwd(), {
   prefix: "t3-antigravity-driver-config-",
 }).pipe(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-  Layer.provideMerge(
-    Layer.succeed(
-      HttpClient.HttpClient,
-      HttpClient.make(() => Effect.die("Unexpected quota request")),
-    ),
-  ),
   Layer.provideMerge(ServerSettings.layerTest()),
   Layer.provideMerge(
     Layer.mock(BackgroundPolicy.BackgroundPolicy)({
@@ -332,10 +358,10 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         h.controls.selected = h.second;
         yield* h.refresh();
 
-        expect(h.acquisitions).toEqual([
-          { binaryPath: "", path: h.instancePath },
-          { binaryPath: "", path: h.instancePath },
-        ]);
+        expect(h.acquisitions.length).toBeGreaterThanOrEqual(2);
+        for (const acquisition of h.acquisitions) {
+          expect(acquisition).toEqual({ binaryPath: "", path: h.instancePath });
+        }
         const agentLaunches = h.launches.filter((launch) => launch.tempDirectory !== undefined);
         expect(agentLaunches.map((launch) => launch.command)).toEqual([
           h.first.executablePath,
@@ -354,7 +380,8 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           expect(launch.extendEnv).toBe(false);
         }
         for (const launch of h.launches) expect(launch.credentialKeys).toEqual([]);
-        expect(h.releases).toEqual([h.first.version, h.second.version]);
+        expect(h.releases).toContain(h.first.version);
+        expect(h.releases).toContain(h.second.version);
         const requests = yield* h.readRequests;
         expect(requests.map((request) => request.method)).toEqual([
           "initialize",
@@ -441,7 +468,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             modelSelection,
             runtimePolicy: cliPolicy,
           });
-          expect(h.launches.at(-1)?.args).toEqual([
+          expect(h.launches.filter((launch) => launch.args[0] !== "usage").at(-1)?.args).toEqual([
             "acp",
             "--gemini-dir",
             h.profileDirectory,
@@ -513,7 +540,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         // Gemini Enterprise can strip the native MCP servers, and the documented `acp-mcp-call`
         // fallback reads these from the shell.
         const agentLaunches = h.launches.filter(
-          (launch) => launch.command === h.first.executablePath,
+          (launch) => launch.command === h.first.executablePath && launch.args[0] !== "usage",
         );
         expect(agentLaunches).toHaveLength(2);
         expect(agentLaunches[1]?.environment).toMatchObject({
@@ -561,7 +588,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
           }),
         ).pipe(Effect.flip);
-        const message = `Antigravity 1.4.5 does not work with this AnyWork release. Update the Antigravity executable at ${old.executablePath} to >=1.5.12 <2, then retry.`;
+        const message = `Antigravity 1.4.5 does not work with this AnyWork release. Update the Antigravity executable at ${old.executablePath} to >=1.5.22 <2, then retry.`;
         expect(knownProviderFailureMessage(error)).toBe(message);
         expect((yield* h.refresh().pipe(Effect.flip)).detail).toBe(message);
         const methods = (yield* h.readRequests).map((request) => request.method);
@@ -585,8 +612,92 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(snapshot.models).toEqual([]);
         expect(snapshot.slashCommands).toEqual([]);
         expect(snapshot.supportsTextGeneration).toBe(false);
-        expect(h.acquisitions).toHaveLength(2);
-        expect(h.releases).toEqual([h.first.version, h.signedOut.version]);
+        expect(h.acquisitions.length).toBeGreaterThanOrEqual(2);
+        expect(h.releases).toContain(h.first.version);
+        expect(h.releases).toContain(h.signedOut.version);
+        yield* h.assertClosed;
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "preserves cached account metadata when sign-in check fails while an OAuth token file remains on disk, and clears it on explicit revocation",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        yield* h.refresh();
+        const before = yield* h.instance.snapshot.getSnapshot;
+        expect(before.auth.status).toBe("authenticated");
+        expect(before.models.length).toBeGreaterThan(0);
+
+        const tokenPath = h.path.join(
+          h.profileDirectory,
+          "antigravity-acp",
+          "antigravity-oauth-token",
+        );
+        yield* h.fs.writeFileString(
+          tokenPath,
+          JSON.stringify({ token: { access_token: "tok", refresh_token: "ref" } }),
+        );
+
+        // Simulate an offline `agy acp` falling back to interactive login despite a saved token.
+        h.controls.selected = h.signedOut;
+        const threadId = ThreadId.make("thread-antigravity-offline-auth");
+        const modelSelection = { instanceId: h.instance.instanceId, model: "gemini-test-low" };
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const workspace = yield* h.fs.makeTempDirectoryScoped({ prefix: "t3-ag-offline-" });
+            const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+              runtimeMode: "approval-required",
+              interactionMode: "default",
+              cwd: workspace,
+            });
+            const session = yield* h.instance.orchestrationAdapter.openSession({
+              threadId,
+              providerSessionId: ProviderSessionId.make("provider-session-antigravity-offline"),
+              modelSelection,
+              runtimePolicy,
+            });
+            yield* session.ensureThread({ threadId, modelSelection, runtimePolicy });
+          }),
+        ).pipe(Effect.flip);
+
+        const afterTurnFailure = yield* h.instance.snapshot.getSnapshot;
+        expect(afterTurnFailure.status).toBe("ready");
+        expect(afterTurnFailure.auth).toEqual(before.auth);
+        expect(afterTurnFailure.models).toEqual(before.models);
+
+        const refreshError = yield* h.refresh().pipe(Effect.flip);
+        expect(refreshError.detail).toContain("network connection");
+        const afterRefreshFailure = yield* h.instance.snapshot.getSnapshot;
+        expect(afterRefreshFailure.status).toBe("ready");
+        expect(afterRefreshFailure.auth).toEqual(before.auth);
+        expect(afterRefreshFailure.models).toEqual(before.models);
+
+        // Explicit OAuth revocation clears metadata even while the stale token file sits on disk.
+        const revokedDir = h.path.join(h.path.dirname(h.first.executablePath), "..", "revoked");
+        const revokedPath = h.path.join(revokedDir, "agy");
+        yield* h.fs.makeDirectory(revokedDir, { recursive: true });
+        const nodePath = yield* HostProcess.ExecutablePath;
+        yield* h.fs.writeFileString(
+          revokedPath,
+          [
+            "#!/bin/sh",
+            `exec ${shellQuote(nodePath)} -e 'const rl=require("node:readline").createInterface({input:process.stdin});rl.on("line",(line)=>{if(!line.trim())return;const msg=JSON.parse(line);if(msg.method==="initialize"){process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:msg.id,result:{protocolVersion:1,agentInfo:{name:"antigravity-acp",version:"1.5.12"},agentCapabilities:{}}})+"\\n");}else if(msg.method==="authenticate"){process.stdout.write(JSON.stringify({jsonrpc:"2.0",id:msg.id,error:{code:-32000,message:"invalid_grant: Token has been expired or revoked."}})+"\\n");}});'`,
+            "",
+          ].join("\n"),
+        );
+        yield* h.fs.chmod(revokedPath, 0o755);
+        h.controls.selected = {
+          executablePath: revokedPath,
+          source: "managed",
+          version: "runtime revoked",
+          managedVersionDirectory: revokedDir,
+        };
+        const revokedError = yield* h.refresh().pipe(Effect.flip);
+        expect(revokedError.detail).toContain("Sign in to Antigravity");
+        const afterRevocation = yield* h.instance.snapshot.getSnapshot;
+        expect(afterRevocation.auth.status).toBe("unauthenticated");
+        expect(afterRevocation.models).toEqual([]);
         yield* h.assertClosed;
       }),
   );
@@ -602,8 +713,8 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       const after = yield* h.instance.snapshot.getSnapshot;
       expect(after.models).toEqual(before.models);
       expect(after.auth).toEqual(before.auth);
-      expect(h.acquisitions).toHaveLength(2);
-      expect(h.releases).toEqual([h.first.version]);
+      expect(h.acquisitions.length).toBeGreaterThanOrEqual(2);
+      expect(h.releases.every((version) => version === h.first.version)).toBe(true);
       yield* h.assertClosed;
     }),
   );
@@ -701,6 +812,54 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         );
         expect(yield* fs.exists(directories.runtimeTemp)).toBe(false);
         expect(yield* fs.exists(legacyRoot)).toBe(false);
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "reads usage limits via `agy usage --json` and exposes the token file email",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({
+          signedIn: true,
+          usageVersion: "1.5.22",
+          usageStdout: JSON.stringify({
+            status: "SUCCESS",
+            command: {
+              name: "usage",
+              data: {
+                groups: [
+                  {
+                    name: "Gemini Models",
+                    buckets: [
+                      {
+                        id: "gemini-weekly",
+                        name: "Weekly Limit Remaining",
+                        window: "weekly",
+                        remaining_fraction: 0.75,
+                        reset_time: "2026-12-08T06:54:52Z",
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          }),
+        });
+        const snapshot = yield* h.instance.snapshot.streamChanges.pipe(
+          Stream.filter((candidate) => (candidate.usageLimits?.windows.length ?? 0) > 0),
+          Stream.runHead,
+        );
+        expect(snapshot._tag).toBe("Some");
+        if (snapshot._tag === "Some") {
+          expect(snapshot.value.auth.email).toBe("person@example.com");
+          expect(snapshot.value.usageLimits?.windows.map((window) => window.id)).toEqual([
+            "gemini-weekly",
+          ]);
+        }
+        expect(
+          h.launches.filter((launch) => launch.args[0] === "usage").map((launch) => launch.args),
+        ).toEqual([["usage", "--json"]]);
+        yield* h.assertClosed;
       }),
   );
 });
