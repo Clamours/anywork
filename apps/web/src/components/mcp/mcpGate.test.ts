@@ -60,7 +60,7 @@ describe("resolveMcpGate", () => {
     const away = { ...saved, connected: false };
     const listed = (
       availability: "checking" | "online" | "offline" | "error",
-      providerKind: "cloudflare_tunnel" | "manual" = "cloudflare_tunnel",
+      providerKind: "cloudflare_tunnel" | "iroh" | "manual" = "cloudflare_tunnel",
     ) => ({
       ...away,
       relay: {
@@ -71,6 +71,10 @@ describe("resolveMcpGate", () => {
     });
     expect(resolveMcpGate(listed("checking")).kind).toBe("checking");
     expect(resolveMcpGate(listed("offline"))).toEqual({ kind: "disconnected", relay: "offline" });
+    expect(resolveMcpGate(listed("offline", "iroh"))).toEqual({
+      kind: "disconnected",
+      relay: "offline",
+    });
     expect(resolveMcpGate(listed("error"))).toEqual({ kind: "disconnected", relay: "failed" });
     // AnyWork Connect refuses to check a publish-only link, so that failure says nothing.
     expect(resolveMcpGate(listed("error", "manual"))).toEqual({

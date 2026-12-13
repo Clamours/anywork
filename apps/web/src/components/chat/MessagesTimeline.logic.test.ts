@@ -3078,7 +3078,7 @@ describe("v2 run and attempt history", () => {
       role: "user" | "assistant",
       second: number,
       inputIntent?: "steer",
-    ): TimelineEntry => ({
+    ): Extract<TimelineEntry, { kind: "message" }> => ({
       id,
       kind: "message",
       createdAt: at(second),
@@ -3097,7 +3097,7 @@ describe("v2 run and attempt history", () => {
       id: string,
       status: "completed" | "failed",
       second: number,
-    ): TimelineEntry => ({
+    ): Extract<TimelineEntry, { kind: "work" }> => ({
       id,
       kind: "work",
       createdAt: at(second),
@@ -3145,6 +3145,37 @@ describe("v2 run and attempt history", () => {
     ]);
     expect(rows([user, failed, final], "hideAll")).toEqual(["user", "final"]);
     expect(rows(turn, "zen")).toEqual(["user", "final"]);
+    const report = {
+      ...step,
+      message: {
+        ...step.message,
+        text: "### Findings\n" + "The remote connection timed out. ".repeat(8),
+      },
+    };
+    const reasoning = {
+      ...passed,
+      entry: { ...passed.entry, itemType: "reasoning" as const },
+    };
+    const signOff = {
+      ...final,
+      message: { ...final.message, text: "The background search finished." },
+    };
+    const withSignOff = [user, report, reasoning, signOff];
+    const collapsed = (timelineEntries: TimelineEntry[]) =>
+      deriveMessagesTimelineRows({
+        timelineEntries,
+        isWorking: false,
+        turnDiffSummaries: [],
+        supportsConversationRollback: false,
+      }).map((row) => row.id);
+    expect(collapsed(withSignOff)).toEqual(["user", "turn-fold:turn-1", "step", "final"]);
+    expect(rows(withSignOff, "zen")).toEqual(["user", "step", "final"]);
+    expect(rows([user, report, passed, signOff], "zen")).toEqual(["user", "final"]);
+    expect(collapsed([user, report, passed, signOff])).toEqual([
+      "user",
+      "turn-fold:turn-1",
+      "final",
+    ]);
     const [steer, answer] = [
       message("steer", "user", 4, "steer"),
       message("answer", "assistant", 7),

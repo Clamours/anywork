@@ -14,8 +14,7 @@ const savedServer = (httpBaseUrl: string, connectionId = "saved-1") => ({
   target: new BearerConnectionTarget({ ...base, connectionId }),
   httpBaseUrl,
 });
-const thinClient = {
-  localEnvironmentDisabled: true,
+const baseInput = {
   environmentId,
   primaryEnvironmentId: null,
   isDesktopRenderer: true,
@@ -27,8 +26,7 @@ describe("folderDropTarget", () => {
     [
       "the bundled primary",
       {
-        ...thinClient,
-        localEnvironmentDisabled: false,
+        ...baseInput,
         primaryEnvironmentId: environmentId,
         connection: null,
       },
@@ -37,8 +35,7 @@ describe("folderDropTarget", () => {
     [
       "the bundled primary running in WSL",
       {
-        ...thinClient,
-        localEnvironmentDisabled: false,
+        ...baseInput,
         primaryEnvironmentId: environmentId,
         primaryRunsInWsl: true,
         connection: null,
@@ -47,28 +44,28 @@ describe("folderDropTarget", () => {
     ],
     [
       "a saved loopback server on desktop",
-      { ...thinClient, connection: savedServer("http://127.0.0.1:3773") },
+      { ...baseInput, connection: savedServer("http://127.0.0.1:3773") },
       "local",
     ],
     [
       "a saved LAN server",
-      { ...thinClient, connection: savedServer("http://192.168.1.20:3773") },
+      { ...baseInput, connection: savedServer("http://192.168.1.20:3773") },
       "remote",
     ],
     [
       "a saved loopback server in a browser",
-      { ...thinClient, isDesktopRenderer: false, connection: savedServer("http://localhost:3773") },
+      { ...baseInput, isDesktopRenderer: false, connection: savedServer("http://localhost:3773") },
       "remote",
     ],
     [
       "a desktop WSL backend",
-      { ...thinClient, connection: savedServer("http://127.0.0.1:3774", "local:wsl:Ubuntu") },
+      { ...baseInput, connection: savedServer("http://127.0.0.1:3774", "local:wsl:Ubuntu") },
       { wslBackendId: "wsl:Ubuntu" },
     ],
     [
       "an SSH forward on loopback",
       {
-        ...thinClient,
+        ...baseInput,
         connection: {
           target: new SshConnectionTarget({ ...base, connectionId: "ssh-1" }),
           httpBaseUrl: "http://127.0.0.1:41000",
@@ -79,7 +76,7 @@ describe("folderDropTarget", () => {
     [
       "a relay connection",
       {
-        ...thinClient,
+        ...baseInput,
         connection: {
           target: new RelayConnectionTarget(base),
           httpBaseUrl: "https://relay.anywork.im",
@@ -87,7 +84,7 @@ describe("folderDropTarget", () => {
       },
       "remote",
     ],
-    ["an unprepared connection", { ...thinClient, connection: null }, "remote"],
+    ["an unprepared connection", { ...baseInput, connection: null }, "remote"],
   ] as const)("targets %s", (_name, input, expected) => {
     expect(folderDropTarget(input)).toEqual(expected);
   });

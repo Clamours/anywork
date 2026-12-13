@@ -6,12 +6,11 @@ import {
 } from "@t3tools/client-runtime/connection";
 import type { DesktopSshEnvironmentTarget, EnvironmentMachineKind } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { msg, useMessages } from "gt-react";
+import { msg } from "gt-react";
 import type { ReactNode } from "react";
 
 import { cn } from "~/lib/utils";
 import type { EnvironmentPresentation } from "~/state/environments";
-import { usePreparedConnection } from "~/state/session";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { m, type MessageResolver } from "../../i18n/messages";
@@ -52,24 +51,6 @@ export function environmentTransportLabel(
     return `SSH ${formatDesktopSshTarget(entry.profile.value.target)}`;
   }
   return environment.displayUrl ?? resolve(msg("Remote link"));
-}
-
-function useEnvironmentTransportLabel(environment: EnvironmentPresentation): string {
-  const prepared = usePreparedConnection(environment.environmentId);
-  const resolve = useMessages();
-  return environmentTransportLabel(
-    environment,
-    environment.connection.phase === "connected" && prepared._tag === "Some"
-      ? prepared.value.target
-      : null,
-    resolve,
-  );
-}
-
-export function EnvironmentTransportLabel(props: {
-  readonly environment: EnvironmentPresentation;
-}) {
-  return useEnvironmentTransportLabel(props.environment);
 }
 
 export function EnvironmentRow({

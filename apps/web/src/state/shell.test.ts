@@ -8,13 +8,9 @@ import { EMPTY_SHELL_STATE, type EnvironmentShellState } from "@t3tools/client-r
 import { EnvironmentId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 
-import {
-  createAllEnvironmentProjectSnapshotsReadyAtom,
-  expectsPrimaryEnvironment,
-  environmentShell,
-} from "./shell";
+import { createAllEnvironmentProjectSnapshotsReadyAtom, environmentShell } from "./shell";
 import { environmentCatalog } from "../connection/catalog";
 import { defaultProjectFallbackReadyAtom } from "./projects";
 
@@ -141,19 +137,6 @@ describe("project snapshot readiness", () => {
     expect(registry.get(ready)).toBe(true);
     registry.dispose();
   });
-});
-
-it("expects a primary environment only on desktops with the local environment enabled", () => {
-  const desktop = (enabled: boolean) => {
-    vi.stubGlobal("window", { desktopBridge: { getLocalEnvironmentEnabled: () => enabled } });
-    try {
-      return expectsPrimaryEnvironment();
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  };
-  expect(desktop(true)).toBe(true);
-  expect(desktop(false)).toBe(false);
 });
 
 it.each([undefined, "", "Server update required"])(

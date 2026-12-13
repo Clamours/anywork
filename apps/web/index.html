@@ -37,16 +37,16 @@
         // app colors before React mounts.
         const DEFAULT_THEME_PALETTES = {
           light: {
-            background: "oklch(0.982446 0.010114 325.653)",
-            foreground: "oklch(0.325698 0.116116 325.037)",
-            accent: "oklch(0.591646 0.217985 0.584)",
-            chrome: "oklch(0.982446 0.010114 325.653)",
+            background: "oklch(0.992 0.002 255)",
+            foreground: "oklch(0.195 0.01 255)",
+            accent: "oklch(0.515 0.175 258)",
+            chrome: "oklch(0.992 0.002 255)",
           },
           dark: {
-            background: "oklch(0.22813 0.020366 307.469)",
-            foreground: "oklch(0.980735 0.004092 301.426)",
-            accent: "oklch(0.460685 0.185347 4.099)",
-            chrome: "oklch(0.22813 0.020366 307.469)",
+            background: "oklch(0.195 0.008 258)",
+            foreground: "oklch(0.952 0.004 255)",
+            accent: "oklch(0.55 0.175 258)",
+            chrome: "oklch(0.195 0.008 258)",
           },
         };
         // Keep this small boot-time copy in sync with the built-in palettes so
@@ -55,29 +55,15 @@
           studio: {
             light: {
               background: "oklch(0.992 0.002 255)",
-              foreground: "oklch(0.195 0.010 255)",
+              foreground: "oklch(0.195 0.01 255)",
               accent: "oklch(0.515 0.175 258)",
               chrome: "oklch(0.992 0.002 255)",
             },
             dark: {
               background: "oklch(0.195 0.008 258)",
               foreground: "oklch(0.952 0.004 255)",
-              accent: "oklch(0.550 0.175 258)",
+              accent: "oklch(0.55 0.175 258)",
               chrome: "oklch(0.195 0.008 258)",
-            },
-          },
-          "t3-chat": {
-            light: {
-              background: "oklch(0.982446 0.010114 325.653)",
-              foreground: "oklch(0.325698 0.116116 325.037)",
-              accent: "oklch(0.591646 0.217985 0.584)",
-              chrome: "oklch(0.982446 0.010114 325.653)",
-            },
-            dark: {
-              background: "oklch(0.22813 0.020366 307.469)",
-              foreground: "oklch(0.980735 0.004092 301.426)",
-              accent: "oklch(0.460685 0.185347 4.099)",
-              chrome: "oklch(0.22813 0.020366 307.469)",
             },
           },
           grove: {
@@ -148,13 +134,11 @@
           "light",
           "dark",
           "studio",
-          "t3-chat",
           "grove",
           "ocean",
           "ember",
           "iris",
           "t3-studio",
-          "t3-chat-dark",
           "t3-grove",
           "t3-ocean",
           "t3-ember",
@@ -239,16 +223,13 @@
           const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
           const LEGACY_THEME_IDS = {
             "t3-studio": "studio",
-            "t3-chat-dark": "t3-chat",
             "t3-grove": "grove",
             "t3-ocean": "ocean",
             "t3-ember": "ember",
             "t3-iris": "iris",
           };
-          const isLegacyT3ChatDark = storedTheme === "t3-chat-dark";
           const themeId =
             storedTheme === null ? "" : (LEGACY_THEME_IDS[storedTheme] ?? storedTheme);
-          const legacyMode = isLegacyT3ChatDark ? "dark" : null;
           const builtInModes = BUILT_IN_THEME_MODES[themeId] ?? null;
           const customTheme = builtInModes ? null : findCustomTheme(themeId);
           const themeModes =
@@ -271,8 +252,7 @@
             THEME_APPEARANCE_MODE_STORAGE_KEY,
           );
           const storedFollowSystem = window.localStorage.getItem(THEME_FOLLOW_SYSTEM_STORAGE_KEY);
-          const preferenceMode =
-            theme === "light" || theme === "dark" ? theme : (legacyMode ?? baseAppearance);
+          const preferenceMode = theme === "light" || theme === "dark" ? theme : baseAppearance;
           const appearanceMode = isThemePreferenceMode(storedAppearanceMode)
             ? storedAppearanceMode
             : storedFollowSystem === "true"

@@ -7,18 +7,13 @@ import { isLoopbackHostname } from "~/environments/primary/target";
 export type FolderDropTarget = "local" | "remote" | { readonly wslBackendId: string };
 
 export function folderDropTarget(input: {
-  localEnvironmentDisabled: boolean;
   environmentId: EnvironmentId;
   primaryEnvironmentId: EnvironmentId | null;
   connection: Pick<PreparedConnection, "target" | "httpBaseUrl"> | null;
   isDesktopRenderer: boolean;
   primaryRunsInWsl: boolean;
 }): FolderDropTarget {
-  if (
-    !input.localEnvironmentDisabled &&
-    input.primaryEnvironmentId !== null &&
-    input.environmentId === input.primaryEnvironmentId
-  ) {
+  if (input.primaryEnvironmentId !== null && input.environmentId === input.primaryEnvironmentId) {
     return input.primaryRunsInWsl ? { wslBackendId: PRIMARY_LOCAL_ENVIRONMENT_ID } : "local";
   }
   if (!input.isDesktopRenderer || input.connection === null) return "remote";

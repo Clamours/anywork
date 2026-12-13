@@ -6,12 +6,7 @@ import { CloudAccountDialog } from "../cloud/CloudAccountDialog";
 import { CloudSignInDialog } from "../cloud/CloudSignInDialog";
 
 /** Lazy-loaded Better Auth shell so cloudless local mode stays free of cloud auth UI. */
-export default function BrowserManagedAuthShell({
-  children,
-}: {
-  readonly publishableKey?: string;
-  readonly children: ReactNode;
-}) {
+export default function BrowserManagedAuthShell({ children }: { readonly children: ReactNode }) {
   return (
     <CloudAuthProvider>
       <ManagedRelayAuthProvider>

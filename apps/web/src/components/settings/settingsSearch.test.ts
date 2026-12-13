@@ -17,9 +17,12 @@ import {
   type SettingsSearchItem,
 } from "./settingsSearch";
 
+import { resolveBotsFeatureEnabled } from "~/env";
+
 vi.mock("~/env", async (importOriginal) => ({
   ...(await importOriginal<typeof import("~/env")>()),
   isSecretsFeatureEnabled: false,
+  isBotsFeatureEnabled: false,
 }));
 
 const ITEMS: ReadonlyArray<SettingsSearchItem> = [
@@ -140,8 +143,13 @@ describe("searchSettings", () => {
       "tailscale-https",
       "wsl-backend",
       "linked-environments",
+      "keybinding-work.bots",
     ]);
     expect(available.map((item) => item.id).filter((id) => gatedIds.has(id))).toEqual([]);
+    expect(resolveBotsFeatureEnabled(undefined, false)).toBe(false);
+    expect(resolveBotsFeatureEnabled(undefined, true)).toBe(true);
+    expect(resolveBotsFeatureEnabled("1", false)).toBe(true);
+    expect(resolveBotsFeatureEnabled("false", true)).toBe(false);
   });
 
   it("finds linked environments on a remote host without local maintenance access", () => {
@@ -150,7 +158,6 @@ describe("searchSettings", () => {
       hasEnvironment: true,
       hasProviderSettingsEnvironment: true,
       canManageLocalBackend: false,
-      localEnvironmentDisabled: true,
       isWslSettingsRowVisible: false,
     };
     const results = (hasPeerLinkHost: boolean) =>
@@ -307,14 +314,17 @@ describe("source control host search items", () => {
     expect(items.some((item) => item.to === "/settings/worktrees")).toBe(false);
     expect(items.some((item) => item.to === "/settings/projects")).toBe(false);
     expect(items.some((item) => item.to === "/settings/scheduled-tasks")).toBe(false);
-    expect(items.some((item) => item.id === "keybinding-terminal.toggle")).toBe(false);
+    expect(items.some((item) => item.to === "/settings/snap-shot")).toBe(false);
+    expect(items.some((item) => item.id === "keybinding-terminal.toggle")).toBe(true);
     expect(items.some((item) => item.id === "keybinding-diff.toggle")).toBe(false);
-    expect(items.some((item) => item.id === "terminal-close-confirmation")).toBe(false);
+    expect(items.some((item) => item.id === "terminal-close-confirmation")).toBe(true);
+    expect(items.some((item) => item.id === "terminal-font")).toBe(true);
     const navPaths = SETTINGS_NAV_GROUPS.flatMap((group) => group.paths);
     expect(navPaths).not.toContain("/settings/projects");
     expect(navPaths).not.toContain("/settings/scheduled-tasks");
     expect(navPaths).not.toContain("/settings/diffs");
     expect(navPaths).not.toContain("/settings/devices");
+    expect(navPaths).not.toContain("/settings/snap-shot");
   });
 });
 

@@ -14,13 +14,12 @@ import * as Effect from "effect/Effect";
 import { AtomRegistry } from "effect/reactivity";
 import * as Stream from "effect/Stream";
 import { useGT } from "gt-react";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 
 import { openFileInPreview, openUrlInPreview } from "../../browser/openFileInPreview";
 import { isPreviewAvailableFor } from "../../browser/previewRuntime";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { connectPairing } from "../../connection/onboarding";
-import { isLocalEnvironmentDisabled } from "../../localEnvironment";
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useScratchProject } from "../../hooks/useScratchProject";
@@ -99,15 +98,10 @@ export function DesktopWebLinkCoordinator() {
   const queueRef = useRef(Promise.resolve());
   const pairedUrlsRef = useRef(new Set<string>());
   const webLinks = window.desktopBridge?.webLinks;
-  // A sync IPC read; the setting only changes across a relaunch.
-  const [localEnvironmentDisabled] = useState(isLocalEnvironmentDisabled);
-  // With Local environment disabled there is no primary to wait for, so links run against the
-  // saved remote environments instead of waiting forever.
   const ready =
     webLinks !== undefined &&
-    (localEnvironmentDisabled ||
-      (primaryEnvironment?.connection.phase === "connected" &&
-        primaryEnvironment.serverConfig !== null));
+    primaryEnvironment?.connection.phase === "connected" &&
+    primaryEnvironment.serverConfig !== null;
 
   const reportFailure = (url: string, description = url) =>
     toastManager.add(

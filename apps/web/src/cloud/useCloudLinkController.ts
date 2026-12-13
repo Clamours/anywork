@@ -24,7 +24,7 @@ import {
 } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
 import { isCloudEnvironmentLinkError } from "./linkEnvironment";
-import { refreshManagedTunnelUsage } from "./managedRelayState";
+import { refreshManagedRelayEnvironments } from "./managedRelayState";
 import {
   linkEnvironment as linkEnvironmentAtom,
   unlinkEnvironment as unlinkEnvironmentAtom,
@@ -40,18 +40,7 @@ export interface CloudLinkDesiredState {
   readonly holdWebhooksWhileOffline?: boolean;
 }
 
-const isManagedRelayRequestFailedError = Schema.is(ManagedRelay.ManagedRelayRequestFailedError);
 const isManagedRelayClientError = Schema.is(ManagedRelay.ManagedRelayClientError);
-
-/** The account's tunnel cap when the relay refused a new tunnel for being at it. */
-function tunnelLimitFromLinkFailure(cause: unknown): number | null {
-  if (!isCloudEnvironmentLinkError(cause)) return null;
-  const relayCause = cause.cause;
-  if (!isManagedRelayRequestFailedError(relayCause)) return null;
-  return relayCause.relayError?._tag === "RelayEnvironmentLinkLimitExceededError"
-    ? relayCause.relayError.maxTunnels
-    : null;
-}
 
 export function useCloudLinkController(environmentId: EnvironmentId | null) {
   const { getToken, isSignedIn } = useAuth();
@@ -73,7 +62,6 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
     ? relayEnvironments.get(environmentId)?.environment.endpoint.providerKind
     : undefined;
   const [operationError, setOperationError] = useState<string | null>(null);
-  const [tunnelLimit, setTunnelLimit] = useState<number | null>(null);
 
   const reportUpdateFailure = (cause: unknown, reason?: string) => {
     const message =
@@ -118,7 +106,6 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
 
   const reconcileCloudState = async (desired: CloudLinkDesiredState): Promise<boolean> => {
     setOperationError(null);
-    setTunnelLimit(null);
     const target = cloudLinkState.target;
     if (!target) {
       reportUpdateFailure(new Error(m(msg("Choose an environment first."))));
@@ -161,7 +148,7 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
         target,
         clerkToken: tokenResult._tag === "Success" ? (tokenResult.value ?? null) : null,
       });
-      refreshManagedTunnelUsage();
+      refreshManagedRelayEnvironments();
       if (unlinkResult._tag === "Failure") {
         if (!isAtomCommandInterrupted(unlinkResult)) {
           const cause = squashAtomCommandFailure(unlinkResult);
@@ -213,15 +200,11 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
           clerkToken,
           mode: desired.managedTunnel ? "managed" : "publish_only",
         });
-        // Any link attempt can change the account's tunnel count.
-        refreshManagedTunnelUsage();
+        // Any link attempt can change the account's environment list.
+        refreshManagedRelayEnvironments();
         if (linkResult._tag === "Failure") {
           if (!isAtomCommandInterrupted(linkResult)) {
-            const cause = squashAtomCommandFailure(linkResult);
-            // The caller shows an upgrade prompt instead of an error.
-            const limit = tunnelLimitFromLinkFailure(cause);
-            if (limit === null) reportUpdateFailure(cause);
-            else setTunnelLimit(limit);
+            reportUpdateFailure(squashAtomCommandFailure(linkResult));
           }
           cloudLinkState.refresh();
           return false;
@@ -266,7 +249,6 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
     publishAgentActivity,
     holdWebhooksWhileOffline,
     operationError,
-    tunnelLimit,
     needsRelayConfiguration,
     reconcileCloudState,
   };

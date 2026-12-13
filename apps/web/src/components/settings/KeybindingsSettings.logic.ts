@@ -14,6 +14,7 @@ import {
 } from "@t3tools/shared/keybindings";
 import { msg } from "gt-react";
 
+import { isBotsFeatureEnabled } from "~/env";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { shortcutConflictKey, shortcutKeyFromEvent } from "../../keybindings";
 import { isMacPlatform } from "../../lib/utils";
@@ -227,7 +228,7 @@ export interface KeybindingGroup {
   readonly rows: ReadonlyArray<KeybindingRow>;
 }
 
-const HIDDEN_WORK_KEYBINDING_PREFIXES = ["terminal.", "diff.", "pullRequest.", "script."] as const;
+const HIDDEN_WORK_KEYBINDING_PREFIXES = ["diff.", "pullRequest.", "script."] as const;
 const HIDDEN_WORK_KEYBINDING_COMMANDS: ReadonlySet<string> = new Set([
   "composer.previousWorktree",
   "composer.branch",
@@ -236,6 +237,7 @@ const HIDDEN_WORK_KEYBINDING_COMMANDS: ReadonlySet<string> = new Set([
 
 export function isHiddenWorkKeybindingCommand(command: KeybindingCommand): boolean {
   const value = String(command);
+  if (!isBotsFeatureEnabled && value === "work.bots") return true;
   if (HIDDEN_WORK_KEYBINDING_COMMANDS.has(value)) return true;
   return HIDDEN_WORK_KEYBINDING_PREFIXES.some((prefix) => value.startsWith(prefix));
 }

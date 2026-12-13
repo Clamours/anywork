@@ -7,7 +7,11 @@ import type { RelayManagedEndpoint } from "@t3tools/contracts/relay";
 
 import { msg } from "gt-react";
 
-import { isManagedTunnelActive, t3ConnectMcpUrl } from "~/cloud/t3ConnectState";
+import {
+  isManagedTunnelActive,
+  isManagedTunnelProviderKind,
+  t3ConnectMcpUrl,
+} from "~/cloud/t3ConnectState";
 import { m, type MessageResolver } from "~/i18n/messages";
 
 type Unreachable = Extract<EnvironmentConnectReachability, { readonly status: "unreachable" }>;
@@ -63,7 +67,7 @@ export function resolveMcpGate(
     if (input.thisMachine) return { kind: "disconnected", relay: null };
     // AnyWork Connect checks only its own tunnels; a publish-only link's check always fails.
     const availability =
-      relay.status === "listed" && relay.endpoint?.providerKind === "cloudflare_tunnel"
+      relay.status === "listed" && isManagedTunnelProviderKind(relay.endpoint?.providerKind)
         ? relay.availability
         : undefined;
     // A refresh empties the list first, so wait for it instead of flashing "Connect first".

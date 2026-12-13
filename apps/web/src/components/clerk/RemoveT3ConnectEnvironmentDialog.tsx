@@ -55,50 +55,47 @@ export function RemoveT3ConnectEnvironmentDialog({
   );
 
   return (
-    <>
-      <AlertDialog
-        open={environmentLabel !== null}
-        onOpenChange={(open) => {
-          if (!open) onCancel();
-        }}
-      >
-        <AlertDialogPopup>
-          <AlertDialogHeader>
-            <AlertDialogTitle>
+    <AlertDialog
+      open={environmentLabel !== null}
+      onOpenChange={(open) => {
+        if (!open) onCancel();
+      }}
+    >
+      <AlertDialogPopup>
+        <AlertDialogHeader>
+          <AlertDialogTitle>
+            <T>
+              Remove <Var>{shown.label}</Var> from this device?
+            </T>
+          </AlertDialogTitle>
+          <AlertDialogDescription>
+            <T>This forgets its pairing, credentials, and cached threads here.</T>
+          </AlertDialogDescription>
+          <AlertDialogDescription>
+            {shown.registration === "registered" ? (
               <T>
-                Remove <Var>{shown.label}</Var> from this device?
+                It stays on your AnyWork Connect account. Deregister it in{" "}
+                <Var>{accountPageLink}</Var> to revoke remote access.
               </T>
-            </AlertDialogTitle>
-            <AlertDialogDescription>
-              <T>This forgets its pairing, credentials, and cached threads here.</T>
-            </AlertDialogDescription>
-            <AlertDialogDescription>
-              {shown.registration === "registered" ? (
-                <T>
-                  It stays on your AnyWork Connect account and keeps its host space. Deregister it
-                  in <Var>{accountPageLink}</Var> to free it.
-                </T>
-              ) : shown.registration === "unregistered" ? (
-                gt("It's no longer on your AnyWork Connect account.")
-              ) : (
-                <T>
-                  This doesn't change your AnyWork Connect account. To deregister it there, use{" "}
-                  <Var>{accountPageLink}</Var>.
-                </T>
-              )}
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogClose render={<Button variant="outline" />}>
-              <T>Cancel</T>
-            </AlertDialogClose>
-            <Button variant="destructive" onClick={onConfirm}>
-              <T>Remove from this device</T>
-            </Button>
-          </AlertDialogFooter>
-        </AlertDialogPopup>
-      </AlertDialog>
-      {accountPage.portals}
-    </>
+            ) : shown.registration === "unregistered" ? (
+              gt("It's no longer on your AnyWork Connect account.")
+            ) : (
+              <T>
+                This doesn't change your AnyWork Connect account. To deregister it there, use{" "}
+                <Var>{accountPageLink}</Var>.
+              </T>
+            )}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogClose render={<Button variant="outline" />}>
+            <T>Cancel</T>
+          </AlertDialogClose>
+          <Button variant="destructive" onClick={onConfirm}>
+            <T>Remove from this device</T>
+          </Button>
+        </AlertDialogFooter>
+      </AlertDialogPopup>
+    </AlertDialog>
   );
 }

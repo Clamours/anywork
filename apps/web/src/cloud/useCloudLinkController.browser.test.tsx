@@ -229,7 +229,7 @@ describe("useCloudLinkController", () => {
     expect(testState.preferences).not.toHaveBeenCalled();
   });
 
-  it("reports a relay tunnel cap refusal as tunnelLimit instead of an error", async () => {
+  it("surfaces a relay tunnel cap refusal as a standard error and toast", async () => {
     using _setup = setup();
     testState.snapshot = { ...linkedState, linked: false, managedTunnelActive: false };
     testState.link.mockResolvedValueOnce(
@@ -253,8 +253,7 @@ describe("useCloudLinkController", () => {
     await using screen = await mountController();
 
     expect(await screen.reconcile({ managedTunnel: true, publish: false })).toBe(false);
-    expect(screen.controller()?.tunnelLimit).toBe(3);
-    expect(screen.controller()?.operationError).toBeNull();
-    expect(testState.toast).not.toHaveBeenCalled();
+    expect(screen.controller()?.operationError).toContain("trace-1");
+    expect(testState.toast).toHaveBeenCalledTimes(1);
   });
 });

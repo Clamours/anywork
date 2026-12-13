@@ -117,14 +117,10 @@ vi.mock(import("../ui/toast"), async (original) => {
   const actual = await original();
   return { ...actual, toastManager: { ...actual.toastManager, add: state.toast } };
 });
-// These sections have separate data sources and their own tests.
+// This section has its own data source and tests.
 vi.mock(import("./ProjectDefaultsSettings"), async (original) => ({
   ...(await original()),
   ProjectDefaultsSettings: (() => null) as never,
-}));
-vi.mock(import("./ProjectActionsSettings"), async (original) => ({
-  ...(await original()),
-  ProjectActionsSettings: (() => null) as never,
 }));
 
 vi.mock(import("../files/projectFilesQueryState"), async (original) => ({
@@ -472,8 +468,6 @@ describe("project settings permissions", () => {
     // "Add to another machine" hands the open draft to the new checkout this way.
     drafts.setDraftThreadContext(draftId, {
       projectRef: scopeProjectRef(remoteId, remoteProject!.id),
-      environmentSelection: "manual",
-      loadBalancedEnvironmentId: null,
     });
     drafts.setPrompt(draftId, "keep this prompt");
     await using screen = await mountPanel();

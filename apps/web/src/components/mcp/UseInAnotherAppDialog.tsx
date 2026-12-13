@@ -409,7 +409,6 @@ function useGate(environment: EnvironmentPresentation) {
     refreshList: () => void refreshDiscovery(),
     turnOn,
     operationError: controller.operationError,
-    tunnelLimit: controller.tunnelLimit,
   };
 }
 
@@ -417,7 +416,7 @@ type Gate = ReturnType<typeof useGate>;
 
 function GateScreen({
   environment,
-  gate: { gate, connecting, check, refreshList, turnOn, operationError, tunnelLimit },
+  gate: { gate, connecting, check, refreshList, turnOn, operationError },
 }: {
   readonly environment: EnvironmentPresentation;
   readonly gate: Gate;
@@ -531,14 +530,6 @@ function GateScreen({
               </Button>
               {operationError ? (
                 <p className="text-xs text-destructive-foreground">{operationError}</p>
-              ) : null}
-              {tunnelLimit !== null ? (
-                <>
-                  <p className="text-sm text-destructive-foreground">
-                    <T>Your AnyWork Connect account is out of tunnels.</T>
-                  </p>
-                  <ManageAccessButton environment={environment} label={gt("Manage tunnels")} />
-                </>
               ) : null}
             </div>
           ) : turnOnHere.kind === "policy" ? (
@@ -948,13 +939,7 @@ function LinkedLine({
 }
 
 /** Opens Sharing & access on this environment, where its clients and AnyWork Connect tunnels live. */
-function ManageAccessButton({
-  environment,
-  label,
-}: {
-  readonly environment: EnvironmentPresentation;
-  readonly label?: string;
-}) {
+function ManageAccessButton({ environment }: { readonly environment: EnvironmentPresentation }) {
   const navigate = useNavigate();
   const gt = useGT();
   return (
@@ -965,7 +950,7 @@ function ManageAccessButton({
         void navigate({ to: "/settings/access", search: { machine: environment.environmentId } });
       }}
     >
-      {label ?? gt("Manage access")}
+      {gt("Manage access")}
     </Button>
   );
 }

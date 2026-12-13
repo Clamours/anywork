@@ -1,4 +1,3 @@
-import { HOSTED_APP_CHANNEL } from "~/branding";
 import { isElectron, isSecretsFeatureEnabled } from "~/env";
 import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/utils";
 import { STATIC_KEYBINDING_COMMANDS, type KeybindingCommand } from "@t3tools/contracts";
@@ -59,13 +58,11 @@ export interface SettingsSearchItem {
   readonly desktopOnly?: boolean;
   readonly macOnly?: boolean;
   readonly windowsOnly?: boolean;
-  readonly releaseChannelOnly?: boolean;
   readonly secretsFeatureOnly?: boolean;
   readonly cloudOnly?: boolean;
   readonly environmentOnly?: boolean;
   readonly providerSettingsOnly?: boolean;
   readonly localBackendManagementOnly?: boolean;
-  readonly localEnvironmentOnly?: boolean;
   readonly primaryEnvironmentOnly?: boolean;
   readonly wslAvailableOnly?: boolean;
   readonly managedTunnelOnly?: boolean;
@@ -76,7 +73,6 @@ export interface SettingsSearchItem {
 }
 
 export interface SettingsSearchAvailability {
-  readonly localEnvironmentDisabled?: boolean;
   readonly hasCloudPublicConfig: boolean;
   readonly hasEnvironment: boolean;
   readonly hasProviderSettingsEnvironment: boolean;
@@ -141,7 +137,6 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
       "/settings/chat",
       "/settings/keybindings",
       "/settings/voice",
-      "/settings/snap-shot",
     ],
   },
   {
@@ -385,7 +380,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "environment-identification",
     title: msg("Environment identification"),
     to: "/settings/appearance",
-    searchTerms: [msg("dev nightly latest channel artwork pill label hide none")],
+    searchTerms: [msg("dev artwork pill label hide none")],
     targetId: "appearance-interface",
   },
   {
@@ -855,13 +850,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("about check for updates download install upgrade release")],
   },
   {
-    id: "update-track",
-    title: msg("Update track"),
-    to: "/settings/about",
-    searchTerms: [msg("release channel stable latest nightly prerelease")],
-    releaseChannelOnly: true,
-  },
-  {
     id: "cli-command",
     title: msg("t3 command"),
     to: "/settings/about",
@@ -1281,13 +1269,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("machine glyph sidebar mac mini studio laptop desktop server cloud vm")],
   },
   {
-    id: "local-environment",
-    title: msg("Local environment"),
-    to: "/settings/connections",
-    searchTerms: [msg("turn off on disable enable local server agents remote only restart")],
-    desktopOnly: true,
-  },
-  {
     id: "network-access",
     title: msg("Network access"),
     to: "/settings/access",
@@ -1321,11 +1302,10 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "t3-connect",
-    localEnvironmentOnly: true,
     title: msg("AnyWork Connect"),
     to: "/settings/access",
     targetId: "connections-environment",
-    searchTerms: [msg("managed tunnel cloud other devices remote tunnels limit t3 chat")],
+    searchTerms: [msg("managed tunnel cloud other devices remote tunnels")],
     desktopOnly: true,
     cloudOnly: true,
   },
@@ -1342,7 +1322,6 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "hold-webhooks-while-offline",
-    localEnvironmentOnly: true,
     title: msg("Hold webhooks while offline"),
     to: "/settings/access",
     targetId: "connections-environment",
@@ -1352,7 +1331,6 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "publish-agent-activity",
-    localEnvironmentOnly: true,
     title: msg("Publish agent activity"),
     to: "/settings/access",
     targetId: "connections-environment",
@@ -1402,16 +1380,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Environments"),
     to: "/settings/connections",
     searchTerms: [msg("add pair backend host code ssh config agent tunnel saved t3 connect")],
-  },
-  {
-    id: "load-balancing",
-    title: msg("Load balancing"),
-    to: "/settings/connections",
-    searchTerms: [
-      msg(
-        "automatic machine environment resources cpu memory capacity preference weight shared projects",
-      ),
-    ],
   },
   {
     id: "pull-request-routing",
@@ -1568,11 +1536,10 @@ const HIDDEN_WORK_SETTINGS_PATHS: ReadonlySet<SettingsPath> = new Set([
   "/settings/worktrees",
   "/settings/diffs",
   "/settings/devices",
+  "/settings/snap-shot",
 ]);
 
 const HIDDEN_WORK_SETTINGS_IDS: ReadonlySet<string> = new Set([
-  "terminal-close-confirmation",
-  "terminal-font",
   "ghq-clone-layout",
   "project-actions",
   "git-fetch-interval",
@@ -1597,7 +1564,6 @@ export function filterAvailableSettingsSearchItems(
       (!item.environmentOnly || availability.hasEnvironment) &&
       (!item.providerSettingsOnly || availability.hasProviderSettingsEnvironment) &&
       (!item.localBackendManagementOnly || availability.canManageLocalBackend) &&
-      (!item.localEnvironmentOnly || !availability.localEnvironmentDisabled) &&
       (!item.primaryEnvironmentOnly || availability.hasPrimaryEnvironment === true) &&
       (!item.wslAvailableOnly || availability.isWslSettingsRowVisible) &&
       (!item.managedTunnelOnly || availability.managedTunnelActive === true) &&
@@ -1616,7 +1582,6 @@ export function settingsForThisPlatform(
   return items.filter(
     (item) =>
       (isElectron || item.desktopOnly !== true) &&
-      (!item.releaseChannelOnly || isElectron || HOSTED_APP_CHANNEL !== null) &&
       (!item.secretsFeatureOnly || isSecretsFeatureEnabled) &&
       (!item.macOnly || isMacPlatform(platform)) &&
       (!item.windowsOnly || isWindowsPlatform(platform)),

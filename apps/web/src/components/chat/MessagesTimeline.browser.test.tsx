@@ -142,7 +142,7 @@ function message(
   text: string,
   overrides: Partial<Extract<Entry, { kind: "message" }>["message"]> = {},
   id = "message-1",
-): Entry {
+): Extract<Entry, { kind: "message" }> {
   return {
     id: `entry-${id}`,
     kind: "message",
@@ -157,6 +157,14 @@ function message(
       streaming: false,
       ...overrides,
     },
+  };
+}
+
+function progressMessage(runId: RunId): Entry {
+  const text = "Progress details\n\n".repeat(50);
+  return {
+    ...message(text, { role: "assistant", runId }, "progress"),
+    projectedItem: v2Item("assistant_message", { runId, text, phase: "commentary" }),
   };
 }
 
@@ -320,7 +328,7 @@ describe("MessagesTimeline work rows", () => {
           ...Array.from({ length: 12 }, (_, index) =>
             message(`Earlier context ${index}`, {}, `context-${index}`),
           ),
-          message("Progress details\n\n".repeat(50), { role: "assistant", runId }, "progress"),
+          progressMessage(runId),
           message("Done", { role: "assistant", runId }, "final"),
         ]}
       />,
@@ -361,7 +369,7 @@ describe("MessagesTimeline work rows", () => {
       ...Array.from({ length: 12 }, (_, index) =>
         message(`Earlier context ${index}`, {}, `context-${index}`),
       ),
-      message("Progress details\n\n".repeat(50), { role: "assistant", runId }, "progress"),
+      progressMessage(runId),
       message("Done", { role: "assistant", runId }, "final"),
     ];
     await using screen = await render(<MessagesTimeline {...props} timelineEntries={entries} />, {

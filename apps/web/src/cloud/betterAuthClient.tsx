@@ -21,7 +21,7 @@ export interface CloudAuthProviders {
 
 export type CloudAuthStatus = "loading" | "ready" | "error";
 
-export type CloudAccountModalPage = "t3-connect" | "mobile-clients" | "t3-chat";
+export type CloudAccountModalPage = "t3-connect" | "mobile-clients";
 
 export interface CloudAuthActionResult {
   readonly ok: boolean;

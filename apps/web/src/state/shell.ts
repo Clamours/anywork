@@ -21,7 +21,6 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { environmentCatalog } from "../connection/catalog";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { isHostedStaticApp } from "../hostedPairing";
-import { isLocalEnvironmentDisabled } from "../localEnvironment";
 
 export const shellEnvironment = createShellEnvironmentAtoms(connectionAtomRuntime);
 export const environmentShell = createEnvironmentShellAtoms(connectionAtomRuntime);
@@ -127,9 +126,9 @@ export const allEnvironmentProjectSnapshotsReadyAtom =
     requiresPrimaryEnvironment: expectsPrimaryEnvironment(),
   });
 
-/** Hosted clients and desktops with the local environment disabled never discover a primary. */
+/** Hosted clients never discover a primary environment. */
 export function expectsPrimaryEnvironment(): boolean {
-  return !isHostedStaticApp() && !isLocalEnvironmentDisabled();
+  return !isHostedStaticApp();
 }
 
 export const allReachableShellsLiveAtom = Atom.make((get) => {

@@ -369,6 +369,14 @@ function RightPanelEmptyState(props: {
       onClick: props.onAddBrowser,
     },
     {
+      label: msg("Terminal"),
+      icon: TerminalSquare,
+      shortcut: "T",
+      available: props.terminalAvailable,
+      disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.terminal),
+      onClick: props.onAddTerminal,
+    },
+    {
       label: msg("Files"),
       icon: Files,
       shortcut: "F",
@@ -1183,6 +1191,14 @@ export function RightPanelTabs(props: RightPanelTabsProps) {
       available: props.browserAvailable,
       disabledReason: messages(SURFACE_DISABLED_REASONS.browser),
       onClick: props.onAddBrowser,
+    },
+    {
+      label: msg("Terminal"),
+      icon: TerminalSquare,
+      shortcut: "T",
+      available: props.terminalAvailable,
+      disabledReason: messages(SURFACE_DISABLED_REASONS.terminal),
+      onClick: props.onAddTerminal,
     },
     {
       label: msg("Files"),

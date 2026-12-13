@@ -593,8 +593,6 @@ function ProjectDetail({
       if (projectDraftThread && remainingMember) {
         draftStore.setDraftThreadContext(projectDraftThread.draftId, {
           projectRef: scopeProjectRef(remainingMember.environmentId, remainingMember.id),
-          environmentSelection: "manual",
-          loadBalancedEnvironmentId: null,
         });
       } else if (projectDraftThread) {
         draftStore.clearDraftThread(projectDraftThread.draftId);

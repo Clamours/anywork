@@ -824,39 +824,6 @@ function BrowserSearchEngineSetting() {
   );
 }
 
-export function PullRequestLinksOpenInAppSetting() {
-  const searchableSetting = useSearchableSetting();
-  const gt = useGT();
-  const openInApp = useClientSettings((settings) => settings.pullRequestLinksOpenInApp);
-  const updateSettings = useUpdatePrimarySettings();
-
-  return (
-    <SettingsRow
-      {...searchableSetting("pull-request-links-open-in-app")}
-      description={gt(
-        "Clicking a pull request link opens it in AnyWork. Turn off to open pull request links like any other link, on your git host.",
-      )}
-      resetAction={
-        openInApp ? null : (
-          <SettingResetButton
-            ariaLabel={gt("Reset open pull requests in AnyWork to default")}
-            onClick={() => updateSettings({ pullRequestLinksOpenInApp: true })}
-          />
-        )
-      }
-      control={
-        <Switch
-          checked={openInApp}
-          onCheckedChange={(checked) =>
-            updateSettings({ pullRequestLinksOpenInApp: Boolean(checked) })
-          }
-          aria-label={gt("Open pull requests in AnyWork")}
-        />
-      }
-    />
-  );
-}
-
 function AgentBrowserAccessSetting() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
@@ -1557,8 +1524,4 @@ export function OfficeSettingsPanel() {
       </SettingsSection>
     </SettingsPageContainer>
   );
-}
-
-export function DevicesSettingsPanel() {
-  return null;
 }

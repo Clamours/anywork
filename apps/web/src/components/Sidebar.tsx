@@ -60,7 +60,7 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { isElectron } from "../env";
+import { isBotsFeatureEnabled, isElectron } from "../env";
 import {
   resolveShortcutCommand,
   shortcutLabelForCommand,
@@ -2137,7 +2137,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         onNavigateToDraft={navigateToDraft}
                         onDraftContextMenu={handleDraftContextMenu}
                       />,
-                      <SidebarBotsSection key="section-bots" />,
+                      ...(isBotsFeatureEnabled ? [<SidebarBotsSection key="section-bots" />] : []),
                     ];
 
                     if (projectFolders.length > 0) {

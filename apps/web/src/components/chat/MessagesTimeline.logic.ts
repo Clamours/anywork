@@ -1,5 +1,6 @@
 import * as DateTime from "effect/DateTime";
 import { msg } from "gt-react";
+import { answersBeforeSignOffs } from "@t3tools/client-runtime/turn-fold-replies";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
 import {
@@ -934,6 +935,19 @@ interface SupersededAttemptFold {
   readonly hiddenEntryIds: ReadonlySet<string>;
 }
 
+function answersBeforeTimelineSignOffs(entries: readonly TimelineEntry[]) {
+  return answersBeforeSignOffs(entries, (entry) => {
+    if (entry.kind === "work" && entry.entry.itemType === "reasoning") return "reasoning";
+    if (
+      entry.kind !== "message" ||
+      entry.message.role !== "assistant" ||
+      entry.attempt?.status === "superseded"
+    )
+      return null;
+    return { id: entry.id, message: entry.message, item: entry.projectedItem?.item };
+  });
+}
+
 // Only an explicit final phase proves a reply cut short by steering was an answer.
 function retainedAssistantReplyEntryIds(
   timelineEntries: ReadonlyArray<TimelineEntry>,
@@ -1717,6 +1731,7 @@ function timelineRowEntries(
       : null;
     const answeringFrom = answering ? lastResponseBoundaryIndex(entries) + 1 : entries.length;
     const terminalIds = deriveTerminalAssistantMessageIds(entries);
+    const answers = answersBeforeTimelineSignOffs(entries);
     const steerAnswerIds = deriveInFlightSteerAnswerIds(entries);
     const retainedReplyIds = retainedAssistantReplyEntryIds(entries);
     shown = entries.filter((entry, index) => {
@@ -1729,7 +1744,7 @@ function timelineRowEntries(
         message.id === input.revealedMessageId ||
         steerAnswerIds.has(message.id) ||
         retainedReplyIds.has(entry.id) ||
-        (terminalIds.has(message.id) &&
+        ((terminalIds.has(message.id) || answers.has(entry.id)) &&
           index < answeringFrom &&
           (answeringRunId === null || message.runId !== answeringRunId))
       );
@@ -1773,7 +1788,10 @@ function deriveTimelineTurnFolds(
     unfoldedRunIds: new Set([...activeVisualResponseRunIds, ...failedRunIds]),
     runlessWorkActive: input.isWorking && input.runlessWorkActive === true,
     liveSubagentEntryIds: liveSubagentCardEntryIds(timelineEntries),
-    retainedAssistantReplyEntryIds: retainedAssistantReplyEntryIds(timelineEntries),
+    retainedAssistantReplyEntryIds: new Set([
+      ...retainedAssistantReplyEntryIds(timelineEntries),
+      ...answersBeforeTimelineSignOffs(input.timelineEntries),
+    ]),
     resolve: m,
   });
 }
@@ -1918,7 +1936,10 @@ export function deriveMessagesTimelineRows(
           unfoldedRunIds: new Set([...activeVisualResponseRunIds, ...failedRunIds]),
           runlessWorkActive,
           liveSubagentEntryIds,
-          retainedAssistantReplyEntryIds: retainedAssistantReplyIds,
+          retainedAssistantReplyEntryIds: new Set([
+            ...retainedAssistantReplyIds,
+            ...answersBeforeTimelineSignOffs(input.timelineEntries),
+          ]),
           resolve,
         });
   const timelineEntryById = new Map(timelineEntries.map((entry) => [entry.id, entry]));

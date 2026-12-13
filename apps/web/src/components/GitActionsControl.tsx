@@ -1025,7 +1025,7 @@ function CheckoutGitActionsControl({
   const inlineSuccessExpired = useDeadlinePassed(inlineSuccess?.expiresAtMs ?? null);
   const visibleInlineSuccess = inlineSuccessExpired ? null : inlineSuccess;
 
-  const persistThreadBranchSync = (branch: string | null, manualSelection = false) => {
+  const persistThreadBranchSync = (branch: string | null) => {
     if (!activeThreadRef) {
       return;
     }
@@ -1056,10 +1056,6 @@ function CheckoutGitActionsControl({
     setDraftThreadContext(draftId ?? activeThreadRef, {
       branch,
       worktreePath: activeDraftThread.worktreePath,
-      environmentSelection: manualSelection
-        ? "manual"
-        : (activeDraftThread.environmentSelection ??
-          (activeDraftThread.branch ? "manual" : "auto")),
     });
   };
   const persistLiveThreadBranch = useEffectEvent((branch: string | null) => {
@@ -1072,7 +1068,7 @@ function CheckoutGitActionsControl({
       return;
     }
 
-    persistThreadBranchSync(branchUpdate.branch, true);
+    persistThreadBranchSync(branchUpdate.branch);
   };
 
   const gitStatusQuery = useEnvironmentQuery(

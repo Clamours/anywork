@@ -11,7 +11,6 @@ import {
   resolveRuntimeModeOptions,
   runtimeModeDenial,
 } from "./runtimeModeConfig";
-import { isLocalEnvironmentDisabled } from "../../localEnvironment";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { importPastedComposerText, readPastedComposerContext } from "../composerInlineTokenPaste";
@@ -52,9 +51,12 @@ import type { EnvironmentConnectionPresentation } from "@t3tools/client-runtime/
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import * as Schema from "effect/Schema";
 import { formatComposerModelMention } from "@t3tools/client-runtime/composer-model-mentions";
+import { resolveSkillLaunchModelSelection } from "@t3tools/client-runtime/customize-skills";
+import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
 import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
 import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { serializeComposerFileLink } from "@t3tools/shared/composerTrigger";
+import { findProviderExclusiveSkillConflict } from "@t3tools/shared/inlineSkills";
 import { type FolderDropTarget, folderDropTarget, resolveDroppedFolderPath } from "./folderDrop";
 import { splitTransferredFiles } from "./workspaceFileDrop";
 import { createModelSelection, normalizeModelSlug } from "@t3tools/shared/model";
@@ -248,7 +250,7 @@ import { observeResize } from "~/lib/observeResize";
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 import { toastManager } from "../ui/toast";
 import { m as resolveMessage } from "../../i18n/messages";
-import { BuildingIcon, PlayIcon, ReplyIcon } from "lucide-react";
+import { BuildingIcon, LockIcon, PlayIcon, ReplyIcon } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { assistantCitationLabel } from "@t3tools/shared/assistantCitations";
 import { assistantCitationNavigation } from "../../lib/assistantCitationNavigation";
@@ -429,6 +431,8 @@ export interface ChatComposerProps {
   placeholder?: string | undefined;
   /** Renders a slim single-row IM pill composer without the model/mode footer bar (used for Bot DMs). */
   minimalSurface?: boolean | undefined;
+  /** Allows attaching optional per-quote comments to assistant citations. Disabled in side questions. */
+  citationCommentsEnabled?: boolean | undefined;
 
   compactThreadUnavailable: boolean;
   compactDisabled: boolean;
@@ -549,6 +553,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     projectName,
     placeholder: customPlaceholder,
     minimalSurface = false,
+    citationCommentsEnabled = true,
     compactThreadUnavailable,
     compactDisabled,
     resolvedTheme,
@@ -957,6 +962,63 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       ? undefined
       : clampManagedRuntimeMode(managedPolicy, compatibleRuntimeMode, compatibleRuntimeModes);
 
+  const exclusiveSkillConflict = (() => {
+    if (!/\p{Sc}/u.test(prompt) && !prompt.trimStart().startsWith("/")) return null;
+    if (multipleModelSelections !== null) {
+      for (const selection of multipleModelSelections) {
+        const conflict = findProviderExclusiveSkillConflict({
+          text: prompt,
+          targetProviderInstanceId: selection.instanceId,
+          providers: providerStatuses,
+          cwd: gitCwd,
+          resolveProviderDisplayName: resolveProviderInstanceDisplayName,
+        });
+        if (conflict) return conflict;
+      }
+      return null;
+    }
+    if (!selectedInstanceId) return null;
+    return findProviderExclusiveSkillConflict({
+      text: prompt,
+      targetProviderInstanceId: selectedInstanceId,
+      providers: providerStatuses,
+      cwd: gitCwd,
+      resolveProviderDisplayName: resolveProviderInstanceDisplayName,
+    });
+  })();
+  const exclusiveSkillDenial = exclusiveSkillConflict
+    ? gt("Skill ${skill} can only be used with {providers}.", {
+        skill: exclusiveSkillConflict.skillName,
+        providers: exclusiveSkillConflict.ownerProviders
+          .map((owner) => owner.displayName)
+          .join(", "),
+      })
+    : undefined;
+  const exclusiveSkillSwitchTarget = (() => {
+    if (!exclusiveSkillConflict || multipleModelSelections !== null || lockedProvider !== null) {
+      return null;
+    }
+    for (const owner of exclusiveSkillConflict.ownerProviders) {
+      if (lockedContinuationGroupKey != null) {
+        const entry = providerInstanceEntries.find(
+          (candidate) => candidate.instanceId === owner.instanceId,
+        );
+        if (entry?.continuationGroupKey !== lockedContinuationGroupKey) continue;
+      }
+      const resolved = resolveSkillLaunchModelSelection({
+        providers: providerStatuses,
+        exclusiveProviderInstanceId: owner.instanceId,
+      });
+      if (!resolved.unavailableExclusiveProvider && resolved.modelSelection) {
+        return {
+          displayName: owner.displayName,
+          selection: resolved.modelSelection,
+        };
+      }
+    }
+    return null;
+  })();
+
   const providerSendBlockReason = getAntigravitySendBlockReason(
     selectedProviderEntry?.snapshot,
     selectedModel,
@@ -966,8 +1028,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     externalSendDisabledReason ??
     (multipleModelSelections?.length === 0 ? gt("Select at least one model.") : null) ??
     (activePendingProgress
-      ? attachmentBlockReason
+      ? (attachmentBlockReason ?? exclusiveSkillDenial ?? null)
       : (attachmentBlockReason ??
+        exclusiveSkillDenial ??
         runtimeModeCeilingDenial ??
         (multipleModelSelections === null ? providerSendBlockReason : null)));
   const isSendDisabled = sendDisabledReason !== null;
@@ -2666,12 +2729,44 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         },
       ]
     : [];
+  const exclusiveSkillBannerItems: readonly ComposerBannerStackItem[] = exclusiveSkillDenial
+    ? [
+        {
+          id: "provider-exclusive-skill",
+          variant: "warning",
+          icon: <LockIcon />,
+          title: exclusiveSkillDenial,
+          ...(exclusiveSkillSwitchTarget === null
+            ? {}
+            : {
+                actions: (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    onClick={() =>
+                      onProviderModelSelect(
+                        exclusiveSkillSwitchTarget.selection.instanceId,
+                        exclusiveSkillSwitchTarget.selection.model,
+                        { focusComposer: true },
+                      )
+                    }
+                  >
+                    <T>
+                      Switch to <Var>{exclusiveSkillSwitchTarget.displayName}</Var>
+                    </T>
+                  </Button>
+                ),
+              }),
+        },
+      ]
+    : [];
   const bannerItems: readonly ComposerBannerStackItem[] =
     runtimeModeCeilingDenial === undefined || activePendingProgress
-      ? [...props.bannerItems, ...replyBannerItems]
+      ? [...props.bannerItems, ...replyBannerItems, ...exclusiveSkillBannerItems]
       : [
           ...props.bannerItems,
           ...replyBannerItems,
+          ...exclusiveSkillBannerItems,
           {
             id: "managed-runtime-mode",
             variant: "warning",
@@ -2861,7 +2956,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const addComposerFolders = (folders: File[]) => {
     const target = folderDropTarget({
-      localEnvironmentDisabled: isLocalEnvironmentDisabled(),
       environmentId,
       primaryEnvironmentId,
       connection: readPreparedConnection(environmentId),
@@ -3198,9 +3292,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       },
       citeAssistantText: (citation, sourceAnchor) =>
         insertComposerTextStable(
-          formatAssistantCitationForComposer(citation, citation.comment),
+          formatAssistantCitationForComposer(
+            citation,
+            citationCommentsEnabled ? citation.comment : undefined,
+          ),
           "cursor",
-          { ensureLeadingBoundary: true, citationCommentAnchor: sourceAnchor },
+          {
+            ensureLeadingBoundary: true,
+            ...(citationCommentsEnabled ? { citationCommentAnchor: sourceAnchor } : {}),
+          },
         ),
       replyToResponse: (response) => {
         // An open question owns the composer, and its answer would not carry the reply.
@@ -3438,6 +3538,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       selectedProvider,
       selectedProviderModels,
       compactThreadContextStable,
+      citationCommentsEnabled,
     ],
   );
 
@@ -3881,6 +3982,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       onPageScrollKeyDown={onPageScrollKeyDown}
                       onPageScrollKeyUp={onPageScrollKeyUp}
                       onPageScrollRelease={onPageScrollRelease}
+                      citationCommentsEnabled={citationCommentsEnabled}
                       onCitationSubmitAndSend={submitCitationAndSendStable}
                       onCitationDraftSave={saveCitationDraftToPromptStable}
                       onPaste={onComposerPasteStable}

@@ -3,9 +3,9 @@
     "details": [
       {
         "appIDs": [
-          "YOUR_APPLE_TEAM_ID.im.anywork.mobile",
-          "YOUR_APPLE_TEAM_ID.im.anywork.mobile.preview",
-          "YOUR_APPLE_TEAM_ID.im.anywork.mobile.dev"
+          "2JX33U8T8T.im.anywork.mobile",
+          "2JX33U8T8T.im.anywork.mobile.preview",
+          "2JX33U8T8T.im.anywork.mobile.dev"
         ],
         "components": [{ "/": "/threads/*" }]
       }

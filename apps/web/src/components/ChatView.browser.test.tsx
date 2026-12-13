@@ -837,6 +837,56 @@ it("selecting assistant text and clicking Side question opens a focused side cha
   await expect.element(sideEditor).toBeVisible();
   await expect.element(sideEditor).toHaveFocus();
   await expect.element(sideEditor).toHaveTextContent(answerText);
+  await expect
+    .element(page.getByRole("button", { name: "Add comment to citation" }))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByLabelText("Comment on selected text")).not.toBeInTheDocument();
+});
+
+it("citing assistant text inside a side question inserts the quote without a comment editor", async () => {
+  const parent = threadWithHistory("side-cite-parent", 1);
+  const openSide = {
+    ...threadWithHistory("side-cite-open", 1),
+    sideChatOf: parent.id,
+    omittedFromShell: true as const,
+  };
+  await page.viewport(1400, 900);
+  using _environment = installFakeEnvironment([parent, openSide]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const parentRef = scopeThreadRef(ENVIRONMENT_ID, parent.id);
+  useRightPanelStore.getState().openSideChat(parentRef, openSide.id);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${parent.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, {
+    // AppRoot brings its own router.
+    router: false,
+  });
+  using _focus = { [Symbol.dispose]: startWorkspaceFocus(router) };
+
+  const sideAnswerText = `Answer 0 for ${openSide.id}.`;
+  const sideAnswer = screen.getByText(sideAnswerText);
+  await expect.element(sideAnswer).toBeVisible();
+  await userEvent.tripleClick(sideAnswer);
+
+  const citeButton = page.getByRole("button", { name: "Cite selection in composer" });
+  await expect.element(citeButton).toBeVisible();
+  await citeButton.click();
+
+  const sideEditor = screen.getByRole("textbox", {
+    name: `Message ${openSide.title}`,
+    exact: true,
+  });
+  await expect.element(sideEditor).toHaveTextContent(sideAnswerText);
+  await expect.element(sideEditor).toHaveFocus();
+  await expect
+    .element(page.getByRole("button", { name: "Add comment to citation" }))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByLabelText("Comment on selected text")).not.toBeInTheDocument();
 });
 
 it("side question pane shows prefixed heading and reply Add to chat inserts into the main composer", async () => {

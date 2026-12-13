@@ -1,4 +1,8 @@
-import { createFileRoute } from "@tanstack/react-router";
-import { DiffsSettingsPanel } from "../components/settings/SettingsPanels";
+import { createFileRoute, redirect } from "@tanstack/react-router";
 
-export const Route = createFileRoute("/_chat/settings/diffs")({ component: DiffsSettingsPanel });
+export const Route = createFileRoute("/_chat/settings/diffs")({
+  beforeLoad: () => {
+    throw redirect({ to: "/settings/general", replace: true });
+  },
+  component: () => null,
+});

@@ -1,5 +1,3 @@
-const NIGHTLY_SERVER_VERSION_PATTERN = /^[^-+]+-(?:nightly|preview)\.\d{8}\.\d+$/;
-
 export function formatAppDisplayName(input: {
   readonly baseName: string;
   readonly stageLabel: string;
@@ -11,10 +9,10 @@ export function formatAppDisplayName(input: {
   return `${input.baseName} (${input.stageLabel})`;
 }
 
-export function resolveHostedAppChannelLabel(channel: string | null | undefined): string | null {
+function resolveHostedAppChannelLabel(channel: string | null | undefined): string | null {
   const normalized = channel?.trim().toLowerCase();
   // oxlint-disable-next-line t3code/no-untranslated-copy -- release channel name, part of the product name
-  return normalized === "nightly" ? "Nightly" : normalized === "latest" ? "Latest" : null;
+  return normalized === "latest" ? "Latest" : null;
 }
 
 /** Stage label of a web build. vite.config.ts stamps it into index.html's title too. */
@@ -26,33 +24,6 @@ export function resolveWebAppStageLabel(input: {
     // oxlint-disable-next-line t3code/no-untranslated-copy -- release channel name, part of the product name
     resolveHostedAppChannelLabel(input.hostedAppChannel) ?? (input.development ? "Dev" : "Beta")
   );
-}
-
-export function resolveServerBackedAppStageLabel(input: {
-  readonly primaryServerVersion: string | null | undefined;
-  readonly fallbackStageLabel: string;
-}): string {
-  return input.primaryServerVersion &&
-    NIGHTLY_SERVER_VERSION_PATTERN.test(input.primaryServerVersion)
-    ? // oxlint-disable-next-line t3code/no-untranslated-copy -- release channel name, part of the product name
-      "Nightly"
-    : input.fallbackStageLabel;
-}
-
-export function resolveServerBackedAppDisplayName(input: {
-  readonly baseName: string;
-  readonly fallbackDisplayName: string;
-  readonly fallbackStageLabel: string;
-  readonly primaryServerVersion: string | null | undefined;
-}): string {
-  const stageLabel = resolveServerBackedAppStageLabel({
-    primaryServerVersion: input.primaryServerVersion,
-    fallbackStageLabel: input.fallbackStageLabel,
-  });
-
-  return stageLabel === input.fallbackStageLabel
-    ? input.fallbackDisplayName
-    : formatAppDisplayName({ baseName: input.baseName, stageLabel });
 }
 
 /**

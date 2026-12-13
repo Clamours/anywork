@@ -15,7 +15,6 @@ const state = vi.hoisted(() => ({
   openScratchProject: vi.fn(async () => null),
   confirm: vi.fn(async (_message: string) => true),
   connectPairing: vi.fn(async (_input: { pairingUrl: string }) => ({ _tag: "Success" })),
-  localEnvironmentDisabled: false,
 }));
 
 // One connected primary environment that can read pull requests. Its project list and
@@ -31,17 +30,11 @@ vi.mock(import("@tanstack/react-router"), async (original) => ({
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
   usePrimaryEnvironmentId: () => "local" as EnvironmentId,
-  usePrimaryEnvironment: (() =>
-    state.localEnvironmentDisabled
-      ? null
-      : {
-          environmentId: "local",
-          connection: { phase: "connected" },
-          serverConfig: {},
-        }) as never,
-}));
-vi.mock(import("../../localEnvironment"), () => ({
-  isLocalEnvironmentDisabled: () => state.localEnvironmentDisabled,
+  usePrimaryEnvironment: (() => ({
+    environmentId: "local",
+    connection: { phase: "connected" },
+    serverConfig: {},
+  })) as never,
 }));
 vi.mock(import("../../state/server"), async (original) => {
   const { Atom } = await import("effect/reactivity");
@@ -146,7 +139,6 @@ const pairLink = `t3code://pair?pairingUrl=${encodeURIComponent(pairingUrl)}`;
 function setup() {
   vi.clearAllMocks();
   state.confirm.mockResolvedValue(true);
-  state.localEnvironmentDisabled = false;
   state.projects = [];
   state.routeParams = {};
   state.preview
@@ -318,32 +310,4 @@ it("skips a repeat of a pairing link that already paired", async () => {
     [{ pairingUrl }],
     [{ pairingUrl: otherPairingUrl }],
   ]);
-});
-
-it("pairs with Local environment disabled, where there is no primary environment to wait for", async () => {
-  setup();
-  state.localEnvironmentDisabled = true;
-  await using _coordinator = await mount(pairLink);
-  await vi.waitFor(() =>
-    expect(state.connectPairing).toHaveBeenCalledExactlyOnceWith({ pairingUrl }),
-  );
-});
-
-it("holds a launch PR link with Local environment disabled until discovery settles", async () => {
-  setup();
-  state.localEnvironmentDisabled = true;
-  await using _coordinator = await mount(pullRequestUrl);
-  expect(state.navigate).not.toHaveBeenCalled();
-  expect(state.openScratchProject).not.toHaveBeenCalled();
-
-  state.projects = [project];
-  const navigated = new Promise<void>((resolve) => {
-    state.navigate.mockImplementationOnce(async () => resolve());
-  });
-  await act(async () => {
-    appAtomRegistry.set(discoverySettled, true);
-    await navigated;
-  });
-  expect(state.navigate).toHaveBeenCalledExactlyOnceWith(pullRequestView);
-  expect(state.openScratchProject).not.toHaveBeenCalled();
 });

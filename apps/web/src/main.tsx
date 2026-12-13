@@ -5,7 +5,6 @@ import "@fontsource-variable/inter";
 import "./index.css";
 
 import { hasCloudPublicConfig } from "./cloud/publicConfig";
-import { isElectron } from "./env";
 import { startAppServices } from "./appInit";
 import { AppRoot } from "./AppRoot";
 import { whenLocaleReady } from "./i18n/runtime";
@@ -25,9 +24,7 @@ const app = <AppRoot router={router} />;
 
 // Load cloud auth lazily so cloudless local dev never pulls it into startup.
 const managedAuthShellModule = hasCloudPublicConfig()
-  ? isElectron
-    ? import("./components/clerk/ElectronManagedAuthShell")
-    : import("./components/clerk/BrowserManagedAuthShell")
+  ? import("./components/clerk/BrowserManagedAuthShell")
   : null;
 
 export const startup = Promise.all([

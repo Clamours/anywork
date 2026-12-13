@@ -32,11 +32,13 @@ function Composer({
   question,
   editorRef,
   disabled = false,
+  citationCommentsEnabled = true,
   send = "clears",
 }: {
   question: boolean;
   editorRef: React.RefObject<ComposerPromptEditorHandle | null>;
   disabled?: boolean;
+  citationCommentsEnabled?: boolean;
   send?: "clears" | "blocked" | "refusedLater";
 }) {
   const [prompt, setPrompt] = useState(promptBefore);
@@ -60,6 +62,7 @@ function Composer({
         contextRecords={new Map()}
         skills={[]}
         disabled={disabled}
+        citationCommentsEnabled={citationCommentsEnabled}
         placeholder=""
         onChange={(next) => (question ? setAnswer(next) : setPrompt(next))}
         onCitationDraftSave={(replacedValue, savedValue) => {
@@ -183,4 +186,32 @@ it("cancels a new citation while dictation makes the composer read-only", async 
 
   await expect.element(page.getByLabelText("Comment on selected text")).not.toBeInTheDocument();
   expect(screen.container.querySelector("output")?.dataset.prompt).toBe("See ");
+});
+
+it("omits the comment trigger and ignores comment requests when citation comments are disabled", async () => {
+  const editorRef = createRef<ComposerPromptEditorHandle>();
+  await using _screen = await render(
+    <Composer question={false} editorRef={editorRef} citationCommentsEnabled={false} />,
+  );
+
+  await expect
+    .element(page.getByRole("link", { name: "View cited assistant text: hello" }))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Add comment to citation" }))
+    .not.toBeInTheDocument();
+
+  const sourceAnchor = findAssistantCitationSourceAnchor(document, citation);
+  if (!sourceAnchor) throw new Error("Citation source did not resolve");
+  await act(async () =>
+    editorRef.current?.requestCitationComment({
+      previousValue: "See ",
+      value: promptBefore,
+      citationStart: "See ".length,
+      sourceAnchor,
+      insertedSpaces: { before: false, after: true },
+    }),
+  );
+
+  await expect.element(page.getByLabelText("Comment on selected text")).not.toBeInTheDocument();
 });

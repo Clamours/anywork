@@ -5,7 +5,7 @@ import type {
 } from "@t3tools/contracts/relay";
 import { parseUrl } from "@t3tools/shared/url";
 
-function isManagedTunnelProviderKind(
+export function isManagedTunnelProviderKind(
   kind: RelayManagedEndpointProviderKind | undefined,
 ): boolean {
   return kind === "cloudflare_tunnel" || kind === "iroh";

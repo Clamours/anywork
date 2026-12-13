@@ -105,15 +105,6 @@ const localityAtom = Atom.family((environmentId: EnvironmentId) =>
   }).pipe(Atom.withLabel(`desktop:port-forward-locality:${environmentId}`)),
 );
 
-const NO_LOCALITY = Atom.make<ForwardLocality>("unknown").pipe(
-  Atom.withLabel("desktop:port-forward-locality:none"),
-);
-
-/** Pass `null` for an environment the desktop doesn't tunnel to; that one never probes. */
-export function useForwardLocality(environmentId: EnvironmentId | null): ForwardLocality {
-  return useAtomValue(environmentId === null ? NO_LOCALITY : localityAtom(environmentId));
-}
-
 export const forwardLocalitiesAtom = environmentAtomList(
   "desktop:port-forward-localities",
   localityAtom,
