@@ -189,7 +189,6 @@ import * as ProviderMaintenanceRunner from "./provider/providerMaintenanceRunner
 import * as ProviderAuthService from "./provider/ProviderAuthService.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
-import * as NpmRelease from "./cloud/npmRelease.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
@@ -236,6 +235,7 @@ import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolve
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as McpHubService from "./plugins/McpHubService.ts";
+import * as McpRegistryClient from "./plugins/McpRegistryClient.ts";
 import * as PluginManagerService from "./plugins/PluginManagerService.ts";
 import * as OfficeFontService from "./office/OfficeFontService.ts";
 import * as OfficeRuntimeService from "./office/OfficeRuntimeService.ts";
@@ -252,7 +252,6 @@ import { RpcInstrumentation, rpcInstrumentationLayer } from "./observability/Rpc
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
-import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { commandFeatureUsage, featureUsage } from "./telemetry/FeatureUsage.ts";
 import type { TelemetryOwner } from "./telemetry/Identify.ts";
@@ -1557,6 +1556,7 @@ export const layerWsRpc = (
       const officeFonts = yield* OfficeFontService.OfficeFontService;
       const officeRuntime = yield* OfficeRuntimeService.OfficeRuntimeService;
       const mcpHub = yield* McpHubService.McpHubService;
+      const mcpRegistry = yield* McpRegistryClient.McpRegistryClient;
       const pluginManager = yield* PluginManagerService.PluginManagerService;
       const bots = yield* BotService.BotService;
       const botNotifications = yield* BotNotificationService.BotNotificationService;
@@ -1586,7 +1586,6 @@ export const layerWsRpc = (
       const providerAuth = yield* ProviderAuthService.ProviderAuthService;
       const providerInstallation = yield* ProviderInstallation.ProviderInstallation;
       const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
-      const npmRelease = yield* NpmRelease.NpmRelease;
       const config = yield* ServerConfig.ServerConfig;
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
       const storageCleanup = yield* StorageCleanup.StorageCleanup;
@@ -1631,7 +1630,6 @@ export const layerWsRpc = (
       const bootstrapCredentials = yield* PairingGrantStore.PairingGrantStore;
       const sessions = yield* SessionStore.SessionStore;
       const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
-      const hostResources = yield* HostResources.HostResources;
       const processResourceMonitor = yield* ProcessResourceMonitor.ProcessResourceMonitor;
       const resourceTelemetry = yield* ResourceTelemetry.ResourceTelemetry;
       const relayClient = yield* RelayClient.RelayClient;
@@ -2496,6 +2494,18 @@ export const layerWsRpc = (
               yield* providerRegistry.refreshModelCatalog;
               return { providers: [] };
             }
+            if (input.limitsOnly === true) {
+              yield* Effect.all(
+                [
+                  input.instanceId === undefined ? usageLimitSources.refresh : Effect.void,
+                  providerRegistry.refreshUsageLimits(input.instanceId, {
+                    fresh: input.fresh === true,
+                  }),
+                ],
+                { concurrency: "unbounded", discard: true },
+              );
+              return { providers: [] };
+            }
             if (input.refreshModels) {
               yield* providerRegistry.invalidateModelCaches({
                 instanceId: input.instanceId,
@@ -2524,6 +2534,7 @@ export const layerWsRpc = (
                   : providerRegistry.refresh();
             if (input.refreshModels) {
               const instances = yield* providerInstances.listInstances;
+              let firstRefreshError: ProviderSetupError | undefined;
               for (const instance of instances) {
                 if (
                   !instance.refreshModels ||
@@ -2536,7 +2547,7 @@ export const layerWsRpc = (
                   )
                 )
                   continue;
-                yield* instance.refreshModels().pipe(
+                const refreshed = yield* instance.refreshModels().pipe(
                   Effect.mapError(
                     (error) =>
                       new ProviderSetupError({
@@ -2545,8 +2556,16 @@ export const layerWsRpc = (
                         detail: error.detail,
                       }),
                   ),
+                  Effect.result,
                 );
+                if (refreshed._tag === "Failure") {
+                  firstRefreshError ??= refreshed.failure;
+                  continue;
+                }
                 providers = yield* providerRegistry.refreshInstance(instance.instanceId);
+              }
+              if (firstRefreshError !== undefined) {
+                return yield* firstRefreshError;
               }
             }
             const { instanceId, cwd } = input;
@@ -2693,7 +2712,6 @@ export const layerWsRpc = (
         [WS_METHODS.providerInstallSubscribe]: (input) => providerInstallation.subscribe(input),
         [WS_METHODS.providerInstallRemove]: (input) => providerInstallation.remove(input),
         [WS_METHODS.serverUpdateServer]: (input) => serverSelfUpdate.update(input),
-        [WS_METHODS.serverGetNpmRelease]: (input) => npmRelease.get(input),
         [WS_METHODS.serverUpdateServerWithProgress]: (input) =>
           ServerSelfUpdate.updateProgressStream(serverSelfUpdate, input),
         [WS_METHODS.serverCommitDesktopUpdate]: (input) =>
@@ -2741,7 +2759,6 @@ export const layerWsRpc = (
             maxFiles: config.traceMaxFiles,
           }),
         [WS_METHODS.serverGetProcessDiagnostics]: (_input) => processDiagnostics.read,
-        [WS_METHODS.serverGetHostResources]: (_input) => hostResources.read,
         [WS_METHODS.serverGetProcessResourceHistory]: (input) =>
           processResourceMonitor.readHistory(input),
         [WS_METHODS.serverGetResourceTelemetryHistory]: (input) =>
@@ -3468,10 +3485,13 @@ export const layerWsRpc = (
         [WS_METHODS.pluginsConnectorsSetEnabled]: (input) => mcpHub.setEnabled(input),
         [WS_METHODS.pluginsConnectorsRefresh]: (input) => mcpHub.refresh(input),
         [WS_METHODS.pluginsConnectorsOAuthStart]: (input) => mcpHub.startOAuth(input),
+        [WS_METHODS.pluginsConnectorsOAuthWait]: (input) => mcpHub.waitOAuth(input),
+        [WS_METHODS.pluginsConnectorsOAuthCancel]: (input) => mcpHub.cancelOAuth(input),
         [WS_METHODS.pluginsConnectorsOAuthComplete]: (input) => mcpHub.completeOAuth(input),
         [WS_METHODS.pluginsConnectorsOAuthDisconnect]: (input) => mcpHub.disconnectOAuth(input),
         [WS_METHODS.pluginsConnectorsDiscoverLocal]: (input) => mcpHub.discoverLocal(input),
         [WS_METHODS.pluginsConnectorsImportLocal]: (input) => mcpHub.importLocal(input),
+        [WS_METHODS.pluginsConnectorsSearchRegistry]: (input) => mcpRegistry.search(input),
         [WS_METHODS.pluginsSkillsList]: (input) => pluginManager.listSkills(input),
         [WS_METHODS.pluginsSkillsGet]: (input) => pluginManager.getSkill(input),
         [WS_METHODS.pluginsSkillsUpsert]: (input) => pluginManager.upsertSkill(input),
@@ -3817,7 +3837,6 @@ export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
-    const npmRelease = yield* NpmRelease.NpmRelease;
     const pullRequests = yield* PullRequestService.PullRequestService;
     const issues = yield* IssueService.IssueService;
     const threadIssues = yield* ThreadIssueService.ThreadIssueService;
@@ -3907,7 +3926,6 @@ export const layer = Layer.unwrap(
               Layer.provide(AcpRegistrySessions.layer),
               Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
               Layer.provide(ProviderMaintenanceRunner.layer),
-              Layer.provide(Layer.succeed(NpmRelease.NpmRelease, npmRelease)),
               Layer.provide(Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate)),
               // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
               Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
@@ -3978,4 +3996,4 @@ export const layer = Layer.unwrap(
       ),
     );
   }),
-).pipe(Layer.provide(NpmRelease.layer));
+);

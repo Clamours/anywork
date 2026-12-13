@@ -14,12 +14,6 @@ export interface ApnsCredentials {
   readonly environment: ApnsEnvironment;
 }
 
-export interface T3ChatSettings {
-  readonly baseUrl: string;
-  // Shared with T3 Chat: signs link tokens and authenticates relay calls.
-  readonly linkSecret: Redacted.Redacted<string>;
-}
-
 export interface IrohRelaySettings {
   readonly relayUrls: ReadonlyArray<string>;
   readonly relayAuthToken: Redacted.Redacted<string> | null;
@@ -40,7 +34,6 @@ export class RelayConfiguration extends Context.Service<
     readonly cloudMintPublicKey: string;
     readonly managedEndpointBaseDomain: string | undefined;
     readonly managedEndpointNamespace: string | undefined;
-    readonly t3Chat?: T3ChatSettings;
     readonly iroh?: IrohRelaySettings;
   }
 >()("t3code-relay/Config/RelayConfiguration") {}

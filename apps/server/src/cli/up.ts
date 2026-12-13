@@ -169,7 +169,7 @@ const formatSetup = (setup: Setup, hints: Hints) => {
           [
             "AnyWork Connect",
             setup.connect
-              ? "on · your T3 account"
+              ? "on · your AnyWork account"
               : setup.connectRevoked
                 ? `off · link revoked. Run \`${hints.connect}\`.`
                 : "off",
@@ -460,7 +460,7 @@ export const upCommand = Command.make("up", {
   ...projectLocationFlags,
   connect: Flag.Boolean("connect").pipe(
     Flag.withDescription(
-      "Allow access through AnyWork Connect with your T3 account. Turn off with --no-connect.",
+      "Allow access through AnyWork Connect with your AnyWork account. Turn off with --no-connect.",
     ),
     Flag.optional,
   ),

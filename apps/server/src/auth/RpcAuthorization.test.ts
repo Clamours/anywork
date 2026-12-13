@@ -121,7 +121,11 @@ describe("RPC authorization scopes", () => {
   });
 
   it("assigns least-privilege scopes to MCP Hub connector, skill, and plugin package RPCs", () => {
-    for (const method of [WS_METHODS.pluginsConnectorsList, WS_METHODS.pluginsPackagesList]) {
+    for (const method of [
+      WS_METHODS.pluginsConnectorsList,
+      WS_METHODS.pluginsConnectorsSearchRegistry,
+      WS_METHODS.pluginsPackagesList,
+    ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
     }
     for (const method of [WS_METHODS.pluginsSkillsList, WS_METHODS.pluginsSkillsGet]) {
@@ -140,6 +144,8 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.pluginsConnectorsSetEnabled,
       WS_METHODS.pluginsConnectorsRefresh,
       WS_METHODS.pluginsConnectorsOAuthStart,
+      WS_METHODS.pluginsConnectorsOAuthWait,
+      WS_METHODS.pluginsConnectorsOAuthCancel,
       WS_METHODS.pluginsConnectorsOAuthComplete,
       WS_METHODS.pluginsConnectorsOAuthDisconnect,
       WS_METHODS.pluginsConnectorsDiscoverLocal,

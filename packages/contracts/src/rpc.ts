@@ -368,9 +368,6 @@ import {
   ServerRemoveKeybindingResult,
   ServerProviderUpdatedPayload,
   ServerSelfUpdateError,
-  ServerNpmRelease,
-  ServerNpmReleaseError,
-  ServerNpmReleaseInput,
   ServerSelfUpdateInput,
   ServerSelfUpdateProgressEvent,
   ServerSelfUpdateResult,
@@ -384,7 +381,6 @@ import {
   ServerUpsertKeybindingResult,
 } from "./server.ts";
 import {
-  HostResourcesSnapshot,
   ResourceTelemetryHistory,
   ResourceTelemetryHistoryInput,
   ResourceTelemetryRetryResult,
@@ -528,14 +524,18 @@ import {
   McpConnectorImportLocalResult,
   McpConnectorListInput,
   McpConnectorListResult,
+  McpConnectorOAuthCancelInput,
   McpConnectorOAuthCompleteInput,
   McpConnectorOAuthDisconnectInput,
   McpConnectorOAuthStartInput,
   McpConnectorOAuthStartResult,
+  McpConnectorOAuthWaitInput,
   McpConnectorRefreshInput,
   McpConnectorSetEnabledInput,
   McpConnectorUpsertInput,
   McpConnectorView,
+  McpRegistrySearchInput,
+  McpRegistrySearchResult,
   PluginError,
   PluginPackageDeleteInput,
   PluginPackageImportInput,
@@ -586,10 +586,13 @@ export const WS_METHODS = {
   pluginsConnectorsSetEnabled: "plugins.connectors.setEnabled",
   pluginsConnectorsRefresh: "plugins.connectors.refresh",
   pluginsConnectorsOAuthStart: "plugins.connectors.oauthStart",
+  pluginsConnectorsOAuthWait: "plugins.connectors.oauthWait",
+  pluginsConnectorsOAuthCancel: "plugins.connectors.oauthCancel",
   pluginsConnectorsOAuthComplete: "plugins.connectors.oauthComplete",
   pluginsConnectorsOAuthDisconnect: "plugins.connectors.oauthDisconnect",
   pluginsConnectorsDiscoverLocal: "plugins.connectors.discoverLocal",
   pluginsConnectorsImportLocal: "plugins.connectors.importLocal",
+  pluginsConnectorsSearchRegistry: "plugins.connectors.searchRegistry",
 
   pluginsSkillsList: "plugins.skills.list",
   pluginsSkillsGet: "plugins.skills.get",
@@ -683,7 +686,6 @@ export const WS_METHODS = {
 
   serverProbe: "server.probe",
   serverGetConfig: "server.getConfig",
-  serverGetNpmRelease: "server.getNpmRelease",
   serverRefreshProviders: "server.refreshProviders",
   serverUpdateProvider: "server.updateProvider",
   serverUpdateServer: "server.updateServer",
@@ -716,7 +718,6 @@ export const WS_METHODS = {
   serverLogoutAcpRegistry: "server.logoutAcpRegistry",
   serverGetTraceDiagnostics: "server.getTraceDiagnostics",
   serverGetProcessDiagnostics: "server.getProcessDiagnostics",
-  serverGetHostResources: "server.getHostResources",
   serverGetProcessResourceHistory: "server.getProcessResourceHistory",
   serverGetResourceTelemetryHistory: "server.getResourceTelemetryHistory",
   serverRetryResourceTelemetry: "server.retryResourceTelemetry",
@@ -876,6 +877,13 @@ export const WsServerRefreshProvidersRpc = Rpc.make(WS_METHODS.serverRefreshProv
      * only when it changed. The other fields are ignored and the config stream carries the result.
      */
     modelCatalogOnly: Schema.optional(Schema.Boolean),
+    /**
+     * Usage limits view refreshed: refresh usage limit sources and provider usage limits in
+     * parallel without full provider health checks, PATH/maintenance lookups, or model discovery.
+     * The config stream carries the result. Set `fresh` only for a user's refresh, so providers
+     * that read limits at most once per interval, such as Antigravity, read again now.
+     */
+    limitsOnly: Schema.optional(Schema.Boolean),
     /** Read secret references again; unlocking a vault can prompt on the host, so only explicit user refreshes ask. */
     reloadSecrets: Schema.optional(Schema.Boolean),
     /**
@@ -1000,12 +1008,6 @@ const WsProviderInstallRemoveRpc = Rpc.make(WS_METHODS.providerInstallRemove, {
   payload: ProviderSetupInput,
   success: ProviderInstallState,
   error: ProviderSetupRpcError,
-});
-
-const WsServerGetNpmReleaseRpc = Rpc.make(WS_METHODS.serverGetNpmRelease, {
-  payload: ServerNpmReleaseInput,
-  success: Schema.NullOr(ServerNpmRelease),
-  error: Schema.Union([ServerNpmReleaseError, EnvironmentAuthorizationError]),
 });
 
 const WsServerUpdateServerRpc = Rpc.make(WS_METHODS.serverUpdateServer, {
@@ -1183,12 +1185,6 @@ const WsServerGetTraceDiagnosticsRpc = Rpc.make(WS_METHODS.serverGetTraceDiagnos
 const WsServerGetProcessDiagnosticsRpc = Rpc.make(WS_METHODS.serverGetProcessDiagnostics, {
   payload: Schema.Struct({}),
   success: ServerProcessDiagnosticsResult,
-  error: EnvironmentAuthorizationError,
-});
-
-const WsServerGetHostResourcesRpc = Rpc.make(WS_METHODS.serverGetHostResources, {
-  payload: Schema.Struct({}),
-  success: HostResourcesSnapshot,
   error: EnvironmentAuthorizationError,
 });
 
@@ -2427,6 +2423,18 @@ const WsPluginsConnectorsOAuthStartRpc = Rpc.make(WS_METHODS.pluginsConnectorsOA
   error: Schema.Union([PluginError, EnvironmentAuthorizationError]),
 });
 
+const WsPluginsConnectorsOAuthWaitRpc = Rpc.make(WS_METHODS.pluginsConnectorsOAuthWait, {
+  payload: McpConnectorOAuthWaitInput,
+  success: McpConnectorView,
+  error: Schema.Union([PluginError, EnvironmentAuthorizationError]),
+});
+
+const WsPluginsConnectorsOAuthCancelRpc = Rpc.make(WS_METHODS.pluginsConnectorsOAuthCancel, {
+  payload: McpConnectorOAuthCancelInput,
+  success: Schema.Void,
+  error: Schema.Union([PluginError, EnvironmentAuthorizationError]),
+});
+
 const WsPluginsConnectorsOAuthCompleteRpc = Rpc.make(WS_METHODS.pluginsConnectorsOAuthComplete, {
   payload: McpConnectorOAuthCompleteInput,
   success: McpConnectorView,
@@ -2451,6 +2459,12 @@ const WsPluginsConnectorsDiscoverLocalRpc = Rpc.make(WS_METHODS.pluginsConnector
 const WsPluginsConnectorsImportLocalRpc = Rpc.make(WS_METHODS.pluginsConnectorsImportLocal, {
   payload: McpConnectorImportLocalInput,
   success: McpConnectorImportLocalResult,
+  error: Schema.Union([PluginError, EnvironmentAuthorizationError]),
+});
+
+const WsPluginsConnectorsSearchRegistryRpc = Rpc.make(WS_METHODS.pluginsConnectorsSearchRegistry, {
+  payload: McpRegistrySearchInput,
+  success: McpRegistrySearchResult,
   error: Schema.Union([PluginError, EnvironmentAuthorizationError]),
 });
 
@@ -2785,7 +2799,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsProviderInstallSubscribeRpc,
   WsProviderInstallRemoveRpc,
   WsServerUpdateServerRpc,
-  WsServerGetNpmReleaseRpc,
   WsServerUpdateServerWithProgressRpc,
   WsServerCommitDesktopUpdateRpc,
   WsServerUpsertKeybindingRpc,
@@ -2815,7 +2828,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerLogoutAcpRegistryRpc,
   WsServerGetTraceDiagnosticsRpc,
   WsServerGetProcessDiagnosticsRpc,
-  WsServerGetHostResourcesRpc,
   WsServerGetProcessResourceHistoryRpc,
   WsServerGetResourceTelemetryHistoryRpc,
   WsServerRetryResourceTelemetryRpc,
@@ -2936,10 +2948,13 @@ export const WsRpcGroup = RpcGroup.make(
   WsPluginsConnectorsSetEnabledRpc,
   WsPluginsConnectorsRefreshRpc,
   WsPluginsConnectorsOAuthStartRpc,
+  WsPluginsConnectorsOAuthWaitRpc,
+  WsPluginsConnectorsOAuthCancelRpc,
   WsPluginsConnectorsOAuthCompleteRpc,
   WsPluginsConnectorsOAuthDisconnectRpc,
   WsPluginsConnectorsDiscoverLocalRpc,
   WsPluginsConnectorsImportLocalRpc,
+  WsPluginsConnectorsSearchRegistryRpc,
   WsPluginsSkillsListRpc,
   WsPluginsSkillsGetRpc,
   WsPluginsSkillsUpsertRpc,

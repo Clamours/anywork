@@ -72,7 +72,6 @@ import * as RelayHttpApi from "./http/Api.ts";
 import * as IrohManagedEndpointProvider from "./iroh/IrohManagedEndpointProvider.ts";
 import * as IrohRegistry from "./iroh/IrohRegistry.ts";
 import * as MobileTelemetry from "./mobileTelemetry/MobileTelemetry.ts";
-import * as T3ChatAccounts from "./t3chat/T3ChatAccounts.ts";
 import { runRelayMigrations } from "./migrate.ts";
 
 function requireEnv(name: string): string {
@@ -298,7 +297,6 @@ async function main() {
   );
   const trustedOrigins = parseCsvEnv("BETTER_AUTH_TRUSTED_ORIGINS", [
     "https://app.anywork.im",
-    "https://nightly.app.anywork.im",
     "https://anywork.im",
     "t3code://",
     "anywork://",
@@ -463,7 +461,6 @@ async function main() {
     DpopProofs.layer,
     IrohRegistry.layer,
     RelayTokens.layer.pipe(Layer.provideMerge(CloudMintSigner.layer)),
-    T3ChatAccounts.layer,
   ).pipe(Layer.provideMerge(layerBaseInfra));
 
   const layerPushClients = Layer.mergeAll(

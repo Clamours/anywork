@@ -117,11 +117,7 @@ export const resolveMirrorVersion = Effect.fn("cli.update.resolve_mirror")(funct
     });
   }
   const httpClient = yield* HttpClient.HttpClient;
-  const fileName = updateFeedFileName(
-    channel === "nightly" ? "nightly" : "latest",
-    yield* HostProcess.Platform,
-    yield* HostProcess.Architecture,
-  );
+  const fileName = updateFeedFileName(yield* HostProcess.Platform, yield* HostProcess.Architecture);
   const url = releaseAssetUrl(mirror.feedUrl, fileName);
   // Not the URL, whose query can hold the mirror's access token.
   const unreadable = new CliUpdateError({
@@ -363,10 +359,7 @@ export const runUpdate = Effect.fn("cli.update.run")(function* (input: {
 
   const currentVersion = packageJson.version;
   const channel = input.channel ?? cliReleaseChannelOf(currentVersion);
-  const refusal = managedUpdateRefusal(
-    policy.document,
-    input.requestedVersion === undefined ? channel : cliReleaseChannelOf(input.requestedVersion),
-  );
+  const refusal = managedUpdateRefusal(policy.document);
   if (refusal !== undefined) {
     return yield* new CliUpdateError({ reason: refusal });
   }

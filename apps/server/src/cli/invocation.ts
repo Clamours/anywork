@@ -138,7 +138,7 @@ export const resolveServerInstallation = Effect.gen(function* () {
 
 /** The original package spec is unavailable at startup; infer its channel from the version. */
 function suggestedPackageSpec(version: string): string {
-  const channel = /^[^-+]+-(nightly|preview)\./.exec(version)?.[1];
+  const channel = /^[^-+]+-(preview)\./.exec(version)?.[1];
   return channel === undefined ? "t3" : `t3@${channel}`;
 }
 

@@ -281,11 +281,9 @@ function layerTest(input: {
       }),
     setServerExposureMode: () => Effect.die("unexpected server exposure update"),
     setTailscaleServe: () => Effect.die("unexpected Tailscale Serve update"),
-    setUpdateChannel: () => Effect.die("unexpected update channel change"),
     setWslBackendEnabled: () => Effect.die("unexpected WSL backend toggle"),
     setWslDistro: () => Effect.die("unexpected WSL distro change"),
     setWslOnly: () => Effect.die("unexpected WSL-only toggle"),
-    setLocalEnvironmentEnabled: () => Effect.die("unexpected local environment toggle"),
     applyWslWindowsFallback: Effect.die("unexpected WSL Windows fallback"),
     applyWslWindowsFallbackInMemory: Effect.die("unexpected WSL Windows fallback"),
   } satisfies DesktopAppSettings.DesktopAppSettings["Service"]);
@@ -573,37 +571,6 @@ describe("DesktopWindow", () => {
     );
   });
 
-  it.effect(
-    "opens and reopens the window without backend readiness when local execution is disabled",
-    () =>
-      Effect.gen(function* () {
-        const fakeWindow = makeFakeBrowserWindow();
-        const createCount = yield* Ref.make(0);
-        const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
-        const layer = layerTest({
-          window: fakeWindow.window,
-          createCount,
-          mainWindow,
-          createdWindowOptions: [],
-          desktopSettings: {
-            ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
-            localEnvironmentEnabled: false,
-          },
-        });
-        yield* Effect.gen(function* () {
-          const desktopWindow = yield* DesktopWindow.DesktopWindow;
-          yield* desktopWindow.createMainIfBackendReady;
-          assert.equal(yield* Ref.get(createCount), 1);
-          yield* Ref.set(mainWindow, Option.none());
-          yield* desktopWindow.activate;
-          assert.equal(yield* Ref.get(createCount), 2);
-          yield* Ref.set(mainWindow, Option.none());
-          yield* desktopWindow.dispatchMenuAction("new-thread");
-          assert.equal(yield* Ref.get(createCount), 3);
-        }).pipe(Effect.provide(layer));
-      }),
-  );
-
   it.effect.each(["before", "after"] as const)(
     "keeps a closed startup window closed until activation %s backend readiness",
     (activation) =>
@@ -890,6 +857,9 @@ describe("DesktopWindow", () => {
 
       yield* Effect.gen(function* () {
         const windows = yield* DesktopWindow.DesktopWindow;
+        yield* Ref.set(mainWindow, Option.some(main.window));
+        yield* windows.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        yield* Ref.set(mainWindow, Option.none());
         yield* windows.dispatchMenuAction("open-settings");
         assert.deepEqual(main.send.mock.calls, [["desktop:menu-action", "open-settings"]]);
         assert.equal(auxiliary.send.mock.calls.length, 0);
@@ -903,10 +873,6 @@ describe("DesktopWindow", () => {
             createCount,
             mainWindow,
             fallbackWindow: auxiliary.window,
-            desktopSettings: {
-              ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
-              localEnvironmentEnabled: false,
-            },
           }),
         ),
       );
@@ -1003,10 +969,6 @@ describe("DesktopWindow", () => {
           window: fake.window,
           createCount,
           mainWindow,
-          desktopSettings: {
-            ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
-            localEnvironmentEnabled: false,
-          },
           setPreviewMainWindow: () =>
             Deferred.succeed(previewStarted, undefined).pipe(
               Effect.andThen(Deferred.await(releasePreview)),
@@ -1018,6 +980,11 @@ describe("DesktopWindow", () => {
         yield* Effect.gen(function* () {
           const windows = yield* DesktopWindow.DesktopWindow;
           const state = yield* DesktopState.DesktopState;
+          if (entry !== "backend ready") {
+            yield* Ref.set(mainWindow, Option.some(fake.window));
+            yield* windows.handleBackendReady(new URL("http://127.0.0.1:3773"));
+            yield* Ref.set(mainWindow, Option.none());
+          }
           const creation =
             entry === "backend ready"
               ? windows.handleBackendReady(new URL("http://127.0.0.1:3773"))

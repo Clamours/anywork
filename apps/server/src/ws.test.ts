@@ -24,6 +24,7 @@ import {
   TurnItemId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ProviderSetupError,
   ProviderThreadId,
   RunId,
   SourceControlRepositoryError,
@@ -77,6 +78,7 @@ import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import * as AntigravityInstallation from "./provider/AntigravityInstallation.ts";
+import { ProviderDriverError } from "./provider/Errors.ts";
 import * as ProviderInstallation from "./provider/providerInstallation.ts";
 import * as BackgroundPolicy from "./background/BackgroundPolicy.ts";
 import * as NativeChildWorkQuery from "./orchestration-v2/NativeChildWorkQuery.ts";
@@ -88,7 +90,6 @@ import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
-import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ScratchThreadPromotion from "./project/ScratchThreadPromotion.ts";
 import * as McpAppRequests from "./mcpApps/McpAppRequests.ts";
@@ -104,6 +105,7 @@ import * as OfficeAutomationBroker from "./mcp/OfficeAutomationBroker.ts";
 import * as OfficeFontService from "./office/OfficeFontService.ts";
 import * as OfficeRuntimeService from "./office/OfficeRuntimeService.ts";
 import * as McpHubService from "./plugins/McpHubService.ts";
+import * as McpRegistryClient from "./plugins/McpRegistryClient.ts";
 import * as PluginManagerService from "./plugins/PluginManagerService.ts";
 import * as BotNotificationService from "./bots/BotNotificationService.ts";
 import * as BotService from "./bots/BotService.ts";
@@ -136,7 +138,6 @@ import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
-import * as NpmRelease from "./cloud/npmRelease.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
 import * as SourceControlDiscovery from "./sourceControl/SourceControlDiscovery.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
@@ -817,7 +818,6 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(CodexInstallation.CodexInstallation)({ managedDirectory: "/unused" }),
   Layer.mock(EnvironmentTheme.EnvironmentThemeService)({}),
   Layer.mock(GitWorkflowService.GitWorkflowService)({}),
-  Layer.mock(HostResources.HostResources)({}),
   Layer.mock(McpAppRequests.McpAppRequests)({}),
   Layer.mock(ModelManifest.ModelManifest)({}),
   Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),
@@ -831,6 +831,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(OfficeFontService.OfficeFontService)({}),
   Layer.mock(OfficeRuntimeService.OfficeRuntimeService)({}),
   Layer.mock(McpHubService.McpHubService)({}),
+  Layer.mock(McpRegistryClient.McpRegistryClient)({}),
   Layer.mock(PluginManagerService.PluginManagerService)({}),
   Layer.mock(BotService.BotService)({}),
   Layer.mock(BotNotificationService.BotNotificationService)({}),
@@ -863,7 +864,6 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(ServerLifecycleEvents.ServerLifecycleEvents)({}),
   Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({}),
   Layer.mock(ServerSelfUpdate.ServerSelfUpdate)({}),
-  Layer.mock(NpmRelease.NpmRelease)({}),
   Layer.mock(SessionStore.SessionStore)({ cookieName: "config-test", legacyCookieName: undefined }),
   Layer.mock(SourceControlDiscovery.SourceControlDiscovery)({}),
   Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({}),
@@ -1896,6 +1896,239 @@ it.effect("a missing thread worktree gets its project's skills in the cwd snapsh
       ),
     ),
   ),
+);
+
+it.effect(
+  "serverRefreshProviders continues refreshing remaining instances when one refreshModels fails",
+  () =>
+    Effect.gen(function* () {
+      const driver = ProviderDriverKind.make("antigravity");
+      const firstId = ProviderInstanceId.make("antigravity-first");
+      const secondId = ProviderInstanceId.make("antigravity-second");
+      const baseProvider = (instanceId: ProviderInstanceId): ServerProvider => ({
+        instanceId,
+        driver,
+        enabled: true,
+        installed: true,
+        version: "1.5.12",
+        status: "warning",
+        auth: { status: "unknown", type: "oauth-personal" },
+        checkedAt: "2026-12-05T00:00:00.000Z",
+        models: [],
+        slashCommands: [],
+        skills: [],
+      });
+      const providers = [baseProvider(firstId), baseProvider(secondId)];
+      const attempted: ProviderInstanceId[] = [];
+      const refreshedSnapshots: ProviderInstanceId[] = [];
+      const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
+      const services = Layer.mergeAll(
+        layerUnusedConfigRpcServices,
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          invalidateModelCaches: () => Effect.void,
+          refresh: () => Effect.succeed(providers),
+          refreshInstance: (instanceId) =>
+            Effect.sync(() => {
+              refreshedSnapshots.push(instanceId);
+              return providers;
+            }),
+        }),
+        Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+          listInstances: Effect.succeed([
+            {
+              instanceId: firstId,
+              driverKind: driver,
+              refreshModels: () =>
+                Effect.sync(() => {
+                  attempted.push(firstId);
+                }).pipe(
+                  Effect.andThen(
+                    Effect.fail(
+                      new ProviderDriverError({
+                        driver,
+                        instanceId: firstId,
+                        detail: "First instance offline.",
+                      }),
+                    ),
+                  ),
+                ),
+            } as unknown as ProviderInstance,
+            {
+              instanceId: secondId,
+              driverKind: driver,
+              refreshModels: () =>
+                Effect.sync(() => {
+                  attempted.push(secondId);
+                }),
+            } as unknown as ProviderInstance,
+          ]),
+        }),
+        Layer.mock(UsageLimitSources.UsageLimitSources)({ refresh: Effect.void }),
+        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+        Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+        Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+        Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+        Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      );
+      const server = yield* RpcServer.makeNoSerialization(
+        RpcGroup.make(WsServerRefreshProvidersRpc),
+        {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
+        },
+      ).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("refresh-models-multi-test"),
+              subject: "refresh-models-multi-test",
+              method: "browser-session-cookie",
+              scopes: [],
+            },
+            {},
+            yield* ServerBrowser.ServerBrowser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(Layer.provide(services)),
+        ),
+      );
+
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId("refresh-all"),
+        tag: WS_METHODS.serverRefreshProviders,
+        payload: { refreshModels: true },
+        headers: Headers.empty,
+      });
+      const exit = yield* Queue.take(exits);
+      assert.deepEqual(attempted, [firstId, secondId]);
+      assert.deepEqual(refreshedSnapshots, [secondId]);
+      if (!Exit.isFailure(exit)) {
+        return yield* Effect.die("Expected serverRefreshProviders to fail.");
+      }
+      const error = Cause.squash(exit.cause);
+      assert.instanceOf(error, ProviderSetupError);
+      assert.strictEqual(error.instanceId, firstId);
+      assert.strictEqual(error.detail, "First instance offline.");
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.fresh(layerConfigSources),
+          Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+          Layer.mock(ServerBrowser.ServerBrowser)({}),
+        ),
+      ),
+    ),
+);
+
+it.effect(
+  "serverRefreshProviders limitsOnly refreshes usage limits and sources without full probes",
+  () =>
+    Effect.gen(function* () {
+      const firstId = ProviderInstanceId.make("antigravity-first");
+      const calls: Array<{
+        readonly target: "sources" | "limits" | "full";
+        readonly instanceId?: ProviderInstanceId;
+        readonly fresh?: boolean;
+      }> = [];
+      const services = Layer.mergeAll(
+        layerUnusedConfigRpcServices,
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([]),
+          refresh: () =>
+            Effect.sync(() => {
+              calls.push({ target: "full" });
+              return [];
+            }),
+          refreshUsageLimits: (instanceId, options) =>
+            Effect.sync(() => {
+              calls.push({
+                target: "limits",
+                ...(instanceId === undefined ? {} : { instanceId }),
+                ...(options?.fresh === undefined ? {} : { fresh: options.fresh }),
+              });
+            }),
+          streamChanges: Stream.empty,
+        }),
+        Layer.mock(UsageLimitSources.UsageLimitSources)({
+          current: Effect.succeed([]),
+          refresh: Effect.sync(() => {
+            calls.push({ target: "sources" });
+          }),
+          streamChanges: Stream.empty,
+        }),
+        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+        Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+        Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+        Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({ namedProjectsRoot: "/unused" }),
+        Layer.mock(ScratchThreadPromotion.ScratchThreadPromotion)({}),
+        Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
+      );
+      const exits = yield* Queue.unbounded<Exit.Exit<unknown, unknown>>();
+      const server = yield* RpcServer.makeNoSerialization(
+        RpcGroup.make(WsServerRefreshProvidersRpc),
+        {
+          ...WS_RPC_SERVER_OPTIONS,
+          onFromServer: (response) =>
+            response._tag === "Exit" ? Queue.offer(exits, response.exit) : Effect.void,
+        },
+      ).pipe(
+        Effect.provide(
+          layerWsRpc(
+            {
+              sessionId: AuthSessionId.make("refresh-limits-only-test"),
+              subject: "refresh-limits-only-test",
+              method: "browser-session-cookie",
+              scopes: [],
+            },
+            {},
+            yield* ServerBrowser.ServerBrowser,
+            () => Effect.void,
+            { secretReferences: true },
+          ).pipe(Layer.provide(services)),
+        ),
+      );
+
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId("limits-auto"),
+        tag: WS_METHODS.serverRefreshProviders,
+        payload: { limitsOnly: true },
+        headers: Headers.empty,
+      });
+      const firstExit = yield* Queue.take(exits);
+      assert.isTrue(Exit.isSuccess(firstExit));
+      if (Exit.isSuccess(firstExit)) assert.deepEqual(firstExit.value, { providers: [] });
+
+      yield* server.write(0, {
+        _tag: "Request",
+        id: RpcMessage.RequestId("limits-fresh-one"),
+        tag: WS_METHODS.serverRefreshProviders,
+        payload: { limitsOnly: true, instanceId: firstId, fresh: true },
+        headers: Headers.empty,
+      });
+      const secondExit = yield* Queue.take(exits);
+      assert.isTrue(Exit.isSuccess(secondExit));
+      if (Exit.isSuccess(secondExit)) assert.deepEqual(secondExit.value, { providers: [] });
+
+      assert.deepEqual(calls, [
+        { target: "sources" },
+        { target: "limits", fresh: false },
+        { target: "limits", instanceId: firstId, fresh: true },
+      ]);
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          Layer.fresh(layerConfigSources),
+          Layer.mock(PreviewAutomationBroker.PreviewAutomationBroker)({}),
+          Layer.mock(ServerBrowser.ServerBrowser)({}),
+        ),
+      ),
+    ),
 );
 
 it.effect("a git action that fails partway still refreshes the repository status", () =>

@@ -20,14 +20,13 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
         "- @human made their first contribution in #8435",
         "**Full Changelog**: https://github.com/Clamours/anywork/compare/old...new",
       ].join("\n"),
-      "0.0.36-nightly.20260828.1213",
-      "nightly",
+      "0.0.36-preview.20260828.1213",
     );
 
     expect(result).toEqual({
       releaseNotes: [
         {
-          version: "0.0.36-nightly.20260828.1213",
+          version: "0.0.36-preview.20260828.1213",
           releasedAt: "2026-08-28",
           items: [
             "fix(opencode): handle child approvals, stops, and model catalogs by @human in #8480",
@@ -52,7 +51,6 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
         "<h2>New Contributors</h2><ul><li>@human made their first contribution</li></ul>" +
         "<h2>Full Changelog</h2>",
       "1.2.3",
-      "latest",
     );
 
     expect(result).toEqual({
@@ -76,7 +74,6 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
         "</details>",
       ].join("\n"),
       "1.2.4",
-      "latest",
       "2026-10-29T10:00:00.000Z",
     );
 
@@ -99,7 +96,6 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
     const { releaseNotes } = normalizeDesktopUpdateReleaseNotes(
       summary + "\n<details><summary>Full changelog</summary>raw list</details>",
       "1.2.4",
-      "latest",
     );
     expect(releaseNotes).toEqual([
       {
@@ -123,7 +119,6 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
         },
       ],
       "1.2.4",
-      "latest",
     );
 
     expect(result.releaseNotes).toEqual([
@@ -136,7 +131,6 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
     const result = normalizeDesktopUpdateReleaseNotes(
       "- Older fix\n- Newer fix\n<details><summary>Logs</summary>\n- hidden\n</details>",
       "1.2.3",
-      "latest",
     );
 
     expect(result.releaseNotes).toEqual([
@@ -144,14 +138,13 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
     ]);
   });
 
-  it("dates the offered release from the feed and older nightlies by their build day", () => {
+  it("dates the offered release from the feed and older previews by their build day", () => {
     const result = normalizeDesktopUpdateReleaseNotes(
       [
-        { version: "0.0.41-nightly.20260914.1707", note: "- Nightly change 2" },
-        { version: "0.0.41-nightly.20260913.1700", note: "- Nightly change 1" },
+        { version: "0.0.41-preview.20260914.1707", note: "- Preview change 2" },
+        { version: "0.0.41-preview.20260913.1700", note: "- Preview change 1" },
       ],
-      "0.0.41-nightly.20260914.1707",
-      "nightly",
+      "0.0.41-preview.20260914.1707",
       "2026-09-14T18:30:00.000Z",
     );
 
@@ -159,41 +152,6 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
       "2026-09-14T18:30:00.000Z",
       "2026-09-13",
     ]);
-  });
-
-  it("drops releases from other trains before grouping on nightly", () => {
-    const releaseNotes = [
-      { version: "0.0.41-preview.20260914.1683", note: "- Maintainer test build" },
-      { version: "0.0.41-preview.20260913.1669", note: "- Maintainer test build" },
-      { version: "0.0.41-nightly.20260914.1707", note: "- Nightly change 2" },
-      { version: "0.0.41-nightly.20260914.1700", note: "- Nightly change 1" },
-    ];
-
-    const result = normalizeDesktopUpdateReleaseNotes(
-      releaseNotes,
-      "0.0.41-nightly.20260914.1707",
-      "nightly",
-    );
-
-    expect(result.releaseNotes.map(({ version }) => version)).toEqual([
-      "0.0.41-nightly.20260914.1707",
-      "0.0.41-nightly.20260914.1700",
-    ]);
-    expect(result.omittedReleaseCount).toBe(0);
-  });
-
-  // regression: #11753 prerelease entries leaked into a channel's update changelog
-  it("keeps only stable releases on the latest channel", () => {
-    const result = normalizeDesktopUpdateReleaseNotes(
-      [
-        { version: "0.0.42", note: "- Stable change" },
-        { version: "0.0.42-nightly.20260915.1710", note: "- Nightly change" },
-      ],
-      "0.0.42",
-      "latest",
-    );
-
-    expect(result.releaseNotes.map(({ version }) => version)).toEqual(["0.0.42"]);
   });
 
   it("counts valid groups before applying the six-release limit", () => {
@@ -208,7 +166,7 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
       { version: "1.3.2", note: "- Change 2" },
     ];
 
-    const result = normalizeDesktopUpdateReleaseNotes(releaseNotes, "1.3.9", "latest");
+    const result = normalizeDesktopUpdateReleaseNotes(releaseNotes, "1.3.9");
 
     expect(result.releaseNotes.map(({ version }) => version)).toEqual([
       "1.3.9",
@@ -232,7 +190,6 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
         null,
       ],
       "1.2.3",
-      "latest",
     );
 
     expect(result).toEqual({
@@ -245,7 +202,6 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
     const result = normalizeDesktopUpdateReleaseNotes(
       "- Broken entity &#9999999999;\n- Mentions &constructor; and &toString;",
       "1.0.0",
-      "latest",
     );
     expect(result).toEqual({
       releaseNotes: [
@@ -265,28 +221,27 @@ describe("normalizeDesktopUpdateReleaseNotes", () => {
     const result = normalizeDesktopUpdateReleaseNotes(
       [
         {
-          version: "0.1.3-nightly.20261024.3604",
-          note: fullChangelog("0.1.3-nightly.20261023.3592", "0.1.3-nightly.20261024.3604"),
+          version: "0.1.3-preview.20261024.3604",
+          note: fullChangelog("0.1.3-preview.20261023.3592", "0.1.3-preview.20261024.3604"),
         },
         {
-          version: "0.1.3-nightly.20261023.3592",
+          version: "0.1.3-preview.20261023.3592",
           note:
             "<h2>What's Changed</h2>\n<ul>\n" +
             '<li>fix(web): A by <a href="https://github.com/a">@a</a> in <a href="https://github.com/Clamours/anywork/pull/1">#1</a></li>\n' +
             '<li>fix(web): B by <a href="https://github.com/b">@b</a> in <a href="https://github.com/Clamours/anywork/pull/2">#2</a></li>\n' +
             "<li>Full Changelog: links open in the browser in #3</li>\n" +
             "</ul>\n" +
-            fullChangelog("0.1.3-nightly.20261023.3579", "0.1.3-nightly.20261023.3592"),
+            fullChangelog("0.1.3-preview.20261023.3579", "0.1.3-preview.20261023.3592"),
         },
       ],
-      "0.1.3-nightly.20261024.3604",
-      "nightly",
+      "0.1.3-preview.20261024.3604",
     );
 
     expect(result).toEqual({
       releaseNotes: [
         {
-          version: "0.1.3-nightly.20261023.3592",
+          version: "0.1.3-preview.20261023.3592",
           items: [
             "Full Changelog: links open in the browser in #3",
             "fix(web): B by @b in #2",

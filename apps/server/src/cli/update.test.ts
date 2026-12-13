@@ -83,7 +83,7 @@ it.effect("reads the newest version from the update feed file a mirror publishes
       feedUrl: "https://updates.example.com/t3code/?token=abc",
     };
     const resolve = (
-      channel: "stable" | "nightly" | "preview",
+      channel: "stable" | "preview",
       platform: NodeJS.Platform,
       arch: string,
       feed: string,
@@ -106,17 +106,14 @@ it.effect("reads the newest version from the update feed file a mirror publishes
       yield* resolve("stable", "darwin", "arm64", "version: 1.4.0\nfiles: []\n"),
       "1.4.0",
     );
-    assert.equal(
-      yield* resolve("nightly", "linux", "arm64", "version: '1.5.0-nightly.20261101.2'\n"),
-      "1.5.0-nightly.20261101.2",
-    );
+    assert.equal(yield* resolve("stable", "linux", "arm64", "version: '1.5.0'\n"), "1.5.0");
     assert.deepStrictEqual(requested, [
       "https://updates.example.com/t3code/latest-mac.yml?token=abc",
-      "https://updates.example.com/t3code/nightly-linux-arm64.yml?token=abc",
+      "https://updates.example.com/t3code/latest-linux-arm64.yml?token=abc",
     ]);
     // A feed for the wrong track is not trusted to mean the requested one.
     assert.include(
-      yield* resolve("stable", "win32", "x64", "version: 1.5.0-nightly.20261101.2\n"),
+      yield* resolve("stable", "win32", "x64", "version: 1.5.0-preview.20261101.2\n"),
       "Could not read latest.yml from Example Corp's update mirror.",
     );
     assert.include(yield* resolve("preview", "win32", "x64", ""), "has no preview builds");
@@ -126,7 +123,7 @@ it.effect("reads the newest version from the update feed file a mirror publishes
 it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
   const runWithPolicy = (
     updates: ManagedUpdatesPolicy,
-    input: { readonly channel?: "stable" | "nightly"; readonly requestedVersion?: string } = {},
+    input: { readonly channel?: "stable" | "preview"; readonly requestedVersion?: string } = {},
     httpClient = HttpClient.make(() => Effect.die("unexpected release lookup")),
   ) =>
     runUpdate({
@@ -159,25 +156,6 @@ it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
     Effect.gen(function* () {
       const error = yield* runWithPolicy({ mode: "off" });
       assert.equal(error.message, "Example Corp manages AnyWork updates.");
-    }),
-  );
-
-  it.effect("refuses nightly releases when the policy disallows them", () =>
-    Effect.gen(function* () {
-      const byChannel = yield* runWithPolicy(
-        { mode: "auto", allowNightly: false },
-        { channel: "nightly" },
-      );
-      const byVersion = yield* runWithPolicy(
-        { mode: "auto", allowNightly: false },
-        { channel: "stable", requestedVersion: "1.2.0-nightly.20261028.1" },
-      );
-      for (const error of [byChannel, byVersion]) {
-        assert.equal(
-          error.message,
-          "Example Corp manages AnyWork updates. Only stable releases can be installed.",
-        );
-      }
     }),
   );
 

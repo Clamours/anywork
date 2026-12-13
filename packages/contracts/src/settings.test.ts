@@ -569,3 +569,9 @@ describe("server model preferences", () => {
     expect(decodeServerSettingsPatch(input)).toEqual(input);
   });
 });
+
+it("falls back to the default environment identification mode for legacy nightly-artwork", () => {
+  const decoded = decodeClientSettings({ environmentIdentificationMode: "nightly-artwork" });
+  expect(decoded.environmentIdentificationMode).toBe("pill");
+  expect(encodeClientSettings(decoded).environmentIdentificationMode).toBe("pill");
+});

@@ -83,13 +83,13 @@
       "types": "./src/worktreeSetup.ts",
       "default": "./src/worktreeSetup.ts"
     },
-    "./load-balancing": {
-      "types": "./src/load-balancing.ts",
-      "default": "./src/load-balancing.ts"
-    },
     "./project-favicon-cache": {
       "types": "./src/projectFaviconCache.ts",
       "default": "./src/projectFaviconCache.ts"
+    },
+    "./turn-fold-replies": {
+      "types": "./src/turnFoldReplies.ts",
+      "default": "./src/turnFoldReplies.ts"
     },
     "./user-message": {
       "types": "./src/userMessage.ts",
@@ -638,6 +638,10 @@
     "./customize-skills": {
       "types": "./src/customizeSkills.ts",
       "default": "./src/customizeSkills.ts"
+    },
+    "./mcp-registry": {
+      "types": "./src/mcpRegistry.ts",
+      "default": "./src/mcpRegistry.ts"
     },
     "./outputs-grouping": {
       "types": "./src/outputsGrouping.ts",

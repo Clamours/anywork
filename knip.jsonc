@@ -68,7 +68,6 @@
       "ignoreDependencies": [
         "@effect/platform-node-shared",
         "@t3tools/web",
-        "@napi-rs/keyring",
         "ffi-rs",
         "transcribe-cpp",
       ],
@@ -111,6 +110,15 @@
     "apps/office-addin": {
       "entry": ["src/main.tsx!"],
       "ignoreDependencies": ["tailwindcss"],
+    },
+    "apps/vscode-extension": {
+      "entry": [
+        "src/extension/extension.ts!",
+        "src/webview/main.tsx!",
+        "scripts/build-extension.ts",
+        "scripts/package-vsix.ts",
+      ],
+      "ignoreDependencies": ["tailwindcss", "esbuild", "jszip"],
     },
     "apps/mobile": {
       // Expo loads plugins and the fingerprint config by string; Metro embeds the browser entry in the native WebView.

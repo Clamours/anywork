@@ -89,10 +89,12 @@ import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
 import * as McpHubService from "./plugins/McpHubService.ts";
 import * as McpOAuthClient from "./plugins/McpOAuthClient.ts";
+import * as McpRegistryClient from "./plugins/McpRegistryClient.ts";
 import * as PluginManagerService from "./plugins/PluginManagerService.ts";
 import * as OfficeFontService from "./office/OfficeFontService.ts";
 import * as OfficeRuntimeService from "./office/OfficeRuntimeService.ts";
 import * as OsSandboxService from "./sandbox/OsSandboxService.ts";
+import { isServerBotsFeatureEnabled } from "./bots/botFeatureFlag.ts";
 import * as BotContextService from "./bots/BotContextService.ts";
 import * as BotMemoryDistiller from "./bots/BotMemoryDistiller.ts";
 import * as BotMemoryService from "./bots/BotMemoryService.ts";
@@ -210,7 +212,6 @@ import * as ServerSelfUpdate from "./cloud/selfUpdate.ts";
 import * as DesktopAppUpdate from "./desktopUpdate/DesktopAppUpdate.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
-import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as DesktopTelemetryReceiver from "./resourceTelemetry/DesktopTelemetryReceiver.ts";
@@ -332,7 +333,6 @@ const layerUsage = UsageService.layer.pipe(
 );
 
 const layerResourceDiagnostics = Layer.mergeAll(
-  HostResources.layer,
   layerResourceTelemetry,
   ProcessDiagnostics.layer.pipe(Layer.provide(layerResourceTelemetry)),
   ProcessResourceMonitor.layer.pipe(Layer.provide(layerResourceTelemetry)),
@@ -596,10 +596,19 @@ const layerScheduledTaskWebhookOrigin = Layer.effect(
   }),
 );
 
+const layerBotRoutineHooks = Layer.unwrap(
+  Effect.gen(function* () {
+    const config = yield* ServerConfig.ServerConfig;
+    return isServerBotsFeatureEnabled(config)
+      ? BotRoutineHooks.layer
+      : BotRoutineHooks.layerDisabled;
+  }),
+);
+
 const layerOrchestrationV2Runtime = RuntimeLayer.layerProduction.pipe(
   Layer.provide(UsageLimitSources.layerResetFallback),
   Layer.provide(layerScheduledTaskWebhookOrigin),
-  Layer.provide(BotRoutineHooks.layer),
+  Layer.provide(layerBotRoutineHooks),
   Layer.provide(ProviderUsageAnalytics.layer),
   Layer.provide(layerGitWorkflow),
   Layer.provide(
@@ -707,35 +716,51 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* service.start();
     }),
   ).pipe(Layer.provide(DelegatedTaskQuestionReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
-  Layer.mergeAll(
-    Layer.effectDiscard(
-      Effect.gen(function* () {
-        const service = yield* ThreadWatchReactor.ThreadWatchReactor;
-        yield* service.start();
-      }),
-    ).pipe(Layer.provide(ThreadWatchReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
-    Layer.effectDiscard(
-      Effect.gen(function* () {
-        const service = yield* BotMemoryDistiller.BotMemoryDistiller;
-        yield* service.start();
-      }),
-    ).pipe(Layer.provide(BotMemoryDistiller.layer), Layer.provide(ProjectionStoreV2.layer)),
-    Layer.effectDiscard(
-      Effect.gen(function* () {
-        const service = yield* BotNotificationService.BotNotificationService;
-        yield* service.start();
-      }),
-    ),
-    Layer.effectDiscard(
-      Effect.gen(function* () {
-        const service = yield* BotImBridgeService.BotImBridgeService;
-        yield* service.start();
-      }),
-    ).pipe(
-      Layer.provide(BotImBridgeService.layer),
-      Layer.provide(BotImBridgeService.defaultWebSocketFactoryLayer),
-      Layer.provide(ProjectionStoreV2.layer),
-    ),
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      if (!isServerBotsFeatureEnabled(config)) {
+        return Layer.effectDiscard(
+          Effect.gen(function* () {
+            const service = yield* ThreadWatchReactor.ThreadWatchReactor;
+            yield* service.start();
+          }),
+        ).pipe(
+          Layer.provide(ThreadWatchReactor.layerWithoutBotWatchers),
+          Layer.provide(ProjectionStoreV2.layer),
+        );
+      }
+      return Layer.mergeAll(
+        Layer.effectDiscard(
+          Effect.gen(function* () {
+            const service = yield* ThreadWatchReactor.ThreadWatchReactor;
+            yield* service.start();
+          }),
+        ).pipe(Layer.provide(ThreadWatchReactor.layer), Layer.provide(ProjectionStoreV2.layer)),
+        Layer.effectDiscard(
+          Effect.gen(function* () {
+            const service = yield* BotMemoryDistiller.BotMemoryDistiller;
+            yield* service.start();
+          }),
+        ).pipe(Layer.provide(BotMemoryDistiller.layer), Layer.provide(ProjectionStoreV2.layer)),
+        Layer.effectDiscard(
+          Effect.gen(function* () {
+            const service = yield* BotNotificationService.BotNotificationService;
+            yield* service.start();
+          }),
+        ),
+        Layer.effectDiscard(
+          Effect.gen(function* () {
+            const service = yield* BotImBridgeService.BotImBridgeService;
+            yield* service.start();
+          }),
+        ).pipe(
+          Layer.provide(BotImBridgeService.layer),
+          Layer.provide(BotImBridgeService.defaultWebSocketFactoryLayer),
+          Layer.provide(ProjectionStoreV2.layer),
+        ),
+      );
+    }),
   ),
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,
@@ -757,7 +782,12 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     ),
     Layer.provideMerge(
       PluginManagerService.layer.pipe(
-        Layer.provideMerge(McpHubService.layer.pipe(Layer.provideMerge(McpOAuthClient.layer))),
+        Layer.provideMerge(
+          Layer.merge(
+            McpHubService.layer.pipe(Layer.provideMerge(McpOAuthClient.layer)),
+            McpRegistryClient.layer,
+          ),
+        ),
       ),
     ),
     Layer.provideMerge(
