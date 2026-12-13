@@ -25,8 +25,7 @@ This installs the `t3` command to `~/.local/bin`. If that folder is not on your
 a command to add it. On Windows, `t3` works in the same PowerShell window right
 away; add the folder to your `PATH` for new windows. If a `t3` that the
 installer or the desktop app did not create is already there, it leaves that
-one alone and stops. Set `T3CODE_CHANNEL=nightly` to install the nightly train, or
-`T3CODE_VERSION` to pin an exact version.
+one alone and stops. Set `T3CODE_VERSION` to pin an exact version.
 
 | Task                                  | Command                                                                 |
 | ------------------------------------- | ----------------------------------------------------------------------- |
@@ -50,9 +49,7 @@ independent server.
 To try T3 Code once without installing it, run `npx t3@latest` instead (needs
 Node.js for `npx`). It offers to install the `t3` command first. If you say no,
 it asks again at the next minor release, and `npx t3 install` installs it later.
-`npx t3` always runs the version npm picked, even when a `t3` is installed. On
-the nightly train, run your installed `t3` (for example `t3 connect`), not
-`npx t3`, which runs the latest stable release.
+`npx t3` always runs the version npm picked, even when a `t3` is installed.
 
 ### Intel Macs
 
@@ -74,15 +71,14 @@ update it with `git pull` and a rebuild.
 Download a release from [GitHub Releases](https://github.com/pingdotgg/t3code/releases),
 or use a package manager:
 
-| Platform           | Install                                                      |
-| ------------------ | ------------------------------------------------------------ |
-| Windows            | `winget install T3Tools.T3Code`                              |
-| Windows (Scoop)    | `scoop install extras/t3code`                                |
-| macOS              | `brew install --cask t3-code`                                |
-| Debian, Ubuntu     | `sudo apt install ./T3-Code-*.deb`                           |
-| Arch Linux         | `yay -S t3code-bin`                                          |
-| Arch Linux nightly | `yay -S t3code-nightly-bin`                                  |
-| Nix                | `nix profile add github:NixOS/nixpkgs/nixos-unstable#t3code` |
+| Platform        | Install                                                      |
+| --------------- | ------------------------------------------------------------ |
+| Windows         | `winget install T3Tools.T3Code`                              |
+| Windows (Scoop) | `scoop install extras/t3code`                                |
+| macOS           | `brew install --cask t3-code`                                |
+| Debian, Ubuntu  | `sudo apt install ./T3-Code-*.deb`                           |
+| Arch Linux      | `yay -S t3code-bin`                                          |
+| Nix             | `nix profile add github:NixOS/nixpkgs/nixos-unstable#t3code` |
 
 ### Linux
 
@@ -176,7 +172,7 @@ The phone connects to a server on another machine. Follow
 [remote access](./remote-access.md) to link it through T3 Connect or a pairing URL.
 
 Store links and QR codes are also available in **Settings → About → Mobile app**
-on web and desktop. The store apps work with both stable and Nightly servers. Test builds are optional:
+on web and desktop. Test builds are optional:
 
 - **iPhone and iPad:** TestFlight is invite-only.
 - **Android:** download an APK from the

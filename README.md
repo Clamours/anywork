@@ -24,7 +24,7 @@
   </a>
 </p>
 
-AnyWork runs the AI agents on your machine and gives them one fast, calm workspace. Orchestrate coding threads, co-edit live inside Word, Excel, and PowerPoint, run persistent Bots with local memory, and approve the next step from your phone.
+AnyWork runs the AI agents on your machine and gives them one fast, calm workspace. Orchestrate coding threads, co-edit live inside Word, Excel, and PowerPoint, automate scheduled tasks, and approve the next step from your phone.
 
 It works with Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any [ACP](./docs/user/providers-acp.md) agent. If an agent is set up on your computer, AnyWork can control it.
 
@@ -33,7 +33,6 @@ It works with Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kir
 - **Your subscriptions.** AnyWork does not resell tokens. It drives the agents you are already signed in to.
 - **Every agent in one place.** Change models in the middle of a thread. Let Claude hand a task to Codex.
 - **Native Office co-editing.** Connect your local agents directly to Word, Excel, and PowerPoint with Track Changes review and formula auditing before writing.
-- **Persistent AI Bots.** Define roles in `SOUL.md`, automate scheduled checks, and build local persistent memory with secret protection.
 - **Spaces & Outputs library.** Inspect Markdown Canvas, Excel workbooks, Word proposals, PowerPoint decks, PDFs, and diffs in one workspace.
 - **Desktop, web, and phone.** One server, and every client shows the same threads. There are apps for iOS and Android.
 - **Remote ready.** Run agents on any machine. Connect over your local network, Tailscale, or [AnyWork Connect](./docs/user/remote-access.md).
@@ -44,7 +43,7 @@ It works with Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kir
 
 <table>
   <tr>
-    <td width="50%" align="center">
+    <td width="33%" align="center">
       <a href="https://anywork.im/#office-collab">
         <img src="./.github/readme/office.webp" width="100%" alt="AnyWork native Excel and Word Office Add-in sidebars" />
       </a>
@@ -52,17 +51,7 @@ It works with Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kir
       <strong>Native Office Add-ins</strong><br />
       <sub>Co-edit inside Word, Excel, and PowerPoint with live review</sub>
     </td>
-    <td width="50%" align="center">
-      <a href="https://anywork.im/#capabilities">
-        <img src="./.github/readme/bots.webp" width="100%" alt="AnyWork Persistent Bots workspace with SOUL.md identity and memory inspector" />
-      </a>
-      <br />
-      <strong>Persistent Bots &amp; SOUL.md</strong><br />
-      <sub>Scheduled AI coworkers with local persistent memory</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" align="center">
+    <td width="33%" align="center">
       <a href="https://anywork.im/#capabilities">
         <img src="./.github/readme/outputs.webp" width="100%" alt="AnyWork Spaces and Outputs library across Markdown, Excel, Word, and PowerPoint" />
       </a>
@@ -70,7 +59,7 @@ It works with Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kir
       <strong>Spaces &amp; Outputs Library</strong><br />
       <sub>Every document, sheet, and artifact indexed in one place</sub>
     </td>
-    <td width="50%" align="center">
+    <td width="33%" align="center">
       <a href="https://anywork.im/#git">
         <img src="./.github/readme/git.webp" width="100%" alt="AnyWork Git worktree diff and inline code review" />
       </a>
@@ -119,7 +108,7 @@ Get the app from the [App Store](https://apps.apple.com/us/app/anywork/id6787819
 
 AnyWork needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`.
 
-[Provider setup](./docs/user/install.md#providers) has the steps for each agent. [Install AnyWork](./docs/user/install.md) covers nightly builds, AppImage, WSL, and NixOS.
+[Provider setup](./docs/user/install.md#providers) has the steps for each agent. [Install AnyWork](./docs/user/install.md) covers AppImage, WSL, and NixOS.
 
 ## "Wait, what are you selling me?"
 

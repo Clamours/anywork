@@ -6,11 +6,11 @@ Runbook for deploying self-hosted AnyWork Connect (`anywork.im`) on AWS Lightsai
 
 Create three static records — **all set to DNS-only (grey cloud / `proxied = false`)**:
 
-| Record | Type | Target | Proxy | Why DNS-only |
-| :--- | :--- | :--- | :--- | :--- |
-| `api.connect.anywork.im` | `A` | `anywork-sg-app` Static IP | Off | Avoids proxy buffering & 100 s idle timeouts on webhooks/auth |
-| `*.connect.anywork.im` | `A` | `anywork-sg-app` Static IP | **Off (required)** | Free Universal SSL does not cover 2nd-level wildcards; Caddy DNS-01 issues Let's Encrypt wildcard certs for free |
-| `relay-sg.connect.anywork.im` | `A` | `anywork-sg-relay` Static IP | **Off (required)** | Cloudflare HTTP proxy does not forward UDP `7842` (QUIC Address Discovery) |
+| Record                        | Type | Target                       | Proxy              | Why DNS-only                                                                                                     |
+| :---------------------------- | :--- | :--------------------------- | :----------------- | :--------------------------------------------------------------------------------------------------------------- |
+| `api.connect.anywork.im`      | `A`  | `anywork-sg-app` Static IP   | Off                | Avoids proxy buffering & 100 s idle timeouts on webhooks/auth                                                    |
+| `*.connect.anywork.im`        | `A`  | `anywork-sg-app` Static IP   | **Off (required)** | Free Universal SSL does not cover 2nd-level wildcards; Caddy DNS-01 issues Let's Encrypt wildcard certs for free |
+| `relay-sg.connect.anywork.im` | `A`  | `anywork-sg-relay` Static IP | **Off (required)** | Cloudflare HTTP proxy does not forward UDP `7842` (QUIC Address Discovery)                                       |
 
 Create a scoped Cloudflare API Token (`CLOUDFLARE_DNS_API_TOKEN`) limited to **Zone → DNS → Edit** on `anywork.im` only.
 
@@ -28,6 +28,7 @@ Singapore receives full baseline transfer allowances that pool across instances 
 ## 3. Google OAuth App Setup
 
 In Google Cloud Console → Credentials → OAuth 2.0 Client ID (Web application):
+
 - Authorized JavaScript origins: `https://api.connect.anywork.im`, `https://app.anywork.im`
 - Authorized redirect URI: `https://api.connect.anywork.im/api/auth/callback/google`
 
