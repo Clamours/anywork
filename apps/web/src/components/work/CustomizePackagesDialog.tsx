@@ -187,12 +187,12 @@ export function ImportPluginPackageDialog(props: {
                   <SelectTrigger size="sm">
                     <SelectValue>
                       {importScope === "personal"
-                        ? gt("Personal (all projects)")
+                        ? gt("Global (all projects)")
                         : gt("Project only")}
                     </SelectValue>
                   </SelectTrigger>
                   <SelectPopup>
-                    <SelectItem value="personal">{gt("Personal (all projects)")}</SelectItem>
+                    <SelectItem value="personal">{gt("Global (all projects)")}</SelectItem>
                     {spaces.length > 0 ? (
                       <SelectItem value="space">{gt("Project only")}</SelectItem>
                     ) : null}
@@ -454,7 +454,7 @@ export function ManagePluginPackagesDialog(props: {
                             v{pkg.version}
                           </Badge>
                           <Badge variant="outline" size="sm">
-                            {pkg.scope === "personal" ? <T>Personal</T> : <T>Project</T>}
+                            {pkg.scope === "personal" ? <T>Global</T> : <T>Project</T>}
                           </Badge>
                         </div>
                         {pkg.description ? (
@@ -520,7 +520,7 @@ export function ManagePluginPackagesDialog(props: {
                             }
                           >
                             <PuzzleIcon aria-hidden />
-                            <span className="font-mono">/{skill.slug}</span>
+                            <span className="font-mono">${skill.slug}</span>
                           </Badge>
                         ))}
                         {pkg.connectorIds.map((connectorId) => (

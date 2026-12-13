@@ -522,14 +522,11 @@ export interface DiscoverLocalMcpOptions {
 
 export const discoverLocalMcpServers = Effect.fn("LocalMcpConfigDiscovery.discover")(function* (
   options: DiscoverLocalMcpOptions = {},
-): Effect.fn.Return<
-  ReadonlyArray<ParsedLocalMcpServer>,
-  never,
-  FileSystem.FileSystem | Path.Path | HostProcess.HomeDirectory
-> {
+): Effect.fn.Return<ReadonlyArray<ParsedLocalMcpServer>, never, FileSystem.FileSystem | Path.Path> {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const hostHome = yield* HostProcess.HomeDirectory;
+  const hostEnv = yield* HostProcess.Environment;
 
   const discovered: Array<ParsedLocalMcpServer> = [];
   const seenKeys = new Set<string>();
@@ -556,11 +553,10 @@ export const discoverLocalMcpServers = Effect.fn("LocalMcpConfigDiscovery.discov
   }
 
   // 1. Codex user config (~/.codex/config.toml or CODEX_HOME/config.toml) + project .codex/config.toml
+  const envCodexHome = hostEnv.CODEX_HOME?.trim();
   const codexHome =
     options.codexHomeDir ??
-    (process.env.CODEX_HOME?.trim()
-      ? path.resolve(process.env.CODEX_HOME.trim())
-      : path.join(hostHome, ".codex"));
+    (envCodexHome ? path.resolve(envCodexHome) : path.join(hostHome, ".codex"));
   const codexPaths = [
     path.join(codexHome, "config.toml"),
     ...canonicalSpaceRoots.map((root) => path.join(root, ".codex", "config.toml")),

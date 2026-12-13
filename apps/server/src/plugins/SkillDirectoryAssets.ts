@@ -168,6 +168,9 @@ const collectSkillDirectoryTree = Effect.fn("SkillDirectoryAssets.collectTree")(
     depth: number,
     ancestors: ReadonlySet<string>,
   ): Effect.fn.Return<void, PluginError> {
+    if (!enforceLimits && files.length >= maxFiles) {
+      return;
+    }
     if (depth > maxDepth) {
       if (enforceLimits) {
         return yield* new PluginError({

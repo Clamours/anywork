@@ -1,4 +1,28 @@
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import {
+  type AtomCommandResult,
+  isAtomCommandInterrupted,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import {
+  dedupeRegistryAgainstCatalog,
+  expandUrlTemplate,
+  formatCommandPreview,
+  formatCompactStarCount,
+  hasUnresolvedTemplateVariable,
+  initialFieldValues,
+  matchInstalledCatalogConnector,
+  matchInstalledRegistryConnector,
+  OFFICIAL_REGISTRY_MIN_QUERY_CHARS,
+  primaryRegistryDocsUrl,
+  slugifyConnectorId,
+  splitFieldValues,
+  stripBearerPrefix,
+  suggestRegistryConnectorId,
+  unicodeCharLength,
+} from "@t3tools/client-runtime/mcp-registry";
 import {
   DEFAULT_SERVER_SETTINGS,
   type DiscoveredLocalMcpConnector,
@@ -9,27 +33,48 @@ import {
   type McpConnectorUpsertInput,
   type McpConnectorView,
   type McpLocalConfigSource,
+  type McpRegistryInstallOption,
+  type McpRegistrySearchWarning,
+  type McpRegistryServerEntry,
+  type McpRegistrySource,
+  type McpRegistryTransportFilter,
+  type McpRegistryTrustTier,
   type PluginId,
   type ServerSettings,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
-import { T, useGT } from "gt-react";
+import { T, useGT, useMessages } from "gt-react";
 import {
+  AlertTriangleIcon,
   AppWindowIcon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  CopyIcon,
   ExternalLinkIcon,
+  GlobeIcon,
   KeyRoundIcon,
+  Loader2Icon,
+  LockIcon,
   PackageIcon,
   PlugIcon,
   PlusIcon,
   RefreshCwIcon,
+  SearchIcon,
   Settings2Icon,
   ShieldCheckIcon,
-  TerminalIcon,
+  StarIcon,
   Trash2Icon,
   UnplugIcon,
 } from "lucide-react";
-import { useImperativeHandle, useState, type RefObject } from "react";
+import {
+  useContext,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 
 import { requestConfirmDialog } from "../../confirmDialog";
 import { cn } from "../../lib/utils";
@@ -57,8 +102,30 @@ import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { ConnectorIcon } from "./ConnectorIcon";
 import type { CustomizeSpaceOption } from "./CustomizePackagesDialog";
 import { WorkSection } from "./WorkPageChrome";
+
+const COLLAPSED_BUILTIN_COUNT = 8;
+const REGISTRY_PAGE_LIMIT = 24;
+const COMMUNITY_SUGGESTIONS = ["filesystem", "postgres", "playwright", "firecrawl"] as const;
+
+type ActiveOAuthDialogState =
+  | {
+      readonly kind: "authorization_code";
+      readonly connector: McpConnectorView;
+      readonly authorizationUrl: string;
+    }
+  | {
+      readonly kind: "device_code";
+      readonly connector: McpConnectorView;
+      readonly flowId: string;
+      readonly authorizationUrl: string;
+      readonly verificationUri: string;
+      readonly userCode: string;
+      readonly waiting: boolean;
+      readonly errorMessage?: string;
+    };
 
 export interface CustomizeConnectorsPanelHandle {
   readonly openAddCustom: () => void;
@@ -69,6 +136,7 @@ interface CustomizeConnectorsPanelProps {
   readonly environmentId: EnvironmentId | null;
   readonly spaces: ReadonlyArray<CustomizeSpaceOption>;
   readonly query: string;
+  readonly onQueryChange?: (nextQuery: string) => void;
   readonly actionsRef?: RefObject<CustomizeConnectorsPanelHandle | null>;
   readonly onOpenPackage: (packageId: PluginId) => void;
   readonly onDataChanged?: () => void;
@@ -82,16 +150,6 @@ function localConnectorSelectionKey(item: {
   readonly name: string;
 }): string {
   return `${item.source}:${item.sourcePath}:${item.name}`;
-}
-
-function slugifyId(raw: string, maxLen: number): string {
-  return raw
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/-+/g, "-")
-    .replace(/^[-_]+|[-_]+$/g, "")
-    .slice(0, maxLen);
 }
 
 function parseKeyValueLines(raw: string): Record<string, string> {
@@ -161,11 +219,13 @@ export function CustomizeConnectorsPanel({
   environmentId,
   spaces,
   query,
+  onQueryChange,
   actionsRef,
   onOpenPackage,
   onDataChanged,
 }: CustomizeConnectorsPanelProps) {
   const gt = useGT();
+  const messages = useMessages();
 
   const spaceRoots = spaces
     .filter((space) => space.environmentId === environmentId)
@@ -208,6 +268,14 @@ export function CustomizeConnectorsPanel({
     pluginsEnvironment.startConnectorOAuth,
     "start MCP connector sign-in",
   );
+  const waitOAuth = useAtomCommand(pluginsEnvironment.waitConnectorOAuth, {
+    label: "wait for MCP connector sign-in",
+    reportFailure: false,
+  });
+  const cancelOAuth = useAtomCommand(
+    pluginsEnvironment.cancelConnectorOAuth,
+    "cancel MCP connector sign-in",
+  );
   const completeOAuth = useAtomCommand(
     pluginsEnvironment.completeConnectorOAuth,
     "complete MCP connector sign-in",
@@ -224,6 +292,11 @@ export function CustomizeConnectorsPanel({
     pluginsEnvironment.importLocalConnectors,
     "import local CLI MCP servers",
   );
+  const atomRegistry = useContext(RegistryContext);
+  const searchRegistryConnectors = useAtomCommand(pluginsEnvironment.searchRegistryConnectors, {
+    label: "search MCP marketplace",
+    reportFailure: false,
+  });
 
   const [connectorDialogOpen, setConnectorDialogOpen] = useState(false);
   const [editingConnectorId, setEditingConnectorId] = useState<McpConnectorId | null>(null);
@@ -243,7 +316,16 @@ export function CustomizeConnectorsPanel({
   const [connName, setConnName] = useState("");
   const [connDesc, setConnDesc] = useState("");
   const [connCatalogId, setConnCatalogId] = useState<string | undefined>(undefined);
+  const [connIconUrl, setConnIconUrl] = useState<string | undefined>(undefined);
+  const [connDarkIconUrl, setConnDarkIconUrl] = useState<string | undefined>(undefined);
   const [connDocsUrl, setConnDocsUrl] = useState<string | undefined>(undefined);
+  const [activeRegistryEntry, setActiveRegistryEntry] = useState<McpRegistryServerEntry | null>(
+    null,
+  );
+  const [registryOptionIndex, setRegistryOptionIndex] = useState(0);
+  const [urlVariableValues, setUrlVariableValues] = useState<Record<string, string>>({});
+  const [registryHeaderValues, setRegistryHeaderValues] = useState<Record<string, string>>({});
+  const [registryEnvValues, setRegistryEnvValues] = useState<Record<string, string>>({});
   const [connTransportKind, setConnTransportKind] = useState<"http" | "stdio">("http");
   const [connUrl, setConnUrl] = useState("");
   const [connAuthMode, setConnAuthMode] = useState<McpConnectorAuthMode>("oauth");
@@ -258,29 +340,342 @@ export function CustomizeConnectorsPanel({
   const [connEnvText, setConnEnvText] = useState("");
   const [savingConnector, setSavingConnector] = useState(false);
 
+  const [marketplaceSource, setMarketplaceSource] = useState<McpRegistrySource>("github");
+  const [transportFilter, setTransportFilter] = useState<McpRegistryTransportFilter>("all");
+  const [showAllBuiltin, setShowAllBuiltin] = useState(false);
+  const [registryEntries, setRegistryEntries] = useState<ReadonlyArray<McpRegistryServerEntry>>([]);
+  const [registryNextCursor, setRegistryNextCursor] = useState<string | undefined>(undefined);
+  const [registryTotalCount, setRegistryTotalCount] = useState<number | undefined>(undefined);
+  const [registryWarning, setRegistryWarning] = useState<McpRegistrySearchWarning | undefined>(
+    undefined,
+  );
+  const [registryStale, setRegistryStale] = useState(false);
+  const [registryError, setRegistryError] = useState<string | null>(null);
+  const [registryLoading, setRegistryLoading] = useState(false);
+  const [registryLoadingMore, setRegistryLoadingMore] = useState(false);
+  const [registryHasFetched, setRegistryHasFetched] = useState(false);
+  const registryRequestIdRef = useRef(0);
+
   const [inspectConnector, setInspectConnector] = useState<McpConnectorView | null>(null);
-  const [oauthDialogConnector, setOauthDialogConnector] = useState<McpConnectorView | null>(null);
+  const [oauthDialog, setOauthDialog] = useState<ActiveOAuthDialogState | null>(null);
+  const [startingOAuthId, setStartingOAuthId] = useState<McpConnectorId | null>(null);
+  const [cancellingOAuth, setCancellingOAuth] = useState(false);
+  const [copiedDeviceCode, setCopiedDeviceCode] = useState(false);
   const [oauthCallbackUrl, setOauthCallbackUrl] = useState("");
   const [completingOAuth, setCompletingOAuth] = useState(false);
   const [refreshingAll, setRefreshingAll] = useState(false);
+  const activeDeviceFlowRef = useRef<{
+    readonly connectorId: McpConnectorId;
+    readonly flowId: string;
+  } | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  const reportCommandError = (title: string, result: AtomCommandResult<unknown, unknown>) => {
+    if (result._tag !== "Failure" || isAtomCommandInterrupted(result)) return;
+    const description = thrownErrorMessage(squashAtomCommandFailure(result), messages) ?? undefined;
+    toastManager.add({
+      type: "error",
+      title,
+      ...(description ? { description } : {}),
+    });
+  };
+
+  const clearCopiedDeviceCode = () => {
+    if (copyTimerRef.current !== null && typeof window !== "undefined") {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    setCopiedDeviceCode(false);
+  };
+
+  const handleCopyDeviceCode = async (userCode: string, notify = true) => {
+    try {
+      await navigator.clipboard?.writeText(userCode);
+      clearCopiedDeviceCode();
+      setCopiedDeviceCode(true);
+      if (typeof window !== "undefined") {
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null;
+          setCopiedDeviceCode(false);
+        }, 2000);
+      }
+      return true;
+    } catch {
+      if (notify) {
+        toastManager.add({
+          type: "error",
+          title: gt("Could not copy code"),
+          description: gt("Select the code and copy it manually."),
+        });
+      }
+      return false;
+    }
+  };
 
   const connectors = connectorsQuery.data?.connectors ?? [];
   const catalog = connectorsQuery.data?.catalog ?? [];
-  const connectorsById = new Map<string, McpConnectorView>(connectors.map((c) => [c.id, c]));
 
-  const normalizedQuery = query.trim().toLowerCase();
+  const trimmedQuery = query.trim();
+  const normalizedQuery = trimmedQuery.toLowerCase();
+  const queryCharCount = unicodeCharLength(trimmedQuery);
+  const officialNeedsMoreChars =
+    marketplaceSource === "official" &&
+    queryCharCount > 0 &&
+    queryCharCount < OFFICIAL_REGISTRY_MIN_QUERY_CHARS;
+  const officialAwaitingQuery = marketplaceSource === "official" && queryCharCount === 0;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- manages debounced timer for remote MCP registry query and clears it on unmount
+  useEffect(() => {
+    if (!environmentId) return;
+    if (marketplaceSource === "official" && queryCharCount < OFFICIAL_REGISTRY_MIN_QUERY_CHARS) {
+      return;
+    }
+    const requestId = ++registryRequestIdRef.current;
+    const delayMs = trimmedQuery.length === 0 ? 0 : 300;
+    const timer = window.setTimeout(() => {
+      setRegistryLoading(true);
+      setRegistryError(null);
+      void runAtomCommand(
+        atomRegistry,
+        pluginsEnvironment.searchRegistryConnectors,
+        {
+          environmentId,
+          input: {
+            source: marketplaceSource,
+            ...(trimmedQuery.length > 0 ? { query: trimmedQuery } : {}),
+            transport: transportFilter,
+            limit: REGISTRY_PAGE_LIMIT,
+          },
+        },
+        { label: "search MCP marketplace", reportFailure: false },
+      ).then((result) => {
+        if (registryRequestIdRef.current !== requestId) return;
+        setRegistryLoading(false);
+        setRegistryHasFetched(true);
+        if (result._tag === "Success") {
+          setRegistryEntries(result.value.entries);
+          setRegistryNextCursor(result.value.nextCursor);
+          setRegistryTotalCount(result.value.totalCount);
+          setRegistryWarning(result.value.warning);
+          setRegistryStale(result.value.stale === true);
+          setRegistryError(null);
+        } else {
+          setRegistryEntries([]);
+          setRegistryNextCursor(undefined);
+          setRegistryTotalCount(undefined);
+          setRegistryWarning(undefined);
+          setRegistryStale(false);
+          setRegistryError(
+            marketplaceSource === "github" ? "github_unavailable" : "official_unavailable",
+          );
+        }
+      });
+    }, delayMs);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [
+    atomRegistry,
+    environmentId,
+    marketplaceSource,
+    transportFilter,
+    trimmedQuery,
+    queryCharCount,
+  ]);
+
+  const handleSelectMarketplaceSource = (next: McpRegistrySource) => {
+    if (next === marketplaceSource) return;
+    registryRequestIdRef.current++;
+    setMarketplaceSource(next);
+    setRegistryEntries([]);
+    setRegistryNextCursor(undefined);
+    setRegistryTotalCount(undefined);
+    setRegistryWarning(undefined);
+    setRegistryStale(false);
+    setRegistryError(null);
+    setRegistryLoading(false);
+    setRegistryHasFetched(false);
+  };
+
+  const handleSelectTransportFilter = (next: McpRegistryTransportFilter) => {
+    if (next === transportFilter) return;
+    registryRequestIdRef.current++;
+    setTransportFilter(next);
+    setRegistryEntries([]);
+    setRegistryNextCursor(undefined);
+    setRegistryWarning(undefined);
+    setRegistryError(null);
+    setRegistryLoading(false);
+    setRegistryHasFetched(false);
+  };
+
+  const handleRefreshMarketplace = async () => {
+    if (!environmentId || registryLoading) return;
+    if (marketplaceSource === "official" && queryCharCount < OFFICIAL_REGISTRY_MIN_QUERY_CHARS) {
+      return;
+    }
+    const requestId = ++registryRequestIdRef.current;
+    setRegistryLoading(true);
+    setRegistryError(null);
+    const result = await searchRegistryConnectors({
+      environmentId,
+      input: {
+        source: marketplaceSource,
+        ...(trimmedQuery.length > 0 ? { query: trimmedQuery } : {}),
+        transport: transportFilter,
+        limit: REGISTRY_PAGE_LIMIT,
+        forceRefresh: true,
+      },
+    });
+    if (registryRequestIdRef.current !== requestId) return;
+    setRegistryLoading(false);
+    setRegistryHasFetched(true);
+    if (result._tag === "Success") {
+      setRegistryEntries(result.value.entries);
+      setRegistryNextCursor(result.value.nextCursor);
+      setRegistryTotalCount(result.value.totalCount);
+      setRegistryWarning(result.value.warning);
+      setRegistryStale(result.value.stale === true);
+      setRegistryError(null);
+    } else {
+      setRegistryEntries([]);
+      setRegistryNextCursor(undefined);
+      setRegistryTotalCount(undefined);
+      setRegistryWarning(undefined);
+      setRegistryStale(false);
+      setRegistryError(
+        marketplaceSource === "github" ? "github_unavailable" : "official_unavailable",
+      );
+    }
+  };
+
+  const handleLoadMoreRegistry = async () => {
+    if (!environmentId || !registryNextCursor || registryLoadingMore || registryLoading) return;
+    const requestId = registryRequestIdRef.current;
+    setRegistryLoadingMore(true);
+    const result = await searchRegistryConnectors({
+      environmentId,
+      input: {
+        source: marketplaceSource,
+        ...(trimmedQuery.length > 0 ? { query: trimmedQuery } : {}),
+        transport: transportFilter,
+        cursor: registryNextCursor,
+        limit: REGISTRY_PAGE_LIMIT,
+      },
+    });
+    if (registryRequestIdRef.current !== requestId) return;
+    setRegistryLoadingMore(false);
+    if (result._tag === "Success") {
+      setRegistryEntries((current) => {
+        const seen = new Set(current.map((entry) => entry.serverName));
+        const appended = result.value.entries.filter((entry) => !seen.has(entry.serverName));
+        return [...current, ...appended];
+      });
+      setRegistryNextCursor(result.value.nextCursor);
+      if (result.value.totalCount !== undefined) {
+        setRegistryTotalCount(result.value.totalCount);
+      }
+      setRegistryWarning(result.value.warning);
+      setRegistryStale(result.value.stale === true);
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Could not load more MCP servers"),
+      });
+    }
+  };
+
   const filteredConnectors = connectors.filter((c) => {
     if (!normalizedQuery) return true;
-    return `${c.name} ${c.id} ${c.description ?? ""} ${c.pluginId ?? ""} ${c.tools.map((t) => t.name).join(" ")}`
+    return `${c.name} ${c.id} ${c.description ?? ""} ${c.pluginId ?? ""} ${c.registryServerName ?? ""} ${c.tools.map((t) => t.name).join(" ")}`
       .toLowerCase()
       .includes(normalizedQuery);
   });
-  const filteredCatalog = catalog.filter((entry) => {
-    if (!normalizedQuery) return true;
-    return `${entry.name} ${entry.id} ${entry.description} ${entry.category}`
-      .toLowerCase()
-      .includes(normalizedQuery);
-  });
+  const filteredCatalog =
+    marketplaceSource === "github" && transportFilter !== "local"
+      ? catalog.filter((entry) => {
+          if (!normalizedQuery) return true;
+          return `${entry.name} ${entry.id} ${entry.description} ${entry.category}`
+            .toLowerCase()
+            .includes(normalizedQuery);
+        })
+      : [];
+  const shouldExpandAllBuiltin =
+    showAllBuiltin || normalizedQuery.length > 0 || registryError !== null;
+  const visibleBuiltinCatalog = shouldExpandAllBuiltin
+    ? filteredCatalog
+    : filteredCatalog.slice(0, COLLAPSED_BUILTIN_COUNT);
+  const dedupedRegistryEntries =
+    marketplaceSource === "github"
+      ? dedupeRegistryAgainstCatalog(registryEntries, visibleBuiltinCatalog)
+      : registryEntries;
+
+  const activeRegistryOption =
+    activeRegistryEntry !== null
+      ? (activeRegistryEntry.installOptions[registryOptionIndex] ??
+        activeRegistryEntry.installOptions[0] ??
+        null)
+      : null;
+
+  const applyRegistryInstallOption = (entry: McpRegistryServerEntry, optionIndex: number) => {
+    const option = entry.installOptions[optionIndex] ?? entry.installOptions[0];
+    if (!option) return;
+    setRegistryOptionIndex(optionIndex);
+    if (option.kind === "http") {
+      const nextVars = initialFieldValues(option.urlVariables);
+      setConnTransportKind("http");
+      setUrlVariableValues(nextVars);
+      setConnUrl(
+        option.urlVariables.length > 0
+          ? expandUrlTemplate(option.urlTemplate, nextVars).url
+          : option.urlTemplate,
+      );
+      setConnAuthMode(option.suggestedAuthMode);
+      setConnBearerToken("");
+      setConnBearerKeep(false);
+      setRegistryHeaderValues(initialFieldValues(option.headers));
+      setConnHeadersText("");
+      setConnOAuthClientId("");
+      setConnOAuthScopes("");
+      setConnCommand("");
+      setConnArgsText("");
+      setConnCwd("");
+      setRegistryEnvValues({});
+      setConnEnvText("");
+    } else {
+      setConnTransportKind("stdio");
+      setConnCommand(option.command);
+      setConnArgsText(formatArgsLine(option.args));
+      setConnCwd("");
+      setRegistryEnvValues(initialFieldValues(option.envVars));
+      setConnEnvText("");
+      setUrlVariableValues({});
+      setRegistryHeaderValues({});
+      setConnUrl("");
+      setConnAuthMode("none");
+      setConnBearerToken("");
+      setConnBearerKeep(false);
+      setConnHeadersText("");
+      setConnOAuthClientId("");
+      setConnOAuthScopes("");
+    }
+  };
+
+  const openRegistryConnectorDialog = (entry: McpRegistryServerEntry) => {
+    setEditingConnectorId(null);
+    setEditingConnectorEnabled(true);
+    setActiveRegistryEntry(entry);
+    setConnId(suggestRegistryConnectorId(entry));
+    setConnName(entry.title);
+    setConnDesc(entry.description);
+    setConnCatalogId(undefined);
+    setConnIconUrl(entry.iconUrl);
+    setConnDarkIconUrl(entry.darkIconUrl);
+    setConnDocsUrl(primaryRegistryDocsUrl(entry));
+    applyRegistryInstallOption(entry, 0);
+    setConnectorDialogOpen(true);
+  };
 
   const refreshAllViews = () => {
     connectorsQuery.refresh();
@@ -290,10 +685,17 @@ export function CustomizeConnectorsPanel({
   const openNewConnectorDialog = (prefill?: McpConnectorCatalogEntry) => {
     setEditingConnectorId(null);
     setEditingConnectorEnabled(true);
+    setActiveRegistryEntry(null);
+    setRegistryOptionIndex(0);
+    setUrlVariableValues({});
+    setRegistryHeaderValues({});
+    setRegistryEnvValues({});
     setConnId(prefill?.id ?? "");
     setConnName(prefill?.name ?? "");
     setConnDesc(prefill?.description ?? "");
     setConnCatalogId(prefill?.id);
+    setConnIconUrl(prefill?.iconUrl);
+    setConnDarkIconUrl(prefill?.darkIconUrl);
     setConnDocsUrl(prefill?.docsUrl);
     setConnTransportKind("http");
     setConnUrl(prefill?.url ?? "");
@@ -313,10 +715,17 @@ export function CustomizeConnectorsPanel({
   const openEditConnectorDialog = (connector: McpConnectorView) => {
     setEditingConnectorId(connector.id);
     setEditingConnectorEnabled(connector.enabled);
+    setActiveRegistryEntry(null);
+    setRegistryOptionIndex(0);
+    setUrlVariableValues({});
+    setRegistryHeaderValues({});
+    setRegistryEnvValues({});
     setConnId(connector.id);
     setConnName(connector.name);
     setConnDesc(connector.description ?? "");
     setConnCatalogId(connector.catalogId);
+    setConnIconUrl(connector.iconUrl);
+    setConnDarkIconUrl(connector.darkIconUrl);
     setConnDocsUrl(connector.docsUrl);
     if (connector.transport.kind === "http") {
       setConnTransportKind("http");
@@ -348,9 +757,46 @@ export function CustomizeConnectorsPanel({
     setConnectorDialogOpen(true);
   };
 
+  const activeHttpOption = activeRegistryOption?.kind === "http" ? activeRegistryOption : null;
+  const activeStdioOption = activeRegistryOption?.kind === "stdio" ? activeRegistryOption : null;
+
+  const computedExpandedUrl =
+    activeHttpOption && activeHttpOption.urlVariables.length > 0
+      ? expandUrlTemplate(activeHttpOption.urlTemplate, urlVariableValues)
+      : { url: connUrl.trim(), missingVariables: [] as ReadonlyArray<string> };
+  const resolvedDialogUrl =
+    activeHttpOption && activeHttpOption.urlVariables.length > 0
+      ? computedExpandedUrl.url
+      : connUrl.trim();
+  const splitRegistryHeaders = activeHttpOption
+    ? splitFieldValues(activeHttpOption.headers, registryHeaderValues)
+    : { plain: {}, secrets: {}, missingRequired: [] as ReadonlyArray<string> };
+  const splitRegistryEnv = activeStdioOption
+    ? splitFieldValues(activeStdioOption.envVars, registryEnvValues)
+    : { plain: {}, secrets: {}, missingRequired: [] as ReadonlyArray<string> };
+  const missingBearerToken =
+    connTransportKind === "http" &&
+    connAuthMode === "bearer" &&
+    activeHttpOption?.bearerRequired === true &&
+    !connBearerKeep &&
+    stripBearerPrefix(connBearerToken).length === 0;
+  const missingDialogFields =
+    connTransportKind === "http"
+      ? [
+          ...computedExpandedUrl.missingVariables,
+          ...(missingBearerToken ? ["Bearer token"] : []),
+          ...splitRegistryHeaders.missingRequired,
+        ]
+      : [...splitRegistryEnv.missingRequired];
+  const hasBlockingUnresolvedUrl =
+    connTransportKind === "http" && hasUnresolvedTemplateVariable(resolvedDialogUrl);
+  const canSubmitConnectorDialog =
+    !savingConnector && missingDialogFields.length === 0 && !hasBlockingUnresolvedUrl;
+
   const handleSaveConnector = async () => {
     if (!environmentId || savingConnector) return;
-    const resolvedId = (editingConnectorId ?? slugifyId(connId || connName, 48)) as McpConnectorId;
+    const resolvedId = (editingConnectorId ??
+      slugifyConnectorId(connId || connName, 48)) as McpConnectorId;
     if (!resolvedId) {
       toastManager.add({ type: "error", title: gt("Enter a connector name or ID") });
       return;
@@ -358,8 +804,22 @@ export function CustomizeConnectorsPanel({
     const displayName = connName.trim() || resolvedId;
     let transport: McpConnectorUpsertInput["transport"];
     if (connTransportKind === "http") {
-      if (!connUrl.trim()) {
+      if (!resolvedDialogUrl) {
         toastManager.add({ type: "error", title: gt("Enter a remote MCP server URL") });
+        return;
+      }
+      if (hasUnresolvedTemplateVariable(resolvedDialogUrl)) {
+        toastManager.add({
+          type: "error",
+          title: gt("Fill in all URL template variables before saving"),
+        });
+        return;
+      }
+      if (missingBearerToken || splitRegistryHeaders.missingRequired.length > 0) {
+        toastManager.add({
+          type: "error",
+          title: gt("Fill in all required credentials and headers"),
+        });
         return;
       }
       const scopes = connOAuthScopes
@@ -373,16 +833,23 @@ export function CustomizeConnectorsPanel({
               ...(scopes.length > 0 ? { scopes } : {}),
             }
           : undefined;
+      const mergedHeaders = {
+        ...splitRegistryHeaders.plain,
+        ...parseKeyValueLines(connHeadersText),
+      };
+      const cleanedBearer = stripBearerPrefix(connBearerToken);
+      const hasSecretHeaders = Object.keys(splitRegistryHeaders.secrets).length > 0;
       transport = {
         kind: "http",
-        url: connUrl.trim(),
+        url: resolvedDialogUrl,
         authMode: connAuthMode,
-        headers: parseKeyValueLines(connHeadersText),
+        headers: mergedHeaders,
+        ...(hasSecretHeaders ? { secretHeaders: splitRegistryHeaders.secrets } : {}),
         ...(connAuthMode === "bearer"
           ? {
               bearerToken:
-                connBearerToken.trim().length > 0
-                  ? { kind: "literal", value: connBearerToken.trim() }
+                cleanedBearer.length > 0
+                  ? { kind: "literal", value: cleanedBearer }
                   : connBearerKeep
                     ? { kind: "keep" }
                     : undefined,
@@ -395,12 +862,25 @@ export function CustomizeConnectorsPanel({
         toastManager.add({ type: "error", title: gt("Enter a local MCP executable command") });
         return;
       }
+      if (splitRegistryEnv.missingRequired.length > 0) {
+        toastManager.add({
+          type: "error",
+          title: gt("Fill in all required environment variables"),
+        });
+        return;
+      }
+      const mergedEnv = {
+        ...splitRegistryEnv.plain,
+        ...parseKeyValueLines(connEnvText),
+      };
+      const hasSecretEnv = Object.keys(splitRegistryEnv.secrets).length > 0;
       transport = {
         kind: "stdio",
         command: connCommand.trim(),
         args: parseArgsLine(connArgsText),
         ...(connCwd.trim() ? { cwd: connCwd.trim() } : {}),
-        env: parseKeyValueLines(connEnvText),
+        env: mergedEnv,
+        ...(hasSecretEnv ? { secretEnv: splitRegistryEnv.secrets } : {}),
       };
     }
 
@@ -411,7 +891,18 @@ export function CustomizeConnectorsPanel({
         id: resolvedId,
         name: displayName,
         ...(connDesc.trim() ? { description: connDesc.trim() } : {}),
-        ...(connCatalogId ? { catalogId: connCatalogId, source: "catalog" as const } : {}),
+        ...(connIconUrl ? { iconUrl: connIconUrl } : {}),
+        ...(connDarkIconUrl ? { darkIconUrl: connDarkIconUrl } : {}),
+        ...(activeRegistryEntry
+          ? {
+              source: "registry" as const,
+              registrySource: activeRegistryEntry.source,
+              registryServerName: activeRegistryEntry.serverName,
+              registryVersion: activeRegistryEntry.version,
+            }
+          : connCatalogId
+            ? { catalogId: connCatalogId, source: "catalog" as const }
+            : {}),
         ...(connDocsUrl ? { docsUrl: connDocsUrl } : {}),
         enabled: editingConnectorId !== null ? editingConnectorEnabled : true,
         transport,
@@ -433,6 +924,8 @@ export function CustomizeConnectorsPanel({
                 })
               : result.value.errorMessage,
       });
+    } else {
+      reportCommandError(gt("Could not save connector {name}", { name: displayName }), result);
     }
   };
 
@@ -444,6 +937,8 @@ export function CustomizeConnectorsPanel({
     });
     if (result._tag === "Success") {
       refreshAllViews();
+    } else {
+      reportCommandError(gt("Could not update {name}", { name: connector.name }), result);
     }
   };
 
@@ -473,21 +968,28 @@ export function CustomizeConnectorsPanel({
     });
     if (result._tag === "Success") {
       if (inspectConnector?.id === connector.id) setInspectConnector(null);
+      if (activeDeviceFlowRef.current?.connectorId === connector.id) {
+        activeDeviceFlowRef.current = null;
+      }
+      setOauthDialog((current) => (current?.connector.id === connector.id ? null : current));
       refreshAllViews();
       toastManager.add({
         type: "success",
         title: gt("Removed {name}", { name: connector.name }),
       });
+    } else {
+      reportCommandError(gt("Could not remove {name}", { name: connector.name }), result);
     }
   };
 
   const handleStartOAuth = async (connector: McpConnectorView) => {
-    if (!environmentId) return;
+    if (!environmentId || startingOAuthId !== null) return;
     const callbackOrigin =
       typeof window !== "undefined" &&
       (window.location.protocol === "http:" || window.location.protocol === "https:")
         ? window.location.origin
         : undefined;
+    setStartingOAuthId(connector.id);
     const result = await startOAuth({
       environmentId,
       input: {
@@ -495,9 +997,25 @@ export function CustomizeConnectorsPanel({
         ...(callbackOrigin ? { callbackOrigin } : {}),
       },
     });
-    if (result._tag === "Success") {
-      window.open(result.value.authorizationUrl, "_blank", "noopener,noreferrer");
-      setOauthDialogConnector(connector);
+    setStartingOAuthId(null);
+    if (result._tag !== "Success") {
+      reportCommandError(
+        gt("Could not start sign-in for {name}", { name: connector.name }),
+        result,
+      );
+      return;
+    }
+
+    const started = result.value;
+    clearCopiedDeviceCode();
+    if (started.kind === "authorization_code") {
+      activeDeviceFlowRef.current = null;
+      window.open(started.authorizationUrl, "_blank", "noopener,noreferrer");
+      setOauthDialog({
+        kind: "authorization_code",
+        connector,
+        authorizationUrl: started.authorizationUrl,
+      });
       setOauthCallbackUrl("");
       toastManager.add({
         type: "info",
@@ -506,30 +1024,133 @@ export function CustomizeConnectorsPanel({
           "After approving access, return here and refresh, or paste the callback URL if connecting remotely.",
         ),
       });
+      return;
+    }
+
+    const flowToken = { connectorId: connector.id, flowId: started.flowId };
+    activeDeviceFlowRef.current = flowToken;
+    setCancellingOAuth(false);
+    setOauthDialog({
+      kind: "device_code",
+      connector,
+      flowId: started.flowId,
+      authorizationUrl: started.authorizationUrl,
+      verificationUri: started.verificationUri,
+      userCode: started.userCode,
+      waiting: true,
+    });
+    const copied = await handleCopyDeviceCode(started.userCode, false);
+    toastManager.add({
+      type: "info",
+      title: gt("Enter code {code} to sign in", { code: started.userCode }),
+      description: copied
+        ? gt("The code has been copied. Open the sign-in page in your browser to approve access.")
+        : gt("Open the sign-in page in your browser and enter the code to approve access."),
+    });
+    window.open(started.authorizationUrl, "_blank", "noopener,noreferrer");
+
+    const waited = await waitOAuth({
+      environmentId,
+      input: { id: connector.id, flowId: started.flowId },
+    });
+    if (
+      activeDeviceFlowRef.current?.connectorId !== flowToken.connectorId ||
+      activeDeviceFlowRef.current?.flowId !== flowToken.flowId
+    ) {
+      return;
+    }
+    activeDeviceFlowRef.current = null;
+    if (waited._tag === "Success") {
+      setOauthDialog((current) =>
+        current?.kind === "device_code" && current.flowId === started.flowId ? null : current,
+      );
+      refreshAllViews();
+      if (waited.value.status === "connected") {
+        toastManager.add({
+          type: "success",
+          title: gt("Connected {name}", { name: waited.value.name }),
+          description: gt("{count} tools available via AnyWork MCP Hub.", {
+            count: waited.value.toolCount,
+          }),
+        });
+      } else {
+        toastManager.add({
+          type: "warning",
+          title: gt("Signed in to {name}, but connection failed", { name: waited.value.name }),
+          ...(waited.value.errorMessage ? { description: waited.value.errorMessage } : {}),
+        });
+      }
+      return;
+    }
+
+    if (isAtomCommandInterrupted(waited)) return;
+    const errorMessage =
+      thrownErrorMessage(squashAtomCommandFailure(waited), messages) ??
+      gt("Device authorization did not complete.");
+    setOauthDialog((current) =>
+      current?.kind === "device_code" && current.flowId === started.flowId
+        ? { ...current, waiting: false, errorMessage }
+        : current,
+    );
+    toastManager.add({
+      type: "error",
+      title: gt("Sign-in failed for {name}", { name: connector.name }),
+      description: errorMessage,
+    });
+  };
+
+  const handleCancelDeviceOAuth = async () => {
+    if (!environmentId || oauthDialog?.kind !== "device_code" || cancellingOAuth) return;
+    const { connector, flowId } = oauthDialog;
+    activeDeviceFlowRef.current = null;
+    setCancellingOAuth(true);
+    const result = await cancelOAuth({
+      environmentId,
+      input: { id: connector.id, flowId },
+    });
+    setCancellingOAuth(false);
+    clearCopiedDeviceCode();
+    setOauthDialog(null);
+    if (result._tag === "Failure") {
+      reportCommandError(
+        gt("Could not cancel sign-in for {name}", { name: connector.name }),
+        result,
+      );
     }
   };
 
   const handleCompleteOAuth = async () => {
-    if (!environmentId || !oauthDialogConnector || !oauthCallbackUrl.trim() || completingOAuth) {
+    if (
+      !environmentId ||
+      oauthDialog?.kind !== "authorization_code" ||
+      !oauthCallbackUrl.trim() ||
+      completingOAuth
+    ) {
       return;
     }
+    const targetConnector = oauthDialog.connector;
     setCompletingOAuth(true);
     const result = await completeOAuth({
       environmentId,
       input: {
-        id: oauthDialogConnector.id,
+        id: targetConnector.id,
         callbackUrl: oauthCallbackUrl.trim(),
       },
     });
     setCompletingOAuth(false);
     if (result._tag === "Success") {
-      setOauthDialogConnector(null);
+      setOauthDialog(null);
       setOauthCallbackUrl("");
       refreshAllViews();
       toastManager.add({
         type: "success",
         title: gt("Connected {name}", { name: result.value.name }),
       });
+    } else {
+      reportCommandError(
+        gt("Could not complete sign-in for {name}", { name: targetConnector.name }),
+        result,
+      );
     }
   };
 
@@ -545,6 +1166,8 @@ export function CustomizeConnectorsPanel({
         type: "success",
         title: gt("Signed out of {name}", { name: connector.name }),
       });
+    } else {
+      reportCommandError(gt("Could not sign out of {name}", { name: connector.name }), result);
     }
   };
 
@@ -555,6 +1178,8 @@ export function CustomizeConnectorsPanel({
     setRefreshingAll(false);
     if (result._tag === "Success") {
       refreshAllViews();
+    } else {
+      reportCommandError(gt("Could not refresh connectors"), result);
     }
   };
 
@@ -573,6 +1198,8 @@ export function CustomizeConnectorsPanel({
           ? gt("Provider-native MCP servers isolated")
           : gt("Provider-native MCP servers allowed"),
       });
+    } else {
+      reportCommandError(gt("Could not update MCP isolation setting"), result);
     }
   };
 
@@ -597,6 +1224,7 @@ export function CustomizeConnectorsPanel({
     } else {
       setLocalCandidates([]);
       setSelectedLocalKeys([]);
+      reportCommandError(gt("Could not scan local CLI MCP configs"), result);
     }
   };
 
@@ -655,6 +1283,8 @@ export function CustomizeConnectorsPanel({
               ? gt("{count} skipped (already configured or unavailable).", { count: skippedCount })
               : undefined,
       });
+    } else {
+      reportCommandError(gt("Could not import local MCP connectors"), result);
     }
   };
 
@@ -694,24 +1324,168 @@ export function CustomizeConnectorsPanel({
     data: gt("Data"),
   };
 
+  const trustTierMeta = (
+    tier: McpRegistryTrustTier,
+  ): { readonly label: string; readonly variant: "secondary" | "info" | "outline" } => {
+    switch (tier) {
+      case "github_curated":
+        return { label: gt("GitHub"), variant: "secondary" };
+      case "domain_verified":
+        return { label: gt("Domain verified"), variant: "info" };
+      case "community_namespace":
+        return { label: gt("Community"), variant: "outline" };
+    }
+  };
+
+  const registrySourceLabel = (source: McpRegistrySource): string =>
+    source === "github" ? gt("GitHub MCP Registry") : gt("Official MCP Registry");
+
+  const installOptionLabel = (option: McpRegistryInstallOption): string => {
+    if (option.kind === "http") {
+      return option.transportType === "sse" ? gt("Remote SSE") : gt("Remote HTTP");
+    }
+    switch (option.registryType) {
+      case "npm":
+        return "npx (npm)";
+      case "pypi":
+        return "uvx (PyPI)";
+      case "oci":
+        return gt("Docker (OCI)");
+    }
+  };
+
+  const installOptionKey = (option: McpRegistryInstallOption): string =>
+    option.kind === "http"
+      ? `http:${option.transportType}:${option.urlTemplate}`
+      : `stdio:${option.registryType}:${option.packageIdentifier}:${option.packageVersion ?? ""}`;
+
+  const showRegistrySecurityWarning =
+    activeRegistryEntry !== null &&
+    (activeRegistryEntry.trustTier === "community_namespace" || connTransportKind === "stdio");
+
   return (
     <div data-testid="customize-connectors-panel" className="flex flex-col gap-9">
       <Dialog open={connectorDialogOpen} onOpenChange={setConnectorDialogOpen}>
         <DialogPopup className="max-w-lg">
           <DialogHeader>
-            <DialogTitle>
-              {editingConnectorId ? <T>Configure MCP connector</T> : <T>Add MCP connector</T>}
-            </DialogTitle>
-            <DialogDescription>
-              <T>
-                Connect once in AnyWork and share its tools and interactive MCP Apps across every
-                assistant automatically.
-              </T>
-            </DialogDescription>
+            <div className="flex items-center gap-3">
+              {connIconUrl || connDarkIconUrl || activeRegistryEntry ? (
+                <ConnectorIcon
+                  iconUrl={connIconUrl}
+                  darkIconUrl={connDarkIconUrl}
+                  transportKind={connTransportKind}
+                  size="sm"
+                />
+              ) : null}
+              <div className="min-w-0">
+                <DialogTitle>
+                  {editingConnectorId ? (
+                    <T>Configure MCP connector</T>
+                  ) : activeRegistryEntry ? (
+                    gt("Review and add {name}", { name: activeRegistryEntry.title })
+                  ) : (
+                    <T>Add MCP connector</T>
+                  )}
+                </DialogTitle>
+                <DialogDescription>
+                  {activeRegistryEntry ? (
+                    activeRegistryEntry.description || (
+                      <T>Verify source metadata and credentials before enabling this connector.</T>
+                    )
+                  ) : (
+                    <T>
+                      Connect once in AnyWork and share its tools and interactive MCP Apps across
+                      every assistant automatically.
+                    </T>
+                  )}
+                </DialogDescription>
+              </div>
+            </div>
           </DialogHeader>
           <DialogPanel>
             <div className="flex flex-col gap-3.5">
-              {!editingConnectorId ? (
+              {activeRegistryEntry ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/55 bg-card/70 px-3 py-2 text-xs">
+                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                    <Badge variant={trustTierMeta(activeRegistryEntry.trustTier).variant} size="sm">
+                      {trustTierMeta(activeRegistryEntry.trustTier).label}
+                    </Badge>
+                    <code className="truncate font-mono text-2xs text-foreground">
+                      {activeRegistryEntry.serverName}
+                    </code>
+                    <span className="text-2xs text-muted-foreground">
+                      {gt("v{version}", { version: activeRegistryEntry.version })}
+                    </span>
+                  </div>
+                  {activeRegistryEntry.repositoryUrl ? (
+                    <Button
+                      size="xs"
+                      variant="ghost-muted"
+                      render={
+                        <a
+                          href={activeRegistryEntry.repositoryUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        />
+                      }
+                    >
+                      <ExternalLinkIcon className="size-3" aria-hidden />
+                      <T>Source</T>
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {showRegistrySecurityWarning ? (
+                <Alert variant="warning">
+                  <AlertTriangleIcon className="size-4" aria-hidden />
+                  <AlertDescription>
+                    {connTransportKind === "stdio" &&
+                    activeRegistryEntry?.trustTier === "community_namespace" ? (
+                      <T>
+                        Community registry listings verify namespace ownership only and are not code
+                        audited. This local command will run on the host machine. Review the command
+                        and arguments before saving.
+                      </T>
+                    ) : connTransportKind === "stdio" ? (
+                      <T>
+                        This local stdio connector runs a subprocess on the host machine. Review the
+                        pinned package, command, and arguments before saving.
+                      </T>
+                    ) : (
+                      <T>
+                        Official MCP Registry listings verify namespace ownership only and are not
+                        code audited. Review the server URL and credentials before connecting.
+                      </T>
+                    )}
+                  </AlertDescription>
+                </Alert>
+              ) : null}
+
+              {activeRegistryEntry && activeRegistryEntry.installOptions.length > 1 ? (
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-xs font-medium text-foreground">
+                    <T>Install method</T>
+                  </span>
+                  <ToggleGroup
+                    value={[String(registryOptionIndex)]}
+                    onValueChange={(next) => {
+                      const rawIndex = next[0];
+                      if (rawIndex === undefined) return;
+                      const parsed = Number(rawIndex);
+                      if (Number.isInteger(parsed) && parsed >= 0) {
+                        applyRegistryInstallOption(activeRegistryEntry, parsed);
+                      }
+                    }}
+                  >
+                    {activeRegistryEntry.installOptions.map((option, index) => (
+                      <Toggle key={installOptionKey(option)} value={String(index)}>
+                        {installOptionLabel(option)}
+                      </Toggle>
+                    ))}
+                  </ToggleGroup>
+                </div>
+              ) : !editingConnectorId && !activeRegistryEntry ? (
                 <div className="flex flex-col gap-1.5">
                   <span className="text-xs font-medium text-foreground">
                     <T>Transport</T>
@@ -752,7 +1526,7 @@ export function CustomizeConnectorsPanel({
                   <Input
                     size="sm"
                     disabled={editingConnectorId !== null}
-                    value={editingConnectorId ?? (connId || slugifyId(connName, 48))}
+                    value={editingConnectorId ?? (connId || slugifyConnectorId(connName, 48))}
                     onChange={(event) => setConnId(event.target.value)}
                     placeholder={gt("e.g. notion")}
                   />
@@ -761,13 +1535,53 @@ export function CustomizeConnectorsPanel({
 
               {connTransportKind === "http" ? (
                 <>
+                  {activeHttpOption && activeHttpOption.urlVariables.length > 0 ? (
+                    <div className="flex flex-col gap-2.5 rounded-xl border border-border/55 bg-card/50 p-3">
+                      <span className="text-xs font-medium text-foreground">
+                        <T>URL parameters</T>
+                      </span>
+                      {activeHttpOption.urlVariables.map((field) => (
+                        <div key={field.name} className="flex flex-col gap-1">
+                          <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                            <code className="font-mono text-2xs">{`{${field.name}}`}</code>
+                            <Badge variant="outline" size="sm">
+                              <T>Required</T>
+                            </Badge>
+                          </label>
+                          <Input
+                            size="sm"
+                            type={field.isSecret ? "password" : "text"}
+                            value={urlVariableValues[field.name] ?? ""}
+                            onChange={(event) => {
+                              const nextValues = {
+                                ...urlVariableValues,
+                                [field.name]: event.target.value,
+                              };
+                              setUrlVariableValues(nextValues);
+                              setConnUrl(
+                                expandUrlTemplate(activeHttpOption.urlTemplate, nextValues).url,
+                              );
+                            }}
+                            placeholder={field.defaultValue || field.name}
+                          />
+                          {field.description ? (
+                            <p className="text-2xs text-muted-foreground">{field.description}</p>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+
                   <div className="flex flex-col gap-1.5">
                     <label className="text-xs font-medium text-foreground">
                       <T>Server URL</T>
                     </label>
                     <Input
                       size="sm"
-                      value={connUrl}
+                      readOnly={Boolean(
+                        activeHttpOption && activeHttpOption.urlVariables.length > 0,
+                      )}
+                      value={resolvedDialogUrl}
                       onChange={(event) => setConnUrl(event.target.value)}
                       placeholder="https://mcp.example.com/mcp"
                     />
@@ -811,8 +1625,14 @@ export function CustomizeConnectorsPanel({
 
                   {connAuthMode === "bearer" ? (
                     <div className="flex flex-col gap-1.5">
-                      <label className="text-xs font-medium text-foreground">
+                      <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                        <LockIcon className="size-3 text-muted-foreground" aria-hidden />
                         <T>Bearer token</T>
+                        {activeHttpOption?.bearerRequired ? (
+                          <Badge variant="outline" size="sm">
+                            <T>Required</T>
+                          </Badge>
+                        ) : null}
                       </label>
                       <Input
                         size="sm"
@@ -822,36 +1642,99 @@ export function CustomizeConnectorsPanel({
                         placeholder={
                           connBearerKeep
                             ? gt("Saved securely. Leave blank to keep existing token")
-                            : gt("Paste API token")
+                            : activeHttpOption?.bearerRequired === false
+                              ? gt("Optional API token (stored securely)")
+                              : gt("Paste API token (stored securely)")
                         }
                       />
+                      {activeHttpOption?.bearerDescription ? (
+                        <p className="text-2xs text-muted-foreground">
+                          {activeHttpOption.bearerDescription}
+                        </p>
+                      ) : null}
                     </div>
                   ) : null}
 
                   {connAuthMode === "oauth" ? (
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                      <div className="flex flex-col gap-1.5">
-                        <label className="text-xs font-medium text-foreground">
-                          <T>OAuth Client ID (optional)</T>
-                        </label>
-                        <Input
-                          size="sm"
-                          value={connOAuthClientId}
-                          onChange={(event) => setConnOAuthClientId(event.target.value)}
-                          placeholder={gt("Auto-register via DCR")}
-                        />
+                    <div className="flex flex-col gap-2">
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-xs font-medium text-foreground">
+                            <T>OAuth Client ID (optional)</T>
+                          </label>
+                          <Input
+                            size="sm"
+                            value={connOAuthClientId}
+                            onChange={(event) => setConnOAuthClientId(event.target.value)}
+                            placeholder={gt("Auto-register via DCR")}
+                          />
+                        </div>
+                        <div className="flex flex-col gap-1.5">
+                          <label className="text-xs font-medium text-foreground">
+                            <T>Scopes (optional)</T>
+                          </label>
+                          <Input
+                            size="sm"
+                            value={connOAuthScopes}
+                            onChange={(event) => setConnOAuthScopes(event.target.value)}
+                            placeholder={gt("e.g. read write")}
+                          />
+                        </div>
                       </div>
-                      <div className="flex flex-col gap-1.5">
-                        <label className="text-xs font-medium text-foreground">
-                          <T>Scopes (optional)</T>
-                        </label>
-                        <Input
-                          size="sm"
-                          value={connOAuthScopes}
-                          onChange={(event) => setConnOAuthScopes(event.target.value)}
-                          placeholder={gt("e.g. read write")}
-                        />
-                      </div>
+                      <p className="text-2xs text-muted-foreground">
+                        <T>
+                          Leave blank when the server supports Dynamic Client Registration. For
+                          servers using Device Flow without DCR (such as GitHub), enter a Client ID
+                          with Device Flow enabled.
+                        </T>
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {activeHttpOption && activeHttpOption.headers.length > 0 ? (
+                    <div className="flex flex-col gap-2.5 rounded-xl border border-border/55 bg-card/50 p-3">
+                      <span className="text-xs font-medium text-foreground">
+                        <T>Declared HTTP headers</T>
+                      </span>
+                      {activeHttpOption.headers.map((field) => (
+                        <div key={field.name} className="flex flex-col gap-1">
+                          <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                            {field.isSecret ? (
+                              <LockIcon className="size-3 text-muted-foreground" aria-hidden />
+                            ) : null}
+                            <code className="font-mono text-2xs">{field.name}</code>
+                            {field.isRequired ? (
+                              <Badge variant="outline" size="sm">
+                                <T>Required</T>
+                              </Badge>
+                            ) : null}
+                            {field.isSecret ? (
+                              <Badge variant="secondary" size="sm">
+                                <T>Secret</T>
+                              </Badge>
+                            ) : null}
+                          </label>
+                          <Input
+                            size="sm"
+                            type={field.isSecret ? "password" : "text"}
+                            value={registryHeaderValues[field.name] ?? ""}
+                            onChange={(event) =>
+                              setRegistryHeaderValues((current) => ({
+                                ...current,
+                                [field.name]: event.target.value,
+                              }))
+                            }
+                            placeholder={
+                              field.isSecret
+                                ? gt("Stored securely outside connectors.json")
+                                : (field.defaultValue ?? field.name)
+                            }
+                          />
+                          {field.description ? (
+                            <p className="text-2xs text-muted-foreground">{field.description}</p>
+                          ) : null}
+                        </div>
+                      ))}
                     </div>
                   ) : null}
 
@@ -869,6 +1752,16 @@ export function CustomizeConnectorsPanel({
                 </>
               ) : (
                 <>
+                  {activeStdioOption ? (
+                    <div className="flex flex-col gap-1 rounded-xl border border-border/55 bg-muted/40 px-3 py-2">
+                      <span className="text-2xs font-medium text-muted-foreground">
+                        <T>Command preview</T>
+                      </span>
+                      <code className="break-all font-mono text-xs text-foreground">
+                        {formatCommandPreview(connCommand.trim(), parseArgsLine(connArgsText))}
+                      </code>
+                    </div>
+                  ) : null}
                   <div className="flex flex-col gap-1.5">
                     <label className="text-xs font-medium text-foreground">
                       <T>Executable command</T>
@@ -902,6 +1795,52 @@ export function CustomizeConnectorsPanel({
                       placeholder="/Users/you/workspace"
                     />
                   </div>
+                  {activeStdioOption && activeStdioOption.envVars.length > 0 ? (
+                    <div className="flex flex-col gap-2.5 rounded-xl border border-border/55 bg-card/50 p-3">
+                      <span className="text-xs font-medium text-foreground">
+                        <T>Declared environment variables</T>
+                      </span>
+                      {activeStdioOption.envVars.map((field) => (
+                        <div key={field.name} className="flex flex-col gap-1">
+                          <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                            {field.isSecret ? (
+                              <LockIcon className="size-3 text-muted-foreground" aria-hidden />
+                            ) : null}
+                            <code className="font-mono text-2xs">{field.name}</code>
+                            {field.isRequired ? (
+                              <Badge variant="outline" size="sm">
+                                <T>Required</T>
+                              </Badge>
+                            ) : null}
+                            {field.isSecret ? (
+                              <Badge variant="secondary" size="sm">
+                                <T>Secret</T>
+                              </Badge>
+                            ) : null}
+                          </label>
+                          <Input
+                            size="sm"
+                            type={field.isSecret ? "password" : "text"}
+                            value={registryEnvValues[field.name] ?? ""}
+                            onChange={(event) =>
+                              setRegistryEnvValues((current) => ({
+                                ...current,
+                                [field.name]: event.target.value,
+                              }))
+                            }
+                            placeholder={
+                              field.isSecret
+                                ? gt("Stored securely outside connectors.json")
+                                : (field.defaultValue ?? field.name)
+                            }
+                          />
+                          {field.description ? (
+                            <p className="text-2xs text-muted-foreground">{field.description}</p>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
                   <div className="flex flex-col gap-1.5">
                     <label className="text-xs font-medium text-foreground">
                       <T>Environment variables (optional, KEY=VALUE per line)</T>
@@ -921,8 +1860,14 @@ export function CustomizeConnectorsPanel({
             <Button variant="outline" onClick={() => setConnectorDialogOpen(false)}>
               <T>Cancel</T>
             </Button>
-            <Button disabled={savingConnector} onClick={() => void handleSaveConnector()}>
-              {savingConnector ? <T>Connecting…</T> : <T>Save connector</T>}
+            <Button disabled={!canSubmitConnectorDialog} onClick={() => void handleSaveConnector()}>
+              {savingConnector ? (
+                <T>Connecting…</T>
+              ) : activeRegistryEntry ? (
+                <T>Confirm & add</T>
+              ) : (
+                <T>Save connector</T>
+              )}
             </Button>
           </DialogFooter>
         </DialogPopup>
@@ -938,16 +1883,47 @@ export function CustomizeConnectorsPanel({
           {inspectConnector ? (
             <>
               <DialogHeader>
-                <DialogTitle>{inspectConnector.name}</DialogTitle>
-                <DialogDescription>
-                  {inspectConnector.description ??
-                    (inspectConnector.transport.kind === "http"
-                      ? inspectConnector.transport.url
-                      : `${inspectConnector.transport.command} ${inspectConnector.transport.args.join(" ")}`)}
-                </DialogDescription>
+                <div className="flex items-center gap-3">
+                  <ConnectorIcon
+                    iconUrl={inspectConnector.iconUrl}
+                    darkIconUrl={inspectConnector.darkIconUrl}
+                    transportKind={inspectConnector.transport.kind}
+                    size="sm"
+                  />
+                  <div className="min-w-0">
+                    <DialogTitle>{inspectConnector.name}</DialogTitle>
+                    <DialogDescription>
+                      {inspectConnector.description ??
+                        (inspectConnector.transport.kind === "http"
+                          ? inspectConnector.transport.url
+                          : `${inspectConnector.transport.command} ${inspectConnector.transport.args.join(" ")}`)}
+                    </DialogDescription>
+                  </div>
+                </div>
               </DialogHeader>
               <DialogPanel>
                 <div className="flex flex-col gap-3">
+                  {inspectConnector.registryServerName ? (
+                    <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border/55 bg-card/70 px-3 py-2 text-2xs text-muted-foreground">
+                      <span>
+                        {inspectConnector.registrySource
+                          ? registrySourceLabel(inspectConnector.registrySource)
+                          : gt("MCP Registry")}
+                      </span>
+                      <span aria-hidden>·</span>
+                      <code className="truncate font-mono text-foreground">
+                        {inspectConnector.registryServerName}
+                      </code>
+                      {inspectConnector.registryVersion ? (
+                        <>
+                          <span aria-hidden>·</span>
+                          <span>
+                            {gt("v{version}", { version: inspectConnector.registryVersion })}
+                          </span>
+                        </>
+                      ) : null}
+                    </div>
+                  ) : null}
                   {inspectConnector.errorMessage ? (
                     <Alert variant="error">
                       <AlertDescription>{inspectConnector.errorMessage}</AlertDescription>
@@ -1046,51 +2022,177 @@ export function CustomizeConnectorsPanel({
       </Dialog>
 
       <Dialog
-        open={oauthDialogConnector !== null}
+        open={oauthDialog !== null}
         onOpenChange={(open) => {
-          if (!open) setOauthDialogConnector(null);
+          if (!open) {
+            clearCopiedDeviceCode();
+            setOauthDialog(null);
+          }
         }}
       >
         <DialogPopup className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>
-              {oauthDialogConnector
-                ? gt("Finish signing in to {name}", { name: oauthDialogConnector.name })
-                : gt("Finish OAuth sign-in")}
-            </DialogTitle>
-            <DialogDescription>
-              <T>
-                On this computer, sign-in completes automatically after you approve in the browser.
-                If connecting remotely and the redirect could not reach this server, paste the final
-                callback URL below.
-              </T>
-            </DialogDescription>
-          </DialogHeader>
-          <DialogPanel>
-            <Input
-              size="sm"
-              value={oauthCallbackUrl}
-              onChange={(event) => setOauthCallbackUrl(event.target.value)}
-              placeholder="http://127.0.0.1:3774/oauth/mcp-connector/callback?code=...&state=..."
-            />
-          </DialogPanel>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => {
-                setOauthDialogConnector(null);
-                refreshAllViews();
-              }}
-            >
-              <T>Done / Refresh</T>
-            </Button>
-            <Button
-              disabled={completingOAuth || !oauthCallbackUrl.trim()}
-              onClick={() => void handleCompleteOAuth()}
-            >
-              {completingOAuth ? <T>Completing…</T> : <T>Complete sign-in</T>}
-            </Button>
-          </DialogFooter>
+          {oauthDialog?.kind === "device_code" ? (
+            <>
+              <DialogHeader>
+                <DialogTitle>
+                  {gt("Sign in to {name}", { name: oauthDialog.connector.name })}
+                </DialogTitle>
+                <DialogDescription>
+                  <T>
+                    Enter this one-time code in your browser to approve access. The server finishes
+                    signing in automatically even if you close this dialog.
+                  </T>
+                </DialogDescription>
+              </DialogHeader>
+              <DialogPanel>
+                <div className="flex flex-col gap-3">
+                  <div className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/75 px-3.5 py-3">
+                    <code className="select-all font-mono text-lg font-semibold tracking-widest text-foreground">
+                      {oauthDialog.userCode}
+                    </code>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => void handleCopyDeviceCode(oauthDialog.userCode)}
+                    >
+                      {copiedDeviceCode ? (
+                        <>
+                          <CheckIcon className="size-3.5" aria-hidden />
+                          <T>Copied</T>
+                        </>
+                      ) : (
+                        <>
+                          <CopyIcon className="size-3.5" aria-hidden />
+                          <T>Copy code</T>
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                  <p className="truncate font-mono text-2xs text-muted-foreground">
+                    {oauthDialog.verificationUri}
+                  </p>
+                  {oauthDialog.errorMessage ? (
+                    <Alert variant="error">
+                      <AlertTriangleIcon className="size-4" aria-hidden />
+                      <AlertDescription>{oauthDialog.errorMessage}</AlertDescription>
+                    </Alert>
+                  ) : oauthDialog.waiting ? (
+                    <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <Loader2Icon className="size-3.5 animate-spin" aria-hidden />
+                      <span>
+                        <T>Waiting for browser approval…</T>
+                      </span>
+                    </div>
+                  ) : null}
+                </div>
+              </DialogPanel>
+              <DialogFooter>
+                {oauthDialog.waiting ? (
+                  <Button
+                    variant="outline"
+                    disabled={cancellingOAuth}
+                    onClick={() => void handleCancelDeviceOAuth()}
+                  >
+                    {cancellingOAuth ? <T>Cancelling…</T> : <T>Cancel sign-in</T>}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="outline"
+                    onClick={() => {
+                      clearCopiedDeviceCode();
+                      setOauthDialog(null);
+                    }}
+                  >
+                    <T>Close</T>
+                  </Button>
+                )}
+                {oauthDialog.errorMessage ? (
+                  <Button
+                    disabled={startingOAuthId !== null}
+                    onClick={() => void handleStartOAuth(oauthDialog.connector)}
+                  >
+                    <KeyRoundIcon className="size-3.5" aria-hidden />
+                    <T>Try again</T>
+                  </Button>
+                ) : (
+                  <Button
+                    render={
+                      <a
+                        href={oauthDialog.authorizationUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      />
+                    }
+                  >
+                    <ExternalLinkIcon className="size-3.5" aria-hidden />
+                    <T>Open sign-in page</T>
+                  </Button>
+                )}
+              </DialogFooter>
+            </>
+          ) : (
+            <>
+              <DialogHeader>
+                <DialogTitle>
+                  {oauthDialog
+                    ? gt("Finish signing in to {name}", { name: oauthDialog.connector.name })
+                    : gt("Finish OAuth sign-in")}
+                </DialogTitle>
+                <DialogDescription>
+                  <T>
+                    On this computer, sign-in completes automatically after you approve in the
+                    browser. If connecting remotely and the redirect could not reach this server,
+                    paste the final callback URL below.
+                  </T>
+                </DialogDescription>
+              </DialogHeader>
+              <DialogPanel>
+                <div className="flex flex-col gap-2.5">
+                  {oauthDialog ? (
+                    <div>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        render={
+                          <a
+                            href={oauthDialog.authorizationUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          />
+                        }
+                      >
+                        <ExternalLinkIcon className="size-3.5" aria-hidden />
+                        <T>Open sign-in page</T>
+                      </Button>
+                    </div>
+                  ) : null}
+                  <Input
+                    size="sm"
+                    value={oauthCallbackUrl}
+                    onChange={(event) => setOauthCallbackUrl(event.target.value)}
+                    placeholder="http://127.0.0.1:3774/oauth/mcp-connector/callback?code=...&state=..."
+                  />
+                </div>
+              </DialogPanel>
+              <DialogFooter>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    setOauthDialog(null);
+                    refreshAllViews();
+                  }}
+                >
+                  <T>Done / Refresh</T>
+                </Button>
+                <Button
+                  disabled={completingOAuth || !oauthCallbackUrl.trim()}
+                  onClick={() => void handleCompleteOAuth()}
+                >
+                  {completingOAuth ? <T>Completing…</T> : <T>Complete sign-in</T>}
+                </Button>
+              </DialogFooter>
+            </>
+          )}
         </DialogPopup>
       </Dialog>
 
@@ -1319,13 +2421,11 @@ export function CustomizeConnectorsPanel({
                     onClick={() => setInspectConnector(connector)}
                     className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
                   >
-                    <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-border/50 bg-card text-foreground/80">
-                      {connector.transport.kind === "stdio" ? (
-                        <TerminalIcon className="size-4.5" aria-hidden />
-                      ) : (
-                        <PlugIcon className="size-4.5" aria-hidden />
-                      )}
-                    </span>
+                    <ConnectorIcon
+                      iconUrl={connector.iconUrl}
+                      darkIconUrl={connector.darkIconUrl}
+                      transportKind={connector.transport.kind}
+                    />
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="truncate text-sm font-medium text-foreground">
@@ -1374,10 +2474,17 @@ export function CustomizeConnectorsPanel({
                       <Button
                         size="xs"
                         variant="secondary"
+                        disabled={startingOAuthId !== null}
                         onClick={() => void handleStartOAuth(connector)}
                       >
-                        <KeyRoundIcon className="size-3.5" aria-hidden />
-                        {oauthConnected || connector.oauthState?.expired ? (
+                        {startingOAuthId === connector.id ? (
+                          <Loader2Icon className="size-3.5 animate-spin" aria-hidden />
+                        ) : (
+                          <KeyRoundIcon className="size-3.5" aria-hidden />
+                        )}
+                        {startingOAuthId === connector.id ? (
+                          <T>Starting…</T>
+                        ) : oauthConnected || connector.oauthState?.expired ? (
                           <T>Reconnect</T>
                         ) : (
                           <T>Sign in</T>
@@ -1429,67 +2536,451 @@ export function CustomizeConnectorsPanel({
         )}
       </WorkSection>
 
-      <WorkSection title={<T>Official remote MCP catalog</T>} surface="plain">
-        <div className="grid grid-cols-1 gap-x-6 gap-y-2 border-t border-border/50 pt-3 md:grid-cols-2">
-          {filteredCatalog.map((entry) => {
-            const configuredConnector = connectorsById.get(entry.id);
-            return (
-              <div
-                key={entry.id}
-                className="flex min-w-0 items-center gap-3.5 rounded-2xl px-3 py-3 transition-colors hover:bg-accent/45"
-              >
-                <span className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-border/50 bg-card text-foreground/80">
-                  <PlugIcon className="size-4.5" aria-hidden />
-                </span>
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate text-sm font-medium text-foreground">
-                      {entry.name}
-                    </span>
-                    <Badge variant="secondary" size="sm">
-                      {categoryLabels[entry.category]}
-                    </Badge>
-                    {entry.supportsMcpApps ? (
-                      <Badge variant="info" size="sm">
-                        <T>MCP Apps</T>
-                      </Badge>
-                    ) : null}
-                  </div>
-                  <p className="line-clamp-1 text-xs text-muted-foreground">{entry.description}</p>
-                </div>
-                <div className="flex shrink-0 items-center gap-1.5">
+      <WorkSection
+        title={<T>MCP marketplace</T>}
+        surface="plain"
+        headerAction={
+          <Button
+            size="sm"
+            variant="ghost-muted"
+            disabled={
+              !environmentId ||
+              registryLoading ||
+              (marketplaceSource === "official" &&
+                queryCharCount < OFFICIAL_REGISTRY_MIN_QUERY_CHARS)
+            }
+            onClick={() => void handleRefreshMarketplace()}
+          >
+            <RefreshCwIcon
+              className={cn("size-3.5", registryLoading && "animate-spin")}
+              aria-hidden
+            />
+            <T>Refresh</T>
+          </Button>
+        }
+      >
+        <div className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <ToggleGroup
+              value={[marketplaceSource]}
+              onValueChange={(next) => {
+                const first = next[0];
+                if (first === "github" || first === "official") {
+                  handleSelectMarketplaceSource(first);
+                }
+              }}
+            >
+              <Toggle value="github">
+                <T>Featured</T>
+              </Toggle>
+              <Toggle value="official">
+                <T>Community</T>
+              </Toggle>
+            </ToggleGroup>
+
+            <ToggleGroup
+              value={[transportFilter]}
+              onValueChange={(next) => {
+                const first = next[0];
+                if (first === "all" || first === "remote" || first === "local") {
+                  handleSelectTransportFilter(first);
+                }
+              }}
+            >
+              <Toggle value="all">
+                <T>All</T>
+              </Toggle>
+              <Toggle value="remote">
+                <T>Remote</T>
+              </Toggle>
+              <Toggle value="local">
+                <T>Local</T>
+              </Toggle>
+            </ToggleGroup>
+          </div>
+
+          {marketplaceSource === "github" && registryStale && registryWarning ? (
+            <Alert variant="warning">
+              <AlertTriangleIcon className="size-4" aria-hidden />
+              <AlertDescription>
+                {registryWarning === "rate_limited" ? (
+                  <T>
+                    GitHub MCP Registry rate limit reached. Showing cached results and built-in
+                    official connectors.
+                  </T>
+                ) : (
+                  <T>
+                    GitHub MCP Registry is temporarily unreachable. Showing cached results and
+                    built-in official connectors.
+                  </T>
+                )}
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
+          {marketplaceSource === "github" && registryError ? (
+            <Alert variant="info">
+              <GlobeIcon className="size-4" aria-hidden />
+              <AlertDescription>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <T>
+                      Could not load online GitHub MCP Registry. Built-in official remote connectors
+                      remain available offline.
+                    </T>
+                  </span>
                   <Button
-                    size="icon-sm"
-                    variant="ghost-muted"
-                    aria-label={gt("Open documentation")}
-                    render={<a href={entry.docsUrl} target="_blank" rel="noopener noreferrer" />}
+                    size="xs"
+                    variant="outline"
+                    onClick={() => void handleRefreshMarketplace()}
                   >
-                    <ExternalLinkIcon className="size-3.5" aria-hidden />
+                    <T>Retry</T>
                   </Button>
-                  {configuredConnector ? (
-                    <Button
-                      size="sm"
-                      variant="ghost-muted"
-                      onClick={() => setInspectConnector(configuredConnector)}
-                    >
-                      <CheckIcon className="size-3.5 text-success" aria-hidden />
-                      {gt("Added")}
-                    </Button>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={!canManage}
-                      onClick={() => openNewConnectorDialog(entry)}
-                    >
-                      <PlusIcon className="size-3.5" aria-hidden />
-                      <T>Add</T>
-                    </Button>
-                  )}
                 </div>
+              </AlertDescription>
+            </Alert>
+          ) : null}
+
+          {marketplaceSource === "github" && visibleBuiltinCatalog.length > 0 ? (
+            <div className="flex flex-col gap-2 border-t border-border/50 pt-3">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <span className="text-xs font-medium text-muted-foreground">
+                  {gt("Built-in official ({count})", { count: filteredCatalog.length })}
+                </span>
+                {normalizedQuery.length === 0 &&
+                registryError === null &&
+                filteredCatalog.length > COLLAPSED_BUILTIN_COUNT ? (
+                  <Button
+                    size="xs"
+                    variant="ghost-muted"
+                    onClick={() => setShowAllBuiltin((current) => !current)}
+                  >
+                    {showAllBuiltin ? (
+                      <>
+                        <ChevronUpIcon className="size-3.5" aria-hidden />
+                        <T>Show fewer</T>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDownIcon className="size-3.5" aria-hidden />
+                        {gt("Show all {count}", { count: filteredCatalog.length })}
+                      </>
+                    )}
+                  </Button>
+                ) : null}
               </div>
-            );
-          })}
+              <div className="grid grid-cols-1 gap-x-6 gap-y-2 md:grid-cols-2">
+                {visibleBuiltinCatalog.map((entry) => {
+                  const configuredConnector = matchInstalledCatalogConnector(entry, connectors);
+                  return (
+                    <div
+                      key={entry.id}
+                      className="flex min-w-0 items-center gap-3.5 rounded-2xl px-3 py-3 transition-colors hover:bg-accent/45"
+                    >
+                      <ConnectorIcon
+                        iconUrl={entry.iconUrl}
+                        darkIconUrl={entry.darkIconUrl}
+                        transportKind="http"
+                      />
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-sm font-medium text-foreground">
+                            {entry.name}
+                          </span>
+                          <Badge variant="secondary" size="sm">
+                            {categoryLabels[entry.category]}
+                          </Badge>
+                          {entry.supportsMcpApps ? (
+                            <Badge variant="info" size="sm">
+                              <T>MCP Apps</T>
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <p className="line-clamp-1 text-xs text-muted-foreground">
+                          {entry.description}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <Button
+                          size="icon-sm"
+                          variant="ghost-muted"
+                          aria-label={gt("Open documentation")}
+                          render={
+                            <a href={entry.docsUrl} target="_blank" rel="noopener noreferrer" />
+                          }
+                        >
+                          <ExternalLinkIcon className="size-3.5" aria-hidden />
+                        </Button>
+                        {configuredConnector ? (
+                          <Button
+                            size="sm"
+                            variant="ghost-muted"
+                            onClick={() => setInspectConnector(configuredConnector)}
+                          >
+                            <CheckIcon className="size-3.5 text-success" aria-hidden />
+                            {gt("Added")}
+                          </Button>
+                        ) : (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={!canManage}
+                            onClick={() => openNewConnectorDialog(entry)}
+                          >
+                            <PlusIcon className="size-3.5" aria-hidden />
+                            <T>Add</T>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
+          {officialAwaitingQuery ? (
+            <div className="border-t border-border/50 pt-4">
+              <Empty size="compact">
+                <EmptyMedia variant="icon">
+                  <SearchIcon />
+                </EmptyMedia>
+                <EmptyHeader className="max-w-md">
+                  <EmptyTitle>
+                    <T>Search the Official MCP Registry</T>
+                  </EmptyTitle>
+                  <EmptyDescription>
+                    <T>
+                      Browse tens of thousands of community-published MCP servers (latest versions
+                      only). Type at least 3 characters in the search bar above to query.
+                    </T>
+                  </EmptyDescription>
+                </EmptyHeader>
+                {onQueryChange ? (
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-1.5">
+                    {COMMUNITY_SUGGESTIONS.map((term) => (
+                      <Button
+                        key={term}
+                        size="xs"
+                        variant="outline"
+                        onClick={() => onQueryChange(term)}
+                      >
+                        {term}
+                      </Button>
+                    ))}
+                  </div>
+                ) : null}
+              </Empty>
+            </div>
+          ) : officialNeedsMoreChars ? (
+            <div className="border-t border-border/50 pt-4">
+              <Empty size="compact">
+                <EmptyMedia variant="icon">
+                  <SearchIcon />
+                </EmptyMedia>
+                <EmptyHeader className="max-w-md">
+                  <EmptyTitle>
+                    <T>Keep typing to search</T>
+                  </EmptyTitle>
+                  <EmptyDescription>
+                    <T>Enter at least 3 characters to search the Official MCP Registry.</T>
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            </div>
+          ) : marketplaceSource === "official" && registryError ? (
+            <Alert variant="error">
+              <AlertTriangleIcon className="size-4" aria-hidden />
+              <AlertDescription>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <T>Could not query the Official MCP Registry. Check your network and retry.</T>
+                  </span>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => void handleRefreshMarketplace()}
+                  >
+                    <T>Retry</T>
+                  </Button>
+                </div>
+              </AlertDescription>
+            </Alert>
+          ) : marketplaceSource === "github" && registryError !== null ? null : (
+            <div className="flex flex-col gap-2 border-t border-border/50 pt-3">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <span className="text-xs font-medium text-muted-foreground">
+                  {marketplaceSource === "github"
+                    ? registryTotalCount !== undefined
+                      ? gt("GitHub MCP Registry ({count} servers · sorted by stars)", {
+                          count: registryTotalCount,
+                        })
+                      : gt("GitHub MCP Registry")
+                    : gt("Official MCP Registry results")}
+                </span>
+                {registryLoading ? (
+                  <span className="text-2xs text-muted-foreground">
+                    <T>Loading…</T>
+                  </span>
+                ) : null}
+              </div>
+
+              {dedupedRegistryEntries.length > 0 ? (
+                <>
+                  <div className="grid grid-cols-1 gap-x-6 gap-y-2 md:grid-cols-2">
+                    {dedupedRegistryEntries.map((entry) => {
+                      const configuredConnector = matchInstalledRegistryConnector(
+                        entry,
+                        connectors,
+                      );
+                      const docsUrl = primaryRegistryDocsUrl(entry);
+                      const tier = trustTierMeta(entry.trustTier);
+                      const primaryKind = entry.hasRemote ? "http" : "stdio";
+                      return (
+                        <div
+                          key={`${entry.source}:${entry.serverName}`}
+                          className="flex min-w-0 items-center gap-3.5 rounded-2xl px-3 py-3 transition-colors hover:bg-accent/45"
+                        >
+                          <ConnectorIcon
+                            iconUrl={entry.iconUrl}
+                            darkIconUrl={entry.darkIconUrl}
+                            transportKind={primaryKind}
+                          />
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-sm font-medium text-foreground">
+                                {entry.title}
+                              </span>
+                              <Badge variant={tier.variant} size="sm">
+                                {tier.label}
+                              </Badge>
+                              <Badge variant="outline" size="sm">
+                                {entry.hasRemote && entry.hasLocal ? (
+                                  <T>Remote · Local</T>
+                                ) : entry.hasRemote ? (
+                                  <T>Remote</T>
+                                ) : (
+                                  <T>Local</T>
+                                )}
+                              </Badge>
+                              {entry.stargazerCount !== undefined && entry.stargazerCount > 0 ? (
+                                <span className="inline-flex shrink-0 items-center gap-0.5 text-2xs text-muted-foreground tabular-nums">
+                                  <StarIcon className="size-3" aria-hidden />
+                                  {formatCompactStarCount(entry.stargazerCount)}
+                                </span>
+                              ) : null}
+                            </div>
+                            <p className="line-clamp-1 text-xs text-muted-foreground">
+                              {entry.description || entry.serverName}
+                            </p>
+                            <p className="truncate font-mono text-2xs text-muted-foreground/75">
+                              {gt("{name} · v{version}", {
+                                name: entry.serverName,
+                                version: entry.version,
+                              })}
+                            </p>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {docsUrl ? (
+                              <Button
+                                size="icon-sm"
+                                variant="ghost-muted"
+                                aria-label={gt("Open documentation")}
+                                render={
+                                  <a href={docsUrl} target="_blank" rel="noopener noreferrer" />
+                                }
+                              >
+                                <ExternalLinkIcon className="size-3.5" aria-hidden />
+                              </Button>
+                            ) : null}
+                            {configuredConnector ? (
+                              <Button
+                                size="sm"
+                                variant="ghost-muted"
+                                onClick={() => setInspectConnector(configuredConnector)}
+                              >
+                                <CheckIcon className="size-3.5 text-success" aria-hidden />
+                                {gt("Added")}
+                              </Button>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={!canManage}
+                                onClick={() => openRegistryConnectorDialog(entry)}
+                              >
+                                <PlusIcon className="size-3.5" aria-hidden />
+                                <T>Add</T>
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {registryNextCursor ? (
+                    <div className="flex items-center justify-center pt-3">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={registryLoadingMore || registryLoading}
+                        onClick={() => void handleLoadMoreRegistry()}
+                      >
+                        {registryLoadingMore ? (
+                          <T>Loading more…</T>
+                        ) : registryTotalCount !== undefined ? (
+                          gt("Load more ({shown} / {total})", {
+                            shown: registryEntries.length,
+                            total: registryTotalCount,
+                          })
+                        ) : (
+                          <T>Load more</T>
+                        )}
+                      </Button>
+                    </div>
+                  ) : null}
+                </>
+              ) : registryHasFetched && !registryLoading && visibleBuiltinCatalog.length === 0 ? (
+                <Empty size="compact">
+                  <EmptyMedia variant="icon">
+                    <PlugIcon />
+                  </EmptyMedia>
+                  <EmptyHeader className="max-w-md">
+                    <EmptyTitle>
+                      <T>No matching MCP servers</T>
+                    </EmptyTitle>
+                    <EmptyDescription>
+                      {marketplaceSource === "github" ? (
+                        <T>
+                          No featured connectors matched your search. Try searching the broader
+                          Official MCP Registry or add a custom server.
+                        </T>
+                      ) : (
+                        <T>
+                          No servers in the Official MCP Registry matched your keyword and transport
+                          filter.
+                        </T>
+                      )}
+                    </EmptyDescription>
+                  </EmptyHeader>
+                  {marketplaceSource === "github" &&
+                  queryCharCount >= OFFICIAL_REGISTRY_MIN_QUERY_CHARS ? (
+                    <div className="mt-3">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => handleSelectMarketplaceSource("official")}
+                      >
+                        <SearchIcon className="size-3.5" aria-hidden />
+                        {gt('Search "{query}" in Community Registry', { query: trimmedQuery })}
+                      </Button>
+                    </div>
+                  ) : null}
+                </Empty>
+              ) : null}
+            </div>
+          )}
         </div>
       </WorkSection>
     </div>

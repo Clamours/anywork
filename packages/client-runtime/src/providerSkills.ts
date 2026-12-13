@@ -8,16 +8,16 @@ import {
   type ServerProviderSkill,
   type ServerProviderSlashCommand,
 } from "@t3tools/contracts";
+import {
+  resolveProviderSkillSourceKind,
+  type ProviderSkillSourceKind,
+} from "@t3tools/shared/inlineSkills";
 import { Atom } from "effect/reactivity";
 
 import { deadlineStore } from "./clock.ts";
 import { type AtomCommand, runAtomCommand } from "./state/runtime.ts";
 
-export type ProviderSkillSourceKind = "app" | "repo" | "project" | "personal" | "system" | "other";
-
-function normalizePathSeparators(pathValue: string): string {
-  return pathValue.replaceAll("\\", "/");
-}
+export { resolveProviderSkillSourceKind, type ProviderSkillSourceKind };
 
 export function dedupeProviderSkillsByName(
   skills: ReadonlyArray<ServerProviderSkill>,
@@ -58,36 +58,6 @@ export function getProviderSlashCommandsForSlashMenu(
 ): ServerProviderSlashCommand[] {
   const skillNames = new Set(visibleSkills.map((skill) => skill.name.trim().toLowerCase()));
   return slashCommands.filter((command) => !skillNames.has(command.name.trim().toLowerCase()));
-}
-
-export function resolveProviderSkillSourceKind(
-  skill: Pick<ServerProviderSkill, "path" | "scope">,
-): ProviderSkillSourceKind {
-  const normalizedPath = normalizePathSeparators(skill.path);
-  if (normalizedPath.includes("/.codex/plugins/") || normalizedPath.includes("/.agents/plugins/")) {
-    return "app";
-  }
-
-  const normalizedScope = skill.scope?.trim().toLowerCase();
-  switch (normalizedScope) {
-    case "repo":
-    case "repository":
-      return "repo";
-    case "project":
-    case "workspace":
-    case "local":
-      return "project";
-    case "user":
-    case "personal":
-      return "personal";
-    case "system":
-      return "system";
-    case undefined:
-    case "":
-      return "other";
-    default:
-      return "other";
-  }
 }
 
 function resolveProviderWorkspaceSnapshot(

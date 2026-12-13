@@ -194,8 +194,8 @@ function parseSseBlock(rawBlock: string): { readonly event: string; readonly dat
 const connectLegacySseUpstreamMcp = Effect.fn("McpUpstreamClient.connectLegacySse")(function* (
   options: HttpUpstreamMcpOptions,
 ): Effect.fn.Return<UpstreamMcpSession, PluginError | UpstreamMcpUnauthorizedError, Scope.Scope> {
-  // @effect-diagnostics-next-line globalFetchInEffect:off -- Optional test fetch injection mirrors AcpMcpStdioBridge.
   const fetchImpl = options.fetchImplementation ?? fetch;
+  // @effect-diagnostics-next-line abortControllerInEffect:off -- SSE GET stream outlives the initial fetch and is aborted on Scope close.
   const abortController = new AbortController();
   yield* Effect.addFinalizer(() => Effect.sync(() => abortController.abort()));
 
@@ -320,14 +320,8 @@ const connectLegacySseUpstreamMcp = Effect.fn("McpUpstreamClient.connectLegacySs
     if (!trimmedData) return;
 
     if (event === "endpoint") {
-      try {
-        const resolved = new URL(trimmedData, options.url);
-        if (resolved.protocol === "http:" || resolved.protocol === "https:") {
-          const endpointUrl = resolved.toString();
-          yield* Ref.set(postEndpointRef, endpointUrl);
-          yield* Deferred.succeed(endpointDeferred, endpointUrl).pipe(Effect.ignore);
-        }
-      } catch {
+      const resolved = URL.parse(trimmedData, options.url);
+      if (resolved === null) {
         yield* Deferred.fail(
           endpointDeferred,
           new PluginError({
@@ -335,6 +329,12 @@ const connectLegacySseUpstreamMcp = Effect.fn("McpUpstreamClient.connectLegacySs
             message: `Invalid SSE endpoint URL advertised by upstream MCP server: '${trimmedData}'.`,
           }),
         ).pipe(Effect.ignore);
+        return;
+      }
+      if (resolved.protocol === "http:" || resolved.protocol === "https:") {
+        const endpointUrl = resolved.toString();
+        yield* Ref.set(postEndpointRef, endpointUrl);
+        yield* Deferred.succeed(endpointDeferred, endpointUrl).pipe(Effect.ignore);
       }
       return;
     }
@@ -581,7 +581,6 @@ const connectLegacySseUpstreamMcp = Effect.fn("McpUpstreamClient.connectLegacySs
 export const connectHttpUpstreamMcp = Effect.fn("McpUpstreamClient.connectHttp")(function* (
   options: HttpUpstreamMcpOptions,
 ): Effect.fn.Return<UpstreamMcpSession, PluginError | UpstreamMcpUnauthorizedError, Scope.Scope> {
-  // @effect-diagnostics-next-line globalFetchInEffect:off -- Optional test fetch injection mirrors AcpMcpStdioBridge.
   const fetchImpl = options.fetchImplementation ?? fetch;
   let sessionId: string | null = null;
   let protocolVersion: string = PROTOCOL_VERSIONS[0];

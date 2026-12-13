@@ -1,11 +1,21 @@
-import type {
-  EnvironmentId,
-  ManagedSkillSummary,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  ServerProvider,
-  ServerProviderSkill,
+import {
+  DEFAULT_MODEL_BY_PROVIDER,
+  INSTALL_SKILL_SLUG,
+  formatExclusiveSkillGroupKey,
+  formatSharedSkillGroupKey,
+  type EnvironmentId,
+  type ManagedSkillScope,
+  type ManagedSkillSourceKind,
+  type ManagedSkillSummary,
+  type ModelSelection,
+  type ProviderDriverKind,
+  type ProviderInstanceId,
+  type ServerProvider,
+  type ServerProviderSkill,
+  type SkillGroupCatalog,
 } from "@t3tools/contracts";
+
+export { INSTALL_SKILL_SLUG, formatExclusiveSkillGroupKey, formatSharedSkillGroupKey };
 
 import {
   isProviderSkillUserInvocable,
@@ -16,8 +26,8 @@ import {
 const CUSTOMIZE_TABS = ["connectors", "skills"] as const;
 export type CustomizeTab = (typeof CUSTOMIZE_TABS)[number];
 
-export type SkillScopeFilter = "all" | "space" | "personal" | "builtin";
-export type SkillScopeBucket = Exclude<SkillScopeFilter, "all">;
+export type SkillScopeFilter = "all" | "anywork" | "user";
+export type SkillScopeBucket = "space" | "personal" | "provider";
 
 export interface CustomizeSkillProviderSource {
   readonly environmentId: EnvironmentId;
@@ -49,18 +59,38 @@ export interface ReconciledDiscoveredSkill {
   readonly skill: ServerProviderSkill;
   readonly primaryProvider: ReconciledProviderRef;
   readonly providers: ReadonlyArray<ReconciledProviderRef>;
+  readonly paths: ReadonlyArray<string>;
+  /** Set when the skill is a provider built-in/plugin skill restricted to that provider instance. */
+  readonly exclusiveProvider: ReconciledProviderRef | null;
+}
+
+export interface ReconciledProviderSkillGroup {
+  readonly key: string;
+  readonly provider: ReconciledProviderRef;
+  readonly skills: ReadonlyArray<ReconciledDiscoveredSkill>;
 }
 
 export interface ReconciledCustomizeSkills {
-  readonly managed: ReadonlyArray<ReconciledManagedSkill>;
-  readonly discovered: ReadonlyArray<ReconciledDiscoveredSkill>;
+  /** Bundled skills supplied directly by AnyWork (e.g. managed Office runtime skills). */
+  readonly anywork: ReadonlyArray<ReconciledManagedSkill>;
+  /** User-created skills and imported plugin packages managed by AnyWork. */
+  readonly userManaged: ReadonlyArray<ReconciledManagedSkill>;
+  /** User-installed personal and project skills discovered from local agent skill folders. */
+  readonly userDiscovered: ReadonlyArray<ReconciledDiscoveredSkill>;
+  /** Provider-specific built-in/plugin skills that can only run in their owning provider. */
+  readonly providerExclusive: ReadonlyArray<ReconciledDiscoveredSkill>;
+  /** `providerExclusive` grouped separately per provider instance. */
+  readonly providerExclusiveGroups: ReadonlyArray<ReconciledProviderSkillGroup>;
   readonly providerDisplayNames: ReadonlyArray<string>;
   readonly scopeCounts: Readonly<Record<SkillScopeFilter, number>>;
 }
 
 export interface FilteredCustomizeSkills {
-  readonly managed: ReadonlyArray<ReconciledManagedSkill>;
-  readonly discovered: ReadonlyArray<ReconciledDiscoveredSkill>;
+  readonly anywork: ReadonlyArray<ReconciledManagedSkill>;
+  readonly userManaged: ReadonlyArray<ReconciledManagedSkill>;
+  readonly userDiscovered: ReadonlyArray<ReconciledDiscoveredSkill>;
+  readonly providerExclusive: ReadonlyArray<ReconciledDiscoveredSkill>;
+  readonly providerExclusiveGroups: ReadonlyArray<ReconciledProviderSkillGroup>;
   readonly totalCount: number;
 }
 
@@ -87,8 +117,8 @@ function isInternalDevProvider(provider: {
 
 export function normalizeSkillScopeBucket(sourceKind: ProviderSkillSourceKind): SkillScopeBucket {
   if (sourceKind === "repo" || sourceKind === "project") return "space";
-  if (sourceKind === "personal") return "personal";
-  return "builtin";
+  if (sourceKind === "app" || sourceKind === "system") return "provider";
+  return "personal";
 }
 
 const SKILL_ACRONYMS = new Map<string, string>([
@@ -217,10 +247,43 @@ export function buildSkillMarkdown(input: {
   return `${frontmatterLines.join("\n")}\n\n# ${safeTitle}\n\n${body}\n`;
 }
 
+/** Resolves a managed skill's ownership kind, with a fallback for older servers or fixtures. */
+export function resolveManagedSkillSourceKind(
+  skill: Pick<ManagedSkillSummary, "origin" | "pluginId" | "slug" | "sourceKind">,
+): ManagedSkillSourceKind {
+  if (skill.sourceKind !== undefined) return skill.sourceKind;
+  if (skill.pluginId !== undefined) return "plugin";
+  if (skill.origin === "anywork") {
+    return skill.slug.startsWith("office-") ? "office" : "bundled";
+  }
+  return "managed";
+}
+
+/** Builds a conversational composer prompt backed by the bundled `$install-skill` workflow. */
+export function buildInstallSkillPrompt(input: {
+  readonly source: string;
+  readonly scope: ManagedSkillScope;
+  readonly spaceRoot?: string | null | undefined;
+  readonly spaceName?: string | null | undefined;
+}): string {
+  const source = input.source.trim();
+  const scopeNote =
+    input.scope === "space" && input.spaceRoot?.trim()
+      ? input.spaceName?.trim()
+        ? `project "${input.spaceName.trim()}" (${input.spaceRoot.trim()}/.agents/skills)`
+        : `project (${input.spaceRoot.trim()}/.agents/skills)`
+      : "global (~/.agents/skills)";
+  if (source.length === 0) {
+    return `$${INSTALL_SKILL_SLUG} `;
+  }
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- prompt text sent to the agent for $install-skill
+  return `$${INSTALL_SKILL_SLUG} Install and configure the skill from: ${source}\nTarget scope: ${scopeNote}`;
+}
+
 const SCOPE_SORT_ORDER: Readonly<Record<SkillScopeBucket, number>> = {
   space: 0,
   personal: 1,
-  builtin: 2,
+  provider: 2,
 };
 
 const SOURCE_KIND_PRIORITY: Readonly<Record<ProviderSkillSourceKind, number>> = {
@@ -239,7 +302,7 @@ function normalizeFsPath(rawPath: string): string {
 }
 
 function stripSkillFilename(normalizedPath: string): string {
-  return normalizedPath.replace(/\/skill\.md(?:\.disabled)?$/i, "");
+  return normalizedPath.replace(/\/skill(?:\.disabled)?\.md(?:\.disabled)?$/i, "");
 }
 
 function extractSpaceRootFromSkillPath(normalizedPath: string): string | null {
@@ -291,16 +354,21 @@ function matchManagedSkillIndex(input: {
   const normalizedPath = normalizeFsPath(input.rawSkill.path);
   const skillDir = stripSkillFilename(normalizedPath);
 
-  // 1. Exact source or projection path match is authoritative.
+  // Provider-exclusive built-in/plugin skills are never folded into AnyWork or user-managed slots.
+  if (input.scopeBucket === "provider") return null;
+
+  // 1. Exact source or projection path match is authoritative (including AnyWork bundled skills).
   for (const entry of input.managedEntries) {
     if (entry.knownDirs.has(skillDir)) {
       return entry.index;
     }
   }
 
-  // 2. Fallback to slug match scoped cleanly so unrelated project skills do not collide.
+  // 2. Fallback to slug match for user-managed skills only so custom user-owned copies sharing a
+  // bundled AnyWork slug (e.g. a custom ~/.claude/skills/office-docx without managed marker) stay
+  // visible under user-installed skills.
   const sameSlug = input.managedEntries.filter(
-    (entry) => entry.normalizedSlug === input.normalizedName,
+    (entry) => entry.skill.origin !== "anywork" && entry.normalizedSlug === input.normalizedName,
   );
   if (sameSlug.length === 0) return null;
 
@@ -319,7 +387,7 @@ function matchManagedSkillIndex(input: {
   const sameScope = sameSlug.filter((entry) =>
     entry.skill.scope === "space"
       ? input.scopeBucket === "space"
-      : input.scopeBucket === "personal" || input.scopeBucket === "builtin",
+      : input.scopeBucket === "personal",
   );
   if (sameScope.length === 1) return sameScope[0]!.index;
   if (sameSlug.length === 1 && input.scopeBucket !== "space") {
@@ -328,7 +396,52 @@ function matchManagedSkillIndex(input: {
   return null;
 }
 
-/** Folds managed skill projections out of discovered skills and merges cross-provider duplicates. */
+function groupProviderExclusiveSkills(
+  skills: ReadonlyArray<ReconciledDiscoveredSkill>,
+): ReconciledProviderSkillGroup[] {
+  const byProvider = new Map<
+    string,
+    {
+      readonly key: string;
+      readonly provider: ReconciledProviderRef;
+      readonly skills: Array<ReconciledDiscoveredSkill>;
+    }
+  >();
+  for (const entry of skills) {
+    const owner = entry.exclusiveProvider ?? entry.primaryProvider;
+    const key = `${owner.environmentId}:${owner.providerInstanceId}`;
+    const existing = byProvider.get(key);
+    if (existing) {
+      existing.skills.push(entry);
+    } else {
+      byProvider.set(key, { key, provider: owner, skills: [entry] });
+    }
+  }
+  return [...byProvider.values()]
+    .map((group) => ({
+      key: group.key,
+      provider: group.provider,
+      skills: [...group.skills].sort(
+        (left, right) =>
+          collator.compare(
+            humanizeSkillDisplayName(left.skill),
+            humanizeSkillDisplayName(right.skill),
+          ) || collator.compare(left.skill.name, right.skill.name),
+      ),
+    }))
+    .sort(
+      (left, right) =>
+        collator.compare(left.provider.providerDisplayName, right.provider.providerDisplayName) ||
+        collator.compare(left.provider.providerInstanceId, right.provider.providerInstanceId),
+    );
+}
+
+/**
+ * Separates skills into three ownership buckets:
+ * 1. AnyWork-provided bundled skills (`anywork`)
+ * 2. User-installed skills (`userManaged` + `userDiscovered`)
+ * 3. Provider-exclusive built-in/plugin skills kept isolated per provider (`providerExclusiveGroups`)
+ */
 export function reconcileCustomizeSkills(input: {
   readonly managedSkills: ReadonlyArray<ManagedSkillSummary>;
   readonly environments: ReadonlyArray<CustomizeSkillProviderSource>;
@@ -364,6 +477,8 @@ export function reconcileCustomizeSkills(input: {
       skill: ServerProviderSkill;
       primaryProvider: ReconciledProviderRef;
       readonly providerMap: Map<string, ReconciledProviderRef>;
+      readonly pathSet: Set<string>;
+      readonly exclusiveProvider: ReconciledProviderRef | null;
     }
   >();
 
@@ -413,16 +528,20 @@ export function reconcileCustomizeSkills(input: {
           }
         }
 
-        const spaceGroup =
-          scopeBucket === "space"
-            ? (extractSpaceRootFromSkillPath(normalizeFsPath(rawSkill.path)) ?? "space")
-            : scopeBucket;
-        const dedupeKey = `${environment.environmentId}:${scopeBucket}:${spaceGroup}:${normalizedName}`;
+        const dedupeKey =
+          scopeBucket === "provider"
+            ? `${environment.environmentId}:provider:${provider.instanceId}:${normalizedName}`
+            : `${environment.environmentId}:${scopeBucket}:${
+                scopeBucket === "space"
+                  ? (extractSpaceRootFromSkillPath(normalizeFsPath(rawSkill.path)) ?? "space")
+                  : scopeBucket
+              }:${normalizedName}`;
         const existing = discoveredByKey.get(dedupeKey);
         if (existing) {
           if (!existing.providerMap.has(providerKey)) {
             existing.providerMap.set(providerKey, providerRef);
           }
+          existing.pathSet.add(rawSkill.path);
           existing.skill = mergeSkillMetadata(existing.skill, rawSkill);
           if (SOURCE_KIND_PRIORITY[sourceKind] < SOURCE_KIND_PRIORITY[existing.sourceKind]) {
             existing.sourceKind = sourceKind;
@@ -440,30 +559,41 @@ export function reconcileCustomizeSkills(input: {
             skill: rawSkill,
             primaryProvider: providerRef,
             providerMap,
+            pathSet: new Set([rawSkill.path]),
+            exclusiveProvider: scopeBucket === "provider" ? providerRef : null,
           });
         }
       }
     }
   }
 
-  const managed: ReconciledManagedSkill[] = input.managedSkills.map((skill, index) => {
+  const allManaged: ReconciledManagedSkill[] = input.managedSkills.map((skill, index) => {
     const syncedProviders = [...managedProviderMaps[index]!.values()].sort((left, right) =>
       collator.compare(left.providerDisplayName, right.providerDisplayName),
     );
     return { skill, syncedProviders };
   });
-  managed.sort((left, right) => {
-    const scopeDiff =
-      (left.skill.scope === "space" ? 0 : 1) - (right.skill.scope === "space" ? 0 : 1);
-    if (scopeDiff !== 0) return scopeDiff;
-    return collator.compare(left.skill.displayName, right.skill.displayName);
-  });
 
-  const discovered: ReconciledDiscoveredSkill[] = [...discoveredByKey.values()].map((entry) => {
+  const anywork = allManaged
+    .filter((entry) => entry.skill.origin === "anywork")
+    .sort((left, right) => collator.compare(left.skill.displayName, right.skill.displayName));
+
+  const userManaged = allManaged
+    .filter((entry) => entry.skill.origin !== "anywork")
+    .sort((left, right) => {
+      const scopeDiff =
+        (left.skill.scope === "space" ? 0 : 1) - (right.skill.scope === "space" ? 0 : 1);
+      if (scopeDiff !== 0) return scopeDiff;
+      return collator.compare(left.skill.displayName, right.skill.displayName);
+    });
+
+  const userDiscovered: ReconciledDiscoveredSkill[] = [];
+  const providerExclusive: ReconciledDiscoveredSkill[] = [];
+  for (const entry of discoveredByKey.values()) {
     const providers = [...entry.providerMap.values()].sort((left, right) =>
       collator.compare(left.providerDisplayName, right.providerDisplayName),
     );
-    return {
+    const reconciled: ReconciledDiscoveredSkill = {
       id: entry.id,
       environmentId: entry.environmentId,
       environmentLabel: entry.environmentLabel,
@@ -473,21 +603,37 @@ export function reconcileCustomizeSkills(input: {
       skill: entry.skill,
       primaryProvider: entry.primaryProvider,
       providers,
+      paths: [...entry.pathSet],
+      exclusiveProvider: entry.exclusiveProvider,
     };
-  });
-  discovered.sort((left, right) => {
+    if (entry.scopeBucket === "provider") {
+      providerExclusive.push(reconciled);
+    } else {
+      userDiscovered.push(reconciled);
+    }
+  }
+
+  userDiscovered.sort((left, right) => {
     const scopeDiff = SCOPE_SORT_ORDER[left.scopeBucket] - SCOPE_SORT_ORDER[right.scopeBucket];
     if (scopeDiff !== 0) return scopeDiff;
     return collator.compare(left.skill.name, right.skill.name);
   });
 
+  const providerExclusiveGroups = groupProviderExclusiveSkills(providerExclusive);
+  const sortedProviderExclusive = providerExclusiveGroups.flatMap((group) => group.skills);
+
   const providerNameSet = new Set<string>();
-  for (const item of managed) {
+  for (const item of allManaged) {
     for (const provider of item.syncedProviders) {
       providerNameSet.add(provider.providerDisplayName);
     }
   }
-  for (const item of discovered) {
+  for (const item of userDiscovered) {
+    for (const provider of item.providers) {
+      providerNameSet.add(provider.providerDisplayName);
+    }
+  }
+  for (const item of sortedProviderExclusive) {
     for (const provider of item.providers) {
       providerNameSet.add(provider.providerDisplayName);
     }
@@ -496,27 +642,82 @@ export function reconcileCustomizeSkills(input: {
     collator.compare(left, right),
   );
 
+  const userCount = userManaged.length + userDiscovered.length;
   const scopeCounts: Record<SkillScopeFilter, number> = {
-    all: managed.length + discovered.length,
-    space:
-      managed.filter((item) => item.skill.scope === "space").length +
-      discovered.filter((item) => item.scopeBucket === "space").length,
-    personal:
-      managed.filter((item) => item.skill.scope === "personal").length +
-      discovered.filter((item) => item.scopeBucket === "personal").length,
-    builtin: discovered.filter((item) => item.scopeBucket === "builtin").length,
+    all: anywork.length + userCount + sortedProviderExclusive.length,
+    anywork: anywork.length,
+    user: userCount,
   };
 
   return {
-    managed,
-    discovered,
+    anywork,
+    userManaged,
+    userDiscovered,
+    providerExclusive: sortedProviderExclusive,
+    providerExclusiveGroups,
     providerDisplayNames,
     scopeCounts,
   };
 }
 
+function matchesManagedSkillFilter(
+  entry: ReconciledManagedSkill,
+  providerDisplayName: string | null,
+  normalizedQuery: string,
+): boolean {
+  if (
+    providerDisplayName !== null &&
+    !entry.syncedProviders.some((provider) => provider.providerDisplayName === providerDisplayName)
+  ) {
+    return false;
+  }
+  if (normalizedQuery.length > 0) {
+    const haystack = [
+      entry.skill.slug,
+      entry.skill.displayName,
+      entry.skill.description,
+      entry.skill.pluginId ?? "",
+      ...entry.syncedProviders.map((provider) => provider.providerDisplayName),
+    ]
+      .join(" ")
+      .toLowerCase();
+    if (!haystack.includes(normalizedQuery)) return false;
+  }
+  return true;
+}
+
+function matchesDiscoveredSkillFilter(
+  entry: ReconciledDiscoveredSkill,
+  providerDisplayName: string | null,
+  normalizedQuery: string,
+): boolean {
+  if (
+    providerDisplayName !== null &&
+    !entry.providers.some((provider) => provider.providerDisplayName === providerDisplayName)
+  ) {
+    return false;
+  }
+  if (normalizedQuery.length > 0) {
+    const haystack = [
+      entry.skill.name,
+      entry.skill.displayName ?? "",
+      entry.skill.shortDescription ?? "",
+      entry.skill.description ?? "",
+      ...entry.paths,
+      ...entry.providers.map((provider) => provider.providerDisplayName),
+    ]
+      .join(" ")
+      .toLowerCase();
+    if (!haystack.includes(normalizedQuery)) return false;
+  }
+  return true;
+}
+
 export function filterCustomizeSkills(
-  reconciled: Pick<ReconciledCustomizeSkills, "managed" | "discovered">,
+  reconciled: Pick<
+    ReconciledCustomizeSkills,
+    "anywork" | "userManaged" | "userDiscovered" | "providerExclusive"
+  >,
   options: {
     readonly scope: SkillScopeFilter;
     readonly providerDisplayName: string | null;
@@ -525,62 +726,192 @@ export function filterCustomizeSkills(
 ): FilteredCustomizeSkills {
   const normalizedQuery = options.query.trim().toLowerCase();
 
-  const managed = reconciled.managed.filter((entry) => {
-    if (options.scope === "space" && entry.skill.scope !== "space") return false;
-    if (options.scope === "personal" && entry.skill.scope !== "personal") return false;
-    if (options.scope === "builtin") return false;
-    if (
-      options.providerDisplayName !== null &&
-      !entry.syncedProviders.some(
-        (provider) => provider.providerDisplayName === options.providerDisplayName,
-      )
-    ) {
-      return false;
-    }
-    if (normalizedQuery.length > 0) {
-      const haystack = [
-        entry.skill.slug,
-        entry.skill.displayName,
-        entry.skill.description,
-        entry.skill.pluginId ?? "",
-        ...entry.syncedProviders.map((provider) => provider.providerDisplayName),
-      ]
-        .join(" ")
-        .toLowerCase();
-      if (!haystack.includes(normalizedQuery)) return false;
-    }
-    return true;
-  });
+  const anywork =
+    options.scope === "all" || options.scope === "anywork"
+      ? reconciled.anywork.filter((entry) =>
+          matchesManagedSkillFilter(entry, options.providerDisplayName, normalizedQuery),
+        )
+      : [];
 
-  const discovered = reconciled.discovered.filter((entry) => {
-    if (options.scope !== "all" && entry.scopeBucket !== options.scope) return false;
-    if (
-      options.providerDisplayName !== null &&
-      !entry.providers.some(
-        (provider) => provider.providerDisplayName === options.providerDisplayName,
+  const userManaged =
+    options.scope === "all" || options.scope === "user"
+      ? reconciled.userManaged.filter((entry) =>
+          matchesManagedSkillFilter(entry, options.providerDisplayName, normalizedQuery),
+        )
+      : [];
+
+  const userDiscovered =
+    options.scope === "all" || options.scope === "user"
+      ? reconciled.userDiscovered.filter((entry) =>
+          matchesDiscoveredSkillFilter(entry, options.providerDisplayName, normalizedQuery),
+        )
+      : [];
+
+  const includeProviderExclusive =
+    options.scope === "all" && (options.providerDisplayName !== null || normalizedQuery.length > 0);
+  const providerExclusive = includeProviderExclusive
+    ? reconciled.providerExclusive.filter((entry) =>
+        matchesDiscoveredSkillFilter(entry, options.providerDisplayName, normalizedQuery),
       )
-    ) {
-      return false;
-    }
-    if (normalizedQuery.length > 0) {
-      const haystack = [
-        entry.skill.name,
-        entry.skill.displayName ?? "",
-        entry.skill.shortDescription ?? "",
-        entry.skill.description ?? "",
-        entry.skill.path,
-        ...entry.providers.map((provider) => provider.providerDisplayName),
-      ]
-        .join(" ")
-        .toLowerCase();
-      if (!haystack.includes(normalizedQuery)) return false;
-    }
-    return true;
-  });
+    : [];
+
+  const providerExclusiveGroups = groupProviderExclusiveSkills(providerExclusive);
 
   return {
-    managed,
-    discovered,
-    totalCount: managed.length + discovered.length,
+    anywork,
+    userManaged,
+    userDiscovered,
+    providerExclusive,
+    providerExclusiveGroups,
+    totalCount:
+      anywork.length + userManaged.length + userDiscovered.length + providerExclusive.length,
   };
+}
+
+function isProviderReadyForSkill(provider: ServerProvider): boolean {
+  if (!provider.enabled || provider.availability === "unavailable") return false;
+  if (provider.status === "ready") return true;
+  if (provider.status === "warning") {
+    return (
+      provider.modelsRetained === true ||
+      (provider.installed && provider.auth.status === "authenticated" && provider.models.length > 0)
+    );
+  }
+  return false;
+}
+
+function resolveDefaultSkillModelSelection(
+  provider: ServerProvider,
+  preferredSelection?: ModelSelection | null,
+): ModelSelection | null {
+  if (preferredSelection && preferredSelection.instanceId === provider.instanceId) {
+    return preferredSelection;
+  }
+  const slug =
+    provider.models.find((model) => model.isDefault && !model.isCustom)?.slug ??
+    provider.models.find((model) => !model.isCustom)?.slug ??
+    provider.models[0]?.slug ??
+    DEFAULT_MODEL_BY_PROVIDER[provider.driver];
+  return slug ? { instanceId: provider.instanceId, model: slug } : null;
+}
+
+/**
+ * Picks the target `ModelSelection` when launching a skill from Customize:
+ * - Provider-exclusive skills always pin to their owning provider instance (or report unavailable).
+ * - Shared skills keep `currentProviderInstanceId` when supported, otherwise switch to the first
+ *   ready supporting provider so the launched chat can actually execute the skill.
+ */
+export function resolveSkillLaunchModelSelection(input: {
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly exclusiveProviderInstanceId?: ProviderInstanceId | null;
+  readonly supportedProviderInstanceIds?: ReadonlyArray<ProviderInstanceId>;
+  readonly currentProviderInstanceId?: ProviderInstanceId | null;
+  readonly preferredByProvider?: Readonly<Record<string, ModelSelection | undefined>>;
+}): {
+  readonly modelSelection: ModelSelection | null;
+  readonly unavailableExclusiveProvider: boolean;
+} {
+  if (input.exclusiveProviderInstanceId != null) {
+    const owner = input.providers.find(
+      (provider) => provider.instanceId === input.exclusiveProviderInstanceId,
+    );
+    if (!owner || !isProviderReadyForSkill(owner)) {
+      return { modelSelection: null, unavailableExclusiveProvider: true };
+    }
+    const modelSelection = resolveDefaultSkillModelSelection(
+      owner,
+      input.preferredByProvider?.[owner.instanceId] ?? null,
+    );
+    return {
+      modelSelection,
+      unavailableExclusiveProvider: modelSelection === null,
+    };
+  }
+
+  const supported = input.supportedProviderInstanceIds ?? [];
+  if (
+    supported.length === 0 ||
+    (input.currentProviderInstanceId != null && supported.includes(input.currentProviderInstanceId))
+  ) {
+    return { modelSelection: null, unavailableExclusiveProvider: false };
+  }
+
+  const firstReady = supported
+    .map((id) => input.providers.find((provider) => provider.instanceId === id))
+    .find(
+      (provider): provider is ServerProvider =>
+        provider !== undefined && isProviderReadyForSkill(provider),
+    );
+  if (!firstReady) {
+    return { modelSelection: null, unavailableExclusiveProvider: false };
+  }
+  return {
+    modelSelection: resolveDefaultSkillModelSelection(
+      firstReady,
+      input.preferredByProvider?.[firstReady.instanceId] ?? null,
+    ),
+    unavailableExclusiveProvider: false,
+  };
+}
+
+export const SKILL_GROUP_AUTO_COLLAPSE_THRESHOLD = 6;
+
+export interface AppliedSkillGroup<T> {
+  readonly name: string;
+  readonly items: ReadonlyArray<T>;
+}
+
+export interface AppliedSkillGroups<T> {
+  readonly ungrouped: ReadonlyArray<T>;
+  readonly groups: ReadonlyArray<AppliedSkillGroup<T>>;
+}
+
+/** Partitions skills using saved AI groups, keeping unclassified skills in `ungrouped` first. */
+export function applySkillGroups<T>(
+  items: ReadonlyArray<T>,
+  getKey: (item: T) => string,
+  catalog: SkillGroupCatalog | null | undefined,
+  options?: { readonly minGroupSize?: number },
+): AppliedSkillGroups<T> {
+  if (!catalog || catalog.groups.length === 0 || items.length === 0) {
+    return { ungrouped: items, groups: [] };
+  }
+  const minGroupSize = options?.minGroupSize ?? 2;
+  const keyToGroupIndex = new Map<string, number>();
+  catalog.groups.forEach((group, groupIndex) => {
+    for (const key of group.skillKeys) {
+      if (!keyToGroupIndex.has(key)) {
+        keyToGroupIndex.set(key, groupIndex);
+      }
+    }
+  });
+
+  const buckets = new Map<number, Array<T>>();
+  const ungrouped: Array<T> = [];
+  for (const item of items) {
+    const groupIndex = keyToGroupIndex.get(getKey(item));
+    if (groupIndex === undefined) {
+      ungrouped.push(item);
+      continue;
+    }
+    let list = buckets.get(groupIndex);
+    if (!list) {
+      list = [];
+      buckets.set(groupIndex, list);
+    }
+    list.push(item);
+  }
+
+  const groups: Array<AppliedSkillGroup<T>> = [];
+  catalog.groups.forEach((group, groupIndex) => {
+    const matched = buckets.get(groupIndex);
+    if (!matched || matched.length === 0) return;
+    if (matched.length < minGroupSize) {
+      ungrouped.push(...matched);
+      return;
+    }
+    groups.push({ name: group.name, items: matched });
+  });
+
+  return { ungrouped, groups };
 }

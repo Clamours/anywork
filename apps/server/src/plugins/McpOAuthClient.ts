@@ -11,8 +11,10 @@ import { isRecordObject } from "@t3tools/shared/mcpHub";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -28,6 +30,11 @@ import * as ServerConfig from "../config.ts";
 import { parseWwwAuthenticateHeader } from "./McpUpstreamClient.ts";
 
 export const MCP_CONNECTOR_OAUTH_CALLBACK_PATH = "/oauth/mcp-connector/callback";
+const DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
+const DEFAULT_DEVICE_FLOW_EXPIRES_IN_SECONDS = 15 * 60;
+const MAX_DEVICE_FLOW_EXPIRES_IN_SECONDS = 30 * 60;
+const DEFAULT_DEVICE_FLOW_INTERVAL_SECONDS = 5;
+const DEVICE_FLOW_SLOW_DOWN_INCREMENT_SECONDS = 5;
 const PENDING_FLOW_TTL_MS = 10 * 60 * 1000;
 const REFRESH_SKEW_MS = 60 * 1000;
 const HTTP_TIMEOUT = Duration.seconds(20);
@@ -67,6 +74,9 @@ interface DiscoveredAuthServer {
   readonly authorizationEndpoint: string;
   readonly tokenEndpoint: string;
   readonly registrationEndpoint?: string;
+  readonly deviceAuthorizationEndpoint?: string;
+  readonly grantTypesSupported?: ReadonlyArray<string>;
+  readonly tokenEndpointAuthMethodsSupported?: ReadonlyArray<string>;
   readonly scopesSupported?: ReadonlyArray<string>;
 }
 
@@ -82,6 +92,24 @@ interface PendingOAuthFlow {
   readonly resourceUrl: string;
   readonly scopes: ReadonlyArray<string>;
   readonly createdAtMs: number;
+}
+
+interface PendingDeviceOAuthFlow {
+  readonly flowId: string;
+  readonly connectorId: McpConnectorId;
+  readonly outcome: Deferred.Deferred<void, PluginError>;
+  readonly createdAtMs: number;
+  readonly expiresAtMs: number;
+  readonly cancelled: boolean;
+  readonly fiber?: Fiber.Fiber<void, never>;
+}
+
+interface ParsedOAuthTokenPayload {
+  readonly accessToken: string;
+  readonly refreshToken?: string;
+  readonly tokenType?: string;
+  readonly expiresAt?: string;
+  readonly scopes: ReadonlyArray<string>;
 }
 
 const textEncoder = new TextEncoder();
@@ -107,6 +135,62 @@ function parseUrlOption(raw: string): Option.Option<URL> {
   } catch {
     return Option.none();
   }
+}
+
+function parseHttpUrlOption(raw: string): Option.Option<string> {
+  const parsed = parseUrlOption(raw.trim());
+  if (Option.isNone(parsed)) return Option.none();
+  if (parsed.value.protocol !== "http:" && parsed.value.protocol !== "https:") {
+    return Option.none();
+  }
+  return Option.some(parsed.value.toString());
+}
+
+function parseTokenPayload(json: unknown, nowMs: number): Option.Option<ParsedOAuthTokenPayload> {
+  if (
+    !isRecordObject(json) ||
+    typeof json.access_token !== "string" ||
+    json.access_token.trim() === ""
+  ) {
+    return Option.none();
+  }
+  const expiresIn =
+    typeof json.expires_in === "number" && Number.isFinite(json.expires_in)
+      ? json.expires_in
+      : undefined;
+  const expiresAt =
+    expiresIn !== undefined
+      ? DateTime.formatIso(DateTime.makeUnsafe(nowMs + Math.max(0, expiresIn) * 1000))
+      : undefined;
+  const scopeStr = typeof json.scope === "string" ? json.scope : "";
+  return Option.some({
+    accessToken: json.access_token,
+    ...(typeof json.refresh_token === "string" && json.refresh_token !== ""
+      ? { refreshToken: json.refresh_token }
+      : {}),
+    ...(typeof json.token_type === "string" ? { tokenType: json.token_type } : {}),
+    ...(expiresAt !== undefined ? { expiresAt } : {}),
+    scopes: scopeStr.split(/[\s,]+/).filter(Boolean),
+  });
+}
+
+function readOAuthErrorPayload(json: unknown): {
+  readonly error?: string;
+  readonly errorDescription?: string;
+  readonly interval?: number;
+} {
+  if (!isRecordObject(json)) return {};
+  return {
+    ...(typeof json.error === "string" && json.error.trim() !== ""
+      ? { error: json.error.trim() }
+      : {}),
+    ...(typeof json.error_description === "string" && json.error_description.trim() !== ""
+      ? { errorDescription: json.error_description.trim() }
+      : {}),
+    ...(typeof json.interval === "number" && Number.isFinite(json.interval) && json.interval > 0
+      ? { interval: json.interval }
+      : {}),
+  };
 }
 
 function escapeHtml(value: string): string {
@@ -164,8 +248,17 @@ export class McpOAuthClient extends Context.Service<
       readonly connectorName: string;
       readonly resourceUrl: string;
       readonly oauth?: McpConnectorOAuthConfig;
+      readonly defaultClientId?: string;
       readonly callbackOrigin?: string;
     }) => Effect.Effect<McpConnectorOAuthStartResult, PluginError>;
+    readonly waitForDeviceFlow: (
+      connectorId: McpConnectorId,
+      flowId?: string,
+    ) => Effect.Effect<void, PluginError>;
+    readonly cancelDeviceFlow: (
+      connectorId: McpConnectorId,
+      flowId?: string,
+    ) => Effect.Effect<void>;
     readonly completeCallback: (input: {
       readonly state: string;
       readonly code?: string;
@@ -188,8 +281,12 @@ const make = Effect.gen(function* () {
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const serverConfig = yield* ServerConfig.ServerConfig;
   const httpClient = yield* HttpClient.HttpClient;
+  const serviceScope = yield* Effect.scope;
   const httpServerOption = yield* Effect.serviceOption(HttpServer.HttpServer);
   const pendingFlows = yield* Ref.make<ReadonlyMap<string, PendingOAuthFlow>>(new Map());
+  const pendingDeviceFlows = yield* Ref.make<ReadonlyMap<string, PendingDeviceOAuthFlow>>(
+    new Map(),
+  );
   const refreshSemaphores = yield* Ref.make<ReadonlyMap<string, Semaphore.Semaphore>>(new Map());
   const completionListeners = yield* Ref.make<
     ReadonlyArray<(connectorId: McpConnectorId) => Effect.Effect<void>>
@@ -312,6 +409,24 @@ const make = Effect.gen(function* () {
             ...(typeof res.json.registration_endpoint === "string"
               ? { registrationEndpoint: res.json.registration_endpoint }
               : {}),
+            ...(typeof res.json.device_authorization_endpoint === "string"
+              ? { deviceAuthorizationEndpoint: res.json.device_authorization_endpoint }
+              : {}),
+            ...(Array.isArray(res.json.grant_types_supported)
+              ? {
+                  grantTypesSupported: res.json.grant_types_supported.filter(
+                    (g): g is string => typeof g === "string",
+                  ),
+                }
+              : {}),
+            ...(Array.isArray(res.json.token_endpoint_auth_methods_supported)
+              ? {
+                  tokenEndpointAuthMethodsSupported:
+                    res.json.token_endpoint_auth_methods_supported.filter(
+                      (m): m is string => typeof m === "string",
+                    ),
+                }
+              : {}),
             ...(Array.isArray(res.json.scopes_supported)
               ? {
                   scopesSupported: res.json.scopes_supported.filter(
@@ -376,6 +491,7 @@ const make = Effect.gen(function* () {
         ),
         resourceUrl,
       ).pipe(Effect.orElseSucceed(() => null));
+      const probeSucceededWithoutAuth = probe !== null && probe.status >= 200 && probe.status < 300;
       if (probe !== null && (probe.status === 401 || probe.status === 403)) {
         const challenge = parseWwwAuthenticateHeader(probe.headers["www-authenticate"] ?? null);
         metadataHintUrl = challenge.resourceMetadataUrl;
@@ -418,6 +534,17 @@ const make = Effect.gen(function* () {
 
       const authServer = yield* discoverAuthServerMetadata(
         authorizationServerUrl ?? parsedResource.origin,
+      ).pipe(
+        Effect.mapError((error) =>
+          probeSucceededWithoutAuth && !authorizationServerUrl
+            ? new PluginError({
+                code: "oauth_error",
+                message:
+                  "This MCP server responded without requiring authentication and does not advertise OAuth 2.1 metadata. Switch Authentication to 'No authentication' or update the server URL.",
+                cause: error,
+              })
+            : error,
+        ),
       );
       return {
         authServer,
@@ -472,16 +599,7 @@ const make = Effect.gen(function* () {
   const exchangeTokenForm = Effect.fn("McpOAuthClient.exchangeTokenForm")(function* (
     tokenEndpoint: string,
     form: URLSearchParams,
-  ): Effect.fn.Return<
-    {
-      readonly accessToken: string;
-      readonly refreshToken?: string;
-      readonly tokenType?: string;
-      readonly expiresAt?: string;
-      readonly scopes: ReadonlyArray<string>;
-    },
-    PluginError
-  > {
+  ): Effect.fn.Return<ParsedOAuthTokenPayload, PluginError> {
     const response = yield* executeJson(
       HttpClientRequest.post(tokenEndpoint).pipe(
         HttpClientRequest.setHeaders({
@@ -494,45 +612,21 @@ const make = Effect.gen(function* () {
       ),
       tokenEndpoint,
     );
-    if (
-      response.status < 200 ||
-      response.status >= 300 ||
-      !isRecordObject(response.json) ||
-      typeof response.json.access_token !== "string" ||
-      response.json.access_token.trim() === ""
-    ) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const parsedToken =
+      response.status >= 200 && response.status < 300
+        ? parseTokenPayload(response.json, nowMs)
+        : Option.none();
+    if (Option.isNone(parsedToken)) {
+      const oauthError = readOAuthErrorPayload(response.json);
       const errorText =
-        isRecordObject(response.json) && typeof response.json.error_description === "string"
-          ? response.json.error_description
-          : isRecordObject(response.json) && typeof response.json.error === "string"
-            ? response.json.error
-            : `HTTP ${response.status}`;
+        oauthError.errorDescription ?? oauthError.error ?? `HTTP ${response.status}`;
       return yield* new PluginError({
         code: "oauth_error",
         message: `OAuth token exchange failed: ${errorText}`,
       });
     }
-    const expiresIn =
-      typeof response.json.expires_in === "number" && Number.isFinite(response.json.expires_in)
-        ? response.json.expires_in
-        : undefined;
-    const nowMs = yield* Clock.currentTimeMillis;
-    const expiresAt =
-      expiresIn !== undefined
-        ? DateTime.formatIso(DateTime.makeUnsafe(nowMs + Math.max(0, expiresIn) * 1000))
-        : undefined;
-    const scopeStr = typeof response.json.scope === "string" ? response.json.scope : "";
-    return {
-      accessToken: response.json.access_token,
-      ...(typeof response.json.refresh_token === "string" && response.json.refresh_token !== ""
-        ? { refreshToken: response.json.refresh_token }
-        : {}),
-      ...(typeof response.json.token_type === "string"
-        ? { tokenType: response.json.token_type }
-        : {}),
-      ...(expiresAt !== undefined ? { expiresAt } : {}),
-      scopes: scopeStr.split(/\s+/).filter(Boolean),
-    };
+    return parsedToken.value;
   });
 
   const pruneExpiredFlows = Effect.gen(function* () {
@@ -546,6 +640,327 @@ const make = Effect.gen(function* () {
       }
       return next;
     });
+    yield* Ref.update(pendingDeviceFlows, (current) => {
+      const next = new Map<string, PendingDeviceOAuthFlow>();
+      for (const [key, flow] of current) {
+        if (now <= flow.expiresAtMs + PENDING_FLOW_TTL_MS) {
+          next.set(key, flow);
+        }
+      }
+      return next;
+    });
+  });
+
+  const notifyCompletionListeners = Effect.fn("McpOAuthClient.notifyCompletionListeners")(
+    function* (connectorId: McpConnectorId) {
+      const listeners = yield* Ref.get(completionListeners);
+      for (const listener of listeners) {
+        yield* listener(connectorId).pipe(Effect.ignore);
+      }
+    },
+  );
+
+  const cancelDeviceFlow: McpOAuthClient["Service"]["cancelDeviceFlow"] = Effect.fn(
+    "McpOAuthClient.cancelDeviceFlow",
+  )(function* (connectorId, flowId) {
+    const cancelled = yield* Ref.modify(pendingDeviceFlows, (current) => {
+      const existing = current.get(connectorId);
+      if (!existing || existing.cancelled || (flowId !== undefined && existing.flowId !== flowId)) {
+        return [undefined, current] as const;
+      }
+      const next = new Map(current);
+      next.set(connectorId, {
+        flowId: existing.flowId,
+        connectorId: existing.connectorId,
+        outcome: existing.outcome,
+        createdAtMs: existing.createdAtMs,
+        expiresAtMs: existing.expiresAtMs,
+        cancelled: true,
+      });
+      return [existing, next] as const;
+    });
+    if (!cancelled) return;
+    yield* Deferred.fail(
+      cancelled.outcome,
+      new PluginError({
+        code: "oauth_error",
+        message: "OAuth sign-in was cancelled.",
+      }),
+    ).pipe(Effect.ignore);
+    if (cancelled.fiber) {
+      yield* Fiber.interrupt(cancelled.fiber).pipe(Effect.ignore);
+    }
+  });
+
+  const startDeviceFlow = Effect.fn("McpOAuthClient.startDeviceFlow")(function* (input: {
+    readonly connectorId: McpConnectorId;
+    readonly deviceAuthorizationEndpoint: string;
+    readonly tokenEndpoint: string;
+    readonly authorizationServer: string;
+    readonly clientId: string;
+    readonly scopes: ReadonlyArray<string>;
+  }): Effect.fn.Return<McpConnectorOAuthStartResult, PluginError> {
+    const form = new URLSearchParams({
+      client_id: input.clientId,
+    });
+    if (input.scopes.length > 0) {
+      form.set("scope", input.scopes.join(" "));
+    }
+    const response = yield* executeJson(
+      HttpClientRequest.post(input.deviceAuthorizationEndpoint).pipe(
+        HttpClientRequest.setHeaders({
+          accept: "application/json",
+          "content-type": "application/x-www-form-urlencoded",
+        }),
+        HttpClientRequest.setBody(
+          HttpBody.text(form.toString(), "application/x-www-form-urlencoded"),
+        ),
+      ),
+      input.deviceAuthorizationEndpoint,
+    );
+    const oauthError = readOAuthErrorPayload(response.json);
+    if (response.status < 200 || response.status >= 300 || oauthError.error !== undefined) {
+      const detail =
+        oauthError.error === "device_flow_disabled"
+          ? "Device Flow is not enabled for this OAuth app. Enable Device Flow in the app settings and try again."
+          : (oauthError.errorDescription ?? oauthError.error ?? `HTTP ${response.status}`);
+      return yield* new PluginError({
+        code: "oauth_error",
+        message: `Could not start OAuth Device Flow: ${detail}`,
+      });
+    }
+    if (
+      !isRecordObject(response.json) ||
+      typeof response.json.device_code !== "string" ||
+      response.json.device_code.trim() === "" ||
+      typeof response.json.user_code !== "string" ||
+      response.json.user_code.trim() === "" ||
+      typeof response.json.verification_uri !== "string"
+    ) {
+      return yield* new PluginError({
+        code: "oauth_error",
+        message:
+          "OAuth Device Flow response was missing device_code, user_code, or verification_uri.",
+      });
+    }
+    const verificationUriOpt = parseHttpUrlOption(response.json.verification_uri);
+    if (Option.isNone(verificationUriOpt)) {
+      return yield* new PluginError({
+        code: "oauth_error",
+        message: "OAuth Device Flow returned an invalid verification_uri.",
+      });
+    }
+    const verificationUriComplete =
+      typeof response.json.verification_uri_complete === "string"
+        ? Option.getOrUndefined(parseHttpUrlOption(response.json.verification_uri_complete))
+        : undefined;
+    const rawExpiresIn =
+      typeof response.json.expires_in === "number" &&
+      Number.isFinite(response.json.expires_in) &&
+      response.json.expires_in > 0
+        ? Math.floor(response.json.expires_in)
+        : DEFAULT_DEVICE_FLOW_EXPIRES_IN_SECONDS;
+    const expiresInSeconds = Math.max(
+      1,
+      Math.min(rawExpiresIn, MAX_DEVICE_FLOW_EXPIRES_IN_SECONDS),
+    );
+    const intervalSeconds =
+      typeof response.json.interval === "number" &&
+      Number.isFinite(response.json.interval) &&
+      response.json.interval >= 1
+        ? Math.ceil(response.json.interval)
+        : DEFAULT_DEVICE_FLOW_INTERVAL_SECONDS;
+
+    const deviceCode = response.json.device_code.trim();
+    const userCode = response.json.user_code.trim();
+    const verificationUri = verificationUriOpt.value;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const expiresAtMs = nowMs + expiresInSeconds * 1000;
+    const expiresAt = DateTime.formatIso(DateTime.makeUnsafe(expiresAtMs));
+    const flowId = NodeCrypto.randomBytes(16).toString("base64url");
+    const outcome = yield* Deferred.make<void, PluginError>();
+
+    yield* cancelDeviceFlow(input.connectorId);
+    const pending: PendingDeviceOAuthFlow = {
+      flowId,
+      connectorId: input.connectorId,
+      outcome,
+      createdAtMs: nowMs,
+      expiresAtMs,
+      cancelled: false,
+    };
+    yield* Ref.update(pendingDeviceFlows, (current) =>
+      new Map(current).set(input.connectorId, pending),
+    );
+
+    const pollLoop = Effect.gen(function* () {
+      let currentIntervalSec = intervalSeconds;
+      while (true) {
+        const beforeSleepMs = yield* Clock.currentTimeMillis;
+        const remainingMs = expiresAtMs - beforeSleepMs;
+        if (remainingMs <= 0) {
+          return yield* new PluginError({
+            code: "oauth_error",
+            message: "Device authorization code expired. Start sign-in again.",
+          });
+        }
+        const waitMs = currentIntervalSec * 1000;
+        if (waitMs > remainingMs) {
+          yield* Effect.sleep(Duration.millis(remainingMs));
+          return yield* new PluginError({
+            code: "oauth_error",
+            message: "Device authorization code expired. Start sign-in again.",
+          });
+        }
+        yield* Effect.sleep(Duration.millis(waitMs));
+
+        const stillActive = (yield* Ref.get(pendingDeviceFlows)).get(input.connectorId);
+        if (stillActive?.flowId !== flowId || stillActive.cancelled) {
+          return yield* new PluginError({
+            code: "oauth_error",
+            message: "OAuth sign-in was cancelled.",
+          });
+        }
+
+        const pollForm = new URLSearchParams({
+          grant_type: DEVICE_CODE_GRANT_TYPE,
+          device_code: deviceCode,
+          client_id: input.clientId,
+        });
+        const pollResponse = yield* executeJson(
+          HttpClientRequest.post(input.tokenEndpoint).pipe(
+            HttpClientRequest.setHeaders({
+              accept: "application/json",
+              "content-type": "application/x-www-form-urlencoded",
+            }),
+            HttpClientRequest.setBody(
+              HttpBody.text(pollForm.toString(), "application/x-www-form-urlencoded"),
+            ),
+          ),
+          input.tokenEndpoint,
+        ).pipe(Effect.option);
+
+        // Retry transport errors, timeouts, and 5xx responses while the device code remains valid.
+        if (Option.isNone(pollResponse) || pollResponse.value.status >= 500) {
+          currentIntervalSec += DEVICE_FLOW_SLOW_DOWN_INCREMENT_SECONDS;
+          continue;
+        }
+
+        const settledAtMs = yield* Clock.currentTimeMillis;
+        const tokenOpt =
+          pollResponse.value.status >= 200 && pollResponse.value.status < 300
+            ? parseTokenPayload(pollResponse.value.json, settledAtMs)
+            : Option.none();
+        if (Option.isSome(tokenOpt)) {
+          // Verify the flow was not cancelled or superseded while the token request was in flight.
+          const activeAfterPoll = (yield* Ref.get(pendingDeviceFlows)).get(input.connectorId);
+          if (activeAfterPoll?.flowId !== flowId || activeAfterPoll.cancelled) {
+            return yield* new PluginError({
+              code: "oauth_error",
+              message: "OAuth sign-in was cancelled.",
+            });
+          }
+          const token = tokenOpt.value;
+          yield* writeStoredTokens(input.connectorId, {
+            accessToken: token.accessToken,
+            ...(token.refreshToken !== undefined ? { refreshToken: token.refreshToken } : {}),
+            ...(token.tokenType !== undefined ? { tokenType: token.tokenType } : {}),
+            ...(token.expiresAt !== undefined ? { expiresAt: token.expiresAt } : {}),
+            scopes: token.scopes.length > 0 ? [...token.scopes] : [...input.scopes],
+            authorizationServer: input.authorizationServer,
+            tokenEndpoint: input.tokenEndpoint,
+            clientId: input.clientId,
+          });
+          yield* notifyCompletionListeners(input.connectorId);
+          return;
+        }
+
+        // GitHub returns HTTP 200 with `{ error: "authorization_pending" | "slow_down" | ... }`,
+        // while strict RFC 8628 servers return HTTP 400. Check the error payload regardless of status.
+        const pollError = readOAuthErrorPayload(pollResponse.value.json);
+        switch (pollError.error) {
+          case "authorization_pending":
+            continue;
+          case "slow_down":
+            currentIntervalSec =
+              pollError.interval !== undefined && pollError.interval > currentIntervalSec
+                ? Math.ceil(pollError.interval)
+                : currentIntervalSec + DEVICE_FLOW_SLOW_DOWN_INCREMENT_SECONDS;
+            continue;
+          case "expired_token":
+            return yield* new PluginError({
+              code: "oauth_error",
+              message: "Device authorization code expired. Start sign-in again.",
+            });
+          case "access_denied":
+            return yield* new PluginError({
+              code: "oauth_error",
+              message: "Authorization was declined in the browser.",
+            });
+          case "device_flow_disabled":
+            return yield* new PluginError({
+              code: "oauth_error",
+              message:
+                "Device Flow is not enabled for this OAuth app. Enable Device Flow in the app settings and try again.",
+            });
+          default:
+            return yield* new PluginError({
+              code: "oauth_error",
+              message: `OAuth Device Flow failed: ${
+                pollError.errorDescription ?? pollError.error ?? `HTTP ${pollResponse.value.status}`
+              }`,
+            });
+        }
+      }
+    }).pipe(
+      Effect.matchEffect({
+        onFailure: (error) => Deferred.fail(outcome, error).pipe(Effect.asVoid),
+        onSuccess: () => Deferred.succeed(outcome, undefined).pipe(Effect.asVoid),
+      }),
+      Effect.onInterrupt(() =>
+        Deferred.fail(
+          outcome,
+          new PluginError({
+            code: "oauth_error",
+            message: "OAuth sign-in was cancelled.",
+          }),
+        ).pipe(Effect.ignore),
+      ),
+    );
+
+    const fiber = yield* Effect.forkIn(pollLoop, serviceScope);
+    yield* Ref.update(pendingDeviceFlows, (current) => {
+      const active = current.get(input.connectorId);
+      if (active?.flowId !== flowId || active.cancelled) return current;
+      return new Map(current).set(input.connectorId, { ...active, fiber });
+    });
+
+    return {
+      kind: "device_code",
+      connectorId: input.connectorId,
+      flowId,
+      authorizationUrl: verificationUriComplete ?? verificationUri,
+      verificationUri,
+      ...(verificationUriComplete !== undefined ? { verificationUriComplete } : {}),
+      userCode,
+      expiresAt,
+      intervalSeconds,
+    };
+  });
+
+  const waitForDeviceFlow: McpOAuthClient["Service"]["waitForDeviceFlow"] = Effect.fn(
+    "McpOAuthClient.waitForDeviceFlow",
+  )(function* (connectorId, flowId) {
+    yield* pruneExpiredFlows;
+    const active = (yield* Ref.get(pendingDeviceFlows)).get(connectorId);
+    if (!active || (flowId !== undefined && active.flowId !== flowId)) {
+      return yield* new PluginError({
+        code: "oauth_error",
+        message:
+          "OAuth device sign-in session expired or was not found. Start authorization again.",
+      });
+    }
+    return yield* Deferred.await(active.outcome);
   });
 
   const readStoredDcrClient = (
@@ -673,10 +1088,38 @@ const make = Effect.gen(function* () {
         input.resourceUrl,
         input.oauth?.authorizationServerUrl,
       );
+      const scopes =
+        input.oauth?.scopes && input.oauth.scopes.length > 0 ? input.oauth.scopes : defaultScopes;
+      const supportsDeviceCode =
+        authServer.deviceAuthorizationEndpoint !== undefined &&
+        (authServer.grantTypesSupported === undefined ||
+          authServer.grantTypesSupported.includes(DEVICE_CODE_GRANT_TYPE));
+      // Per RFC 8414 §2, omitting token_endpoint_auth_methods_supported defaults to client_secret_basic (not public "none").
+      const supportsPublicAuthCode =
+        authServer.tokenEndpointAuthMethodsSupported?.includes("none") === true;
+
+      const explicitOrDefaultClientId =
+        input.oauth?.clientId?.trim() || input.defaultClientId?.trim() || undefined;
+      if (
+        explicitOrDefaultClientId &&
+        supportsDeviceCode &&
+        !supportsPublicAuthCode &&
+        authServer.deviceAuthorizationEndpoint
+      ) {
+        return yield* startDeviceFlow({
+          connectorId: input.connectorId,
+          deviceAuthorizationEndpoint: authServer.deviceAuthorizationEndpoint,
+          tokenEndpoint: authServer.tokenEndpoint,
+          authorizationServer: authServer.issuer,
+          clientId: explicitOrDefaultClientId,
+          scopes,
+        });
+      }
+
       const origin = resolveCallbackOrigin(input.callbackOrigin);
       const redirectUri = `${origin}${MCP_CONNECTOR_OAUTH_CALLBACK_PATH}`;
 
-      let clientId = input.oauth?.clientId;
+      let clientId = explicitOrDefaultClientId;
       let clientSecret: string | undefined;
       if (!clientId) {
         const cachedDcr = yield* readStoredDcrClient(input.connectorId);
@@ -691,8 +1134,9 @@ const make = Effect.gen(function* () {
           if (!authServer.registrationEndpoint) {
             return yield* new PluginError({
               code: "oauth_error",
-              message:
-                "This MCP server does not advertise Dynamic Client Registration. Supply a Client ID in connector settings.",
+              message: supportsDeviceCode
+                ? "This MCP server does not advertise Dynamic Client Registration, but supports OAuth Device Flow. Supply an OAuth Client ID (with Device Flow enabled) in connector settings, or switch to Bearer token."
+                : "This MCP server does not advertise Dynamic Client Registration. Supply a Client ID in connector settings, or switch to Bearer token.",
             });
           }
           const registered = yield* registerClientDcr({
@@ -711,8 +1155,7 @@ const make = Effect.gen(function* () {
         }
       }
 
-      const scopes =
-        input.oauth?.scopes && input.oauth.scopes.length > 0 ? input.oauth.scopes : defaultScopes;
+      yield* cancelDeviceFlow(input.connectorId);
       const state = NodeCrypto.randomBytes(24).toString("base64url");
       const pkce = generatePkcePair();
 
@@ -745,6 +1188,7 @@ const make = Effect.gen(function* () {
       yield* Ref.update(pendingFlows, (current) => new Map(current).set(state, flow));
 
       return {
+        kind: "authorization_code",
         connectorId: input.connectorId,
         authorizationUrl: authUrl.toString(),
         state,
@@ -814,10 +1258,7 @@ const make = Effect.gen(function* () {
       ...(flow.clientSecret !== undefined ? { clientSecret: flow.clientSecret } : {}),
     });
 
-    const listeners = yield* Ref.get(completionListeners);
-    for (const listener of listeners) {
-      yield* listener(flow.connectorId).pipe(Effect.ignore);
-    }
+    yield* notifyCompletionListeners(flow.connectorId);
     return { connectorId: flow.connectorId };
   });
 
@@ -854,6 +1295,7 @@ const make = Effect.gen(function* () {
   const disconnect: McpOAuthClient["Service"]["disconnect"] = Effect.fn(
     "McpOAuthClient.disconnect",
   )(function* (connectorId) {
+    yield* cancelDeviceFlow(connectorId);
     yield* secretStore.remove(oauthDcrSecretName(connectorId)).pipe(Effect.ignore);
     yield* secretStore.remove(oauthSecretName(connectorId)).pipe(
       Effect.mapError(
@@ -875,6 +1317,8 @@ const make = Effect.gen(function* () {
     getState,
     getAccessToken,
     startFlow,
+    waitForDeviceFlow,
+    cancelDeviceFlow,
     completeCallback,
     completeFromCallbackUrl,
     disconnect,

@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { SecretReference } from "./secretReference.ts";
 
 export const MCP_CONNECTOR_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
@@ -31,8 +31,28 @@ export const McpConnectorStatus = Schema.Literals([
 ]);
 export type McpConnectorStatus = typeof McpConnectorStatus.Type;
 
-export const McpConnectorSourceKind = Schema.Literals(["custom", "catalog", "plugin"]);
+export const McpConnectorSourceKind = Schema.Literals(["custom", "catalog", "plugin", "registry"]);
 export type McpConnectorSourceKind = typeof McpConnectorSourceKind.Type;
+
+export const McpRegistrySource = Schema.Literals(["github", "official"]);
+export type McpRegistrySource = typeof McpRegistrySource.Type;
+
+export const McpRegistryTransportFilter = Schema.Literals(["all", "remote", "local"]);
+export type McpRegistryTransportFilter = typeof McpRegistryTransportFilter.Type;
+
+export const McpRegistryTrustTier = Schema.Literals([
+  "github_curated",
+  "domain_verified",
+  "community_namespace",
+]);
+export type McpRegistryTrustTier = typeof McpRegistryTrustTier.Type;
+
+export const McpRegistrySearchWarning = Schema.Literals([
+  "query_too_short",
+  "upstream_unavailable_using_cache",
+  "rate_limited",
+]);
+export type McpRegistrySearchWarning = typeof McpRegistrySearchWarning.Type;
 
 export const McpConnectorSecretValueInput = Schema.Union([
   Schema.Struct({
@@ -119,10 +139,15 @@ export const McpConnectorView = Schema.Struct({
   description: Schema.optional(Schema.String),
   category: Schema.optional(Schema.String),
   iconSlug: Schema.optional(Schema.String),
+  iconUrl: Schema.optional(TrimmedNonEmptyString),
+  darkIconUrl: Schema.optional(TrimmedNonEmptyString),
   docsUrl: Schema.optional(Schema.String),
   enabled: Schema.Boolean,
   source: McpConnectorSourceKind,
   catalogId: Schema.optional(TrimmedNonEmptyString),
+  registrySource: Schema.optional(McpRegistrySource),
+  registryServerName: Schema.optional(TrimmedNonEmptyString),
+  registryVersion: Schema.optional(TrimmedNonEmptyString),
   pluginId: Schema.optional(PluginId),
   transport: McpConnectorTransportView,
   status: McpConnectorStatus,
@@ -142,13 +167,100 @@ export const McpConnectorCatalogEntry = Schema.Struct({
   description: TrimmedNonEmptyString,
   category: Schema.Literals(["productivity", "engineering", "design", "commerce", "data"]),
   iconSlug: TrimmedNonEmptyString,
+  iconUrl: Schema.optional(TrimmedNonEmptyString),
+  darkIconUrl: Schema.optional(TrimmedNonEmptyString),
   url: TrimmedNonEmptyString,
   defaultAuthMode: McpConnectorAuthMode,
+  defaultOAuthClientId: Schema.optional(TrimmedNonEmptyString),
   defaultScopes: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   docsUrl: TrimmedNonEmptyString,
   supportsMcpApps: Schema.Boolean,
 });
 export type McpConnectorCatalogEntry = typeof McpConnectorCatalogEntry.Type;
+
+export const McpRegistryInputField = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  description: Schema.optional(Schema.String),
+  isRequired: Schema.Boolean,
+  isSecret: Schema.Boolean,
+  defaultValue: Schema.optional(Schema.String),
+  valueTemplate: Schema.optional(Schema.String),
+  format: Schema.optional(Schema.String),
+  choices: Schema.optional(Schema.Array(Schema.String)),
+});
+export type McpRegistryInputField = typeof McpRegistryInputField.Type;
+
+export const McpRegistryHttpInstallOption = Schema.Struct({
+  kind: Schema.Literal("http"),
+  transportType: Schema.Literals(["streamable-http", "sse"]),
+  urlTemplate: TrimmedNonEmptyString,
+  urlVariables: Schema.Array(McpRegistryInputField),
+  headers: Schema.Array(McpRegistryInputField),
+  suggestedAuthMode: McpConnectorAuthMode,
+  bearerDescription: Schema.optional(Schema.String),
+  bearerRequired: Schema.optional(Schema.Boolean),
+});
+export type McpRegistryHttpInstallOption = typeof McpRegistryHttpInstallOption.Type;
+
+export const McpRegistryStdioInstallOption = Schema.Struct({
+  kind: Schema.Literal("stdio"),
+  registryType: Schema.Literals(["npm", "pypi", "oci"]),
+  packageIdentifier: TrimmedNonEmptyString,
+  packageVersion: Schema.optional(TrimmedNonEmptyString),
+  command: TrimmedNonEmptyString,
+  args: Schema.Array(Schema.String),
+  envVars: Schema.Array(McpRegistryInputField),
+});
+export type McpRegistryStdioInstallOption = typeof McpRegistryStdioInstallOption.Type;
+
+export const McpRegistryInstallOption = Schema.Union([
+  McpRegistryHttpInstallOption,
+  McpRegistryStdioInstallOption,
+]);
+export type McpRegistryInstallOption = typeof McpRegistryInstallOption.Type;
+
+export const McpRegistryServerEntry = Schema.Struct({
+  serverName: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  description: Schema.String,
+  version: TrimmedNonEmptyString,
+  source: McpRegistrySource,
+  trustTier: McpRegistryTrustTier,
+  namespace: TrimmedNonEmptyString,
+  websiteUrl: Schema.optional(TrimmedNonEmptyString),
+  repositoryUrl: Schema.optional(TrimmedNonEmptyString),
+  iconUrl: Schema.optional(TrimmedNonEmptyString),
+  darkIconUrl: Schema.optional(TrimmedNonEmptyString),
+  stargazerCount: Schema.optional(Schema.Int),
+  publishedAt: Schema.optional(Schema.String),
+  updatedAt: Schema.optional(Schema.String),
+  installOptions: Schema.Array(McpRegistryInstallOption),
+  hasRemote: Schema.Boolean,
+  hasLocal: Schema.Boolean,
+});
+export type McpRegistryServerEntry = typeof McpRegistryServerEntry.Type;
+
+export const McpRegistrySearchInput = Schema.Struct({
+  source: McpRegistrySource,
+  query: Schema.optional(Schema.String),
+  transport: Schema.optional(McpRegistryTransportFilter),
+  cursor: Schema.optional(TrimmedNonEmptyString),
+  limit: Schema.optional(Schema.Int),
+  forceRefresh: Schema.optional(Schema.Boolean),
+});
+export type McpRegistrySearchInput = typeof McpRegistrySearchInput.Type;
+
+export const McpRegistrySearchResult = Schema.Struct({
+  source: McpRegistrySource,
+  entries: Schema.Array(McpRegistryServerEntry),
+  nextCursor: Schema.optional(TrimmedNonEmptyString),
+  totalCount: Schema.optional(Schema.Int),
+  fetchedAt: Schema.String,
+  fromCache: Schema.Boolean,
+  stale: Schema.optional(Schema.Boolean),
+  warning: Schema.optional(McpRegistrySearchWarning),
+});
+export type McpRegistrySearchResult = typeof McpRegistrySearchResult.Type;
 
 export const McpConnectorHttpTransportInput = Schema.Struct({
   kind: Schema.Literal("http"),
@@ -192,10 +304,15 @@ export const McpConnectorUpsertInput = Schema.Struct({
   description: Schema.optional(Schema.String),
   category: Schema.optional(Schema.String),
   iconSlug: Schema.optional(Schema.String),
+  iconUrl: Schema.optional(TrimmedNonEmptyString),
+  darkIconUrl: Schema.optional(TrimmedNonEmptyString),
   docsUrl: Schema.optional(Schema.String),
   enabled: Schema.optional(Schema.Boolean),
   source: Schema.optional(McpConnectorSourceKind),
   catalogId: Schema.optional(TrimmedNonEmptyString),
+  registrySource: Schema.optional(McpRegistrySource),
+  registryServerName: Schema.optional(TrimmedNonEmptyString),
+  registryVersion: Schema.optional(TrimmedNonEmptyString),
   transport: McpConnectorTransportInput,
 });
 export type McpConnectorUpsertInput = typeof McpConnectorUpsertInput.Type;
@@ -223,13 +340,47 @@ export const McpConnectorOAuthStartInput = Schema.Struct({
 });
 export type McpConnectorOAuthStartInput = typeof McpConnectorOAuthStartInput.Type;
 
-export const McpConnectorOAuthStartResult = Schema.Struct({
+export const McpConnectorOAuthAuthorizationCodeStartResult = Schema.Struct({
+  kind: Schema.Literal("authorization_code"),
   connectorId: McpConnectorId,
   authorizationUrl: TrimmedNonEmptyString,
   state: TrimmedNonEmptyString,
   redirectUri: TrimmedNonEmptyString,
 });
+export type McpConnectorOAuthAuthorizationCodeStartResult =
+  typeof McpConnectorOAuthAuthorizationCodeStartResult.Type;
+
+export const McpConnectorOAuthDeviceCodeStartResult = Schema.Struct({
+  kind: Schema.Literal("device_code"),
+  connectorId: McpConnectorId,
+  flowId: TrimmedNonEmptyString,
+  authorizationUrl: TrimmedNonEmptyString,
+  verificationUri: TrimmedNonEmptyString,
+  verificationUriComplete: Schema.optional(TrimmedNonEmptyString),
+  userCode: TrimmedNonEmptyString,
+  expiresAt: IsoDateTime,
+  intervalSeconds: Schema.Int,
+});
+export type McpConnectorOAuthDeviceCodeStartResult =
+  typeof McpConnectorOAuthDeviceCodeStartResult.Type;
+
+export const McpConnectorOAuthStartResult = Schema.Union([
+  McpConnectorOAuthAuthorizationCodeStartResult,
+  McpConnectorOAuthDeviceCodeStartResult,
+]);
 export type McpConnectorOAuthStartResult = typeof McpConnectorOAuthStartResult.Type;
+
+export const McpConnectorOAuthWaitInput = Schema.Struct({
+  id: McpConnectorId,
+  flowId: Schema.optional(TrimmedNonEmptyString),
+});
+export type McpConnectorOAuthWaitInput = typeof McpConnectorOAuthWaitInput.Type;
+
+export const McpConnectorOAuthCancelInput = Schema.Struct({
+  id: McpConnectorId,
+  flowId: Schema.optional(TrimmedNonEmptyString),
+});
+export type McpConnectorOAuthCancelInput = typeof McpConnectorOAuthCancelInput.Type;
 
 export const McpConnectorOAuthCompleteInput = Schema.Struct({
   id: McpConnectorId,
@@ -301,6 +452,20 @@ export type McpConnectorImportLocalResult = typeof McpConnectorImportLocalResult
 export const ManagedSkillScope = Schema.Literals(["personal", "space"]);
 export type ManagedSkillScope = typeof ManagedSkillScope.Type;
 
+export const INSTALL_SKILL_SLUG = "install-skill";
+
+export const ManagedSkillOrigin = Schema.Literals(["user", "anywork"]);
+export type ManagedSkillOrigin = typeof ManagedSkillOrigin.Type;
+
+export const ManagedSkillSourceKind = Schema.Literals([
+  "managed",
+  "shared",
+  "plugin",
+  "office",
+  "bundled",
+]);
+export type ManagedSkillSourceKind = typeof ManagedSkillSourceKind.Type;
+
 export const ManagedSkillSummary = Schema.Struct({
   id: TrimmedNonEmptyString,
   slug: ManagedSkillSlug,
@@ -311,6 +476,8 @@ export const ManagedSkillSummary = Schema.Struct({
   iconPath: Schema.optional(TrimmedNonEmptyString),
   iconUrl: Schema.optional(TrimmedNonEmptyString),
   scope: ManagedSkillScope,
+  origin: Schema.optional(ManagedSkillOrigin),
+  sourceKind: Schema.optional(ManagedSkillSourceKind),
   spaceRoot: Schema.optional(TrimmedNonEmptyString),
   pluginId: Schema.optional(PluginId),
   enabled: Schema.Boolean,
@@ -334,17 +501,57 @@ export type ManagedSkillDetail = typeof ManagedSkillDetail.Type;
 
 export const ManagedSkillListInput = Schema.Struct({
   spaceRoots: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  locale: Schema.optional(TrimmedNonEmptyString),
 });
 export type ManagedSkillListInput = typeof ManagedSkillListInput.Type;
 
+export const SkillGroupingOutputGroup = Schema.Struct({
+  name: Schema.String,
+  keys: Schema.Array(Schema.String),
+});
+export type SkillGroupingOutputGroup = typeof SkillGroupingOutputGroup.Type;
+
+export const SkillGroupingOutput = Schema.Struct({
+  groups: Schema.Array(SkillGroupingOutputGroup),
+});
+export type SkillGroupingOutput = typeof SkillGroupingOutput.Type;
+
+export const SkillGroupAssignment = Schema.Struct({
+  name: TrimmedNonEmptyString,
+  skillKeys: Schema.Array(TrimmedNonEmptyString),
+});
+export type SkillGroupAssignment = typeof SkillGroupAssignment.Type;
+
+export const SkillGroupCatalog = Schema.Struct({
+  groups: Schema.Array(SkillGroupAssignment),
+  updatedAt: IsoDateTime,
+  model: Schema.optional(TrimmedNonEmptyString),
+  fingerprint: Schema.optional(TrimmedNonEmptyString),
+  locale: Schema.optional(TrimmedNonEmptyString),
+});
+export type SkillGroupCatalog = typeof SkillGroupCatalog.Type;
+
+/** Stable grouping key for shared (non-exclusive) skills across server and clients. */
+export function formatSharedSkillGroupKey(nameOrSlug: string): string {
+  return `shared:${nameOrSlug.trim().toLowerCase()}`;
+}
+
+/** Stable grouping key for assistant-exclusive built-in/plugin skills. */
+export function formatExclusiveSkillGroupKey(providerInstanceId: string, name: string): string {
+  return `exclusive:${providerInstanceId.trim()}:${name.trim().toLowerCase()}`;
+}
+
 export const ManagedSkillListResult = Schema.Struct({
   skills: Schema.Array(ManagedSkillSummary),
+  skillGroups: Schema.optional(SkillGroupCatalog),
+  skillGroupsPending: Schema.optional(Schema.Boolean),
 });
 export type ManagedSkillListResult = typeof ManagedSkillListResult.Type;
 
 export const ManagedSkillGetInput = Schema.Struct({
   scope: ManagedSkillScope,
   slug: ManagedSkillSlug,
+  origin: Schema.optional(ManagedSkillOrigin),
   spaceRoot: Schema.optional(TrimmedNonEmptyString),
   pluginId: Schema.optional(PluginId),
 });
@@ -373,6 +580,7 @@ export type ManagedSkillDeleteInput = typeof ManagedSkillDeleteInput.Type;
 export const ManagedSkillSetEnabledInput = Schema.Struct({
   scope: ManagedSkillScope,
   slug: ManagedSkillSlug,
+  origin: Schema.optional(ManagedSkillOrigin),
   spaceRoot: Schema.optional(TrimmedNonEmptyString),
   pluginId: Schema.optional(PluginId),
   enabled: Schema.Boolean,

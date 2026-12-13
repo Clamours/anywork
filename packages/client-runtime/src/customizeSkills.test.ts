@@ -10,13 +10,19 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  applySkillGroups,
+  buildInstallSkillPrompt,
   buildSkillMarkdown,
   filterCustomizeSkills,
+  formatExclusiveSkillGroupKey,
+  formatSharedSkillGroupKey,
   humanizeSkillDisplayName,
   isCustomizeTab,
   normalizeCustomizeTab,
   normalizeSkillScopeBucket,
   reconcileCustomizeSkills,
+  resolveManagedSkillSourceKind,
+  resolveSkillLaunchModelSelection,
   slugifySkillName,
 } from "./customizeSkills.ts";
 
@@ -57,6 +63,7 @@ function makeManagedSkill(input: {
   readonly slug: string;
   readonly displayName: string;
   readonly scope: "personal" | "space";
+  readonly origin?: "user" | "anywork";
   readonly spaceRoot?: string;
   readonly filePath: string;
   readonly projectedPaths?: ReadonlyArray<string>;
@@ -65,13 +72,16 @@ function makeManagedSkill(input: {
 }): ManagedSkillSummary {
   return {
     id:
-      input.scope === "space"
-        ? `space:${input.spaceRoot ?? ""}:${input.slug}`
-        : `personal:${input.slug}`,
+      input.origin === "anywork"
+        ? `anywork:${input.slug}`
+        : input.scope === "space"
+          ? `space:${input.spaceRoot ?? ""}:${input.slug}`
+          : `personal:${input.slug}`,
     slug: ManagedSkillSlug.make(input.slug),
     displayName: input.displayName,
     description: input.description ?? "",
     scope: input.scope,
+    ...(input.origin ? { origin: input.origin } : {}),
     ...(input.spaceRoot ? { spaceRoot: input.spaceRoot } : {}),
     ...(input.pluginId ? { pluginId: input.pluginId as ManagedSkillSummary["pluginId"] } : {}),
     enabled: true,
@@ -127,12 +137,22 @@ describe("customizeSkills", () => {
     expect(normalizeSkillScopeBucket("repo")).toBe("space");
     expect(normalizeSkillScopeBucket("project")).toBe("space");
     expect(normalizeSkillScopeBucket("personal")).toBe("personal");
-    expect(normalizeSkillScopeBucket("system")).toBe("builtin");
-    expect(normalizeSkillScopeBucket("app")).toBe("builtin");
+    expect(normalizeSkillScopeBucket("other")).toBe("personal");
+    expect(normalizeSkillScopeBucket("system")).toBe("provider");
+    expect(normalizeSkillScopeBucket("app")).toBe("provider");
   });
 
-  it("folds projected managed skills out of discovered skills and deduplicates shared provider skills", () => {
+  it("separates AnyWork bundled, user-installed, and per-provider exclusive skills", () => {
     const envId = EnvironmentId.make("local");
+    const bundledOfficeDocx = makeManagedSkill({
+      slug: "office-docx",
+      displayName: "Word (.docx) Workflow",
+      scope: "personal",
+      origin: "anywork",
+      filePath: "/home/u/.anywork/userdata/office-skills/office-docx/SKILL.md",
+      projectedPaths: ["/home/u/.agents/skills/office-docx/SKILL.md"],
+      description: "Read and edit Word documents",
+    });
     const managedWeekly = makeManagedSkill({
       slug: "weekly-brief",
       displayName: "Weekly Brief",
@@ -156,11 +176,27 @@ describe("customizeSkills", () => {
           scope: "user",
           enabled: true,
         },
+        // Unprojected custom user copy sharing a bundled AnyWork slug stays under userDiscovered.
+        {
+          name: "office-docx",
+          path: "/home/u/.claude/skills/office-docx/SKILL.md",
+          scope: "user",
+          description: "Custom Claude Word skill",
+          enabled: true,
+        },
         {
           name: "aws-iam",
           path: "/home/u/.claude/skills/aws-iam/SKILL.md",
           scope: "user",
           description: "IAM helper",
+          enabled: true,
+        },
+        // Same built-in name as Codex's plugin skill — must stay strictly isolated per provider.
+        {
+          name: "shared-builtin",
+          path: "/home/u/.claude/plugins/cache/acme/1.0/skills/shared-builtin/SKILL.md",
+          scope: "user",
+          description: "Claude exclusive plugin",
           enabled: true,
         },
         {
@@ -193,6 +229,12 @@ describe("customizeSkills", () => {
       displayName: "Codex",
       skills: [
         {
+          name: "office-docx",
+          path: "/home/u/.agents/skills/office-docx/SKILL.md",
+          scope: "user",
+          enabled: true,
+        },
+        {
           name: "weekly-brief",
           path: "/home/u/.codex/skills/weekly-brief/SKILL.md",
           scope: "user",
@@ -206,10 +248,32 @@ describe("customizeSkills", () => {
           enabled: true,
         },
         {
-          name: "builtin-doc",
-          path: "/app/.codex/plugins/doc/SKILL.md",
+          name: "shared-builtin",
+          path: "/home/u/.codex/plugins/cache/openai-curated-remote/shared/0.1/skills/shared-builtin/SKILL.md",
+          scope: "user",
+          description: "Codex exclusive plugin",
+          enabled: true,
+        },
+        // Duplicate exclusive skill within the same Codex instance dedupes cleanly.
+        {
+          name: "visualize:visualize",
+          path: "/home/u/.codex/plugins/cache/openai-bundled/visualize/1.0/skills/visualize/SKILL.md",
+          scope: "user",
+          enabled: true,
+        },
+        {
+          name: "visualize:visualize",
+          path: "/home/u/.codex/plugins/cache/openai-curated-remote/visualize/1.1/skills/visualize/SKILL.md",
+          scope: "user",
+          description: "Inline visualizer",
+          enabled: true,
+        },
+        // Exclusive skill sharing a slug with a user-managed skill must NOT be swallowed.
+        {
+          name: "weekly-brief",
+          path: "/home/u/.codex/skills/.system/weekly-brief/SKILL.md",
           scope: "system",
-          description: "Built-in doc tool",
+          description: "Codex system weekly brief",
           enabled: true,
         },
       ],
@@ -248,7 +312,7 @@ describe("customizeSkills", () => {
     });
 
     const reconciled = reconcileCustomizeSkills({
-      managedSkills: [managedWeekly],
+      managedSkills: [bundledOfficeDocx, managedWeekly],
       managedEnvironmentId: envId,
       environments: [
         {
@@ -260,62 +324,314 @@ describe("customizeSkills", () => {
       resolveProviderDisplayName: (provider) => provider.displayName ?? provider.instanceId,
     });
 
-    // Managed skill absorbed both Claude & Codex projections and does not reappear in discovered.
-    expect(reconciled.managed).toHaveLength(1);
-    expect(reconciled.managed[0]?.syncedProviders.map((p) => p.providerDisplayName)).toEqual([
+    // AnyWork bundled skill absorbed ONLY its exact projected path (Codex), not Claude's custom copy.
+    expect(reconciled.anywork).toHaveLength(1);
+    expect(reconciled.anywork[0]?.skill.slug).toBe("office-docx");
+    expect(reconciled.anywork[0]?.syncedProviders.map((p) => p.providerDisplayName)).toEqual([
+      "Codex",
+    ]);
+    const customClaudeDocx = reconciled.userDiscovered.find(
+      (entry) => entry.normalizedName === "office-docx",
+    );
+    expect(customClaudeDocx?.providers.map((p) => p.providerDisplayName)).toEqual(["Claude"]);
+
+    // User-managed skill absorbed both Claude & Codex projections and excluded replay/agent-only.
+    expect(reconciled.userManaged).toHaveLength(1);
+    expect(reconciled.userManaged[0]?.syncedProviders.map((p) => p.providerDisplayName)).toEqual([
       "Claude",
       "Codex",
     ]);
-    expect(reconciled.discovered.some((entry) => entry.normalizedName === "weekly-brief")).toBe(
+    expect(reconciled.userDiscovered.some((entry) => entry.normalizedName === "weekly-brief")).toBe(
       false,
     );
-    expect(reconciled.discovered.some((entry) => entry.normalizedName === "replay-only")).toBe(
+    expect(reconciled.userDiscovered.some((entry) => entry.normalizedName === "replay-only")).toBe(
       false,
     );
-    expect(reconciled.discovered.some((entry) => entry.normalizedName === "agent-only")).toBe(
+    expect(reconciled.userDiscovered.some((entry) => entry.normalizedName === "agent-only")).toBe(
       false,
     );
 
     // Same-project test-t3-app merged across Claude+Codex, while repo-b stays distinct.
-    const projectSkills = reconciled.discovered.filter((entry) => entry.scopeBucket === "space");
+    const projectSkills = reconciled.userDiscovered.filter(
+      (entry) => entry.scopeBucket === "space",
+    );
     expect(projectSkills).toHaveLength(2);
     const repoASkill = projectSkills.find((entry) => entry.skill.path.includes("/repo-a/"));
     expect(repoASkill?.providers.map((p) => p.providerDisplayName)).toEqual(["Claude", "Codex"]);
 
-    // Personal aws-iam merged across Claude+Codex and preserved the richer description.
-    const awsIam = reconciled.discovered.find((entry) => entry.normalizedName === "aws-iam");
+    // Personal aws-iam merged across Claude+Codex, preserving richer description and both paths.
+    const awsIam = reconciled.userDiscovered.find((entry) => entry.normalizedName === "aws-iam");
     expect(awsIam?.providers.map((p) => p.providerDisplayName)).toEqual(["Claude", "Codex"]);
+    expect(awsIam?.paths).toEqual([
+      "/home/u/.claude/skills/aws-iam/SKILL.md",
+      "/home/u/.codex/skills/aws-iam/SKILL.md",
+    ]);
+    expect(awsIam?.exclusiveProvider).toBeNull();
     expect(awsIam?.skill.description).toBe("Provides verified corrections for IAM behaviors");
 
-    // Counts add up cleanly: 1 managed personal + 2 project + 1 personal + 1 builtin = 5.
+    // Provider-exclusive skills are grouped strictly per provider and never merged cross-provider.
+    expect(
+      reconciled.providerExclusiveGroups.map((group) => ({
+        provider: group.provider.providerDisplayName,
+        skills: group.skills.map((entry) => entry.skill.name),
+      })),
+    ).toEqual([
+      { provider: "Claude", skills: ["shared-builtin"] },
+      { provider: "Codex", skills: ["shared-builtin", "visualize:visualize", "weekly-brief"] },
+    ]);
+    expect(reconciled.providerExclusive.every((entry) => entry.exclusiveProvider !== null)).toBe(
+      true,
+    );
+
+    // Counts add up: 1 anywork + (1 userManaged + 4 userDiscovered) + 4 providerExclusive = 10.
     expect(reconciled.scopeCounts).toEqual({
-      all: 5,
-      space: 2,
-      personal: 2,
-      builtin: 1,
+      all: 10,
+      anywork: 1,
+      user: 5,
     });
     expect(reconciled.providerDisplayNames).toEqual(["Claude", "Codex"]);
 
-    // Provider filter applies consistently to BOTH managed and discovered skills.
+    // Default shared view (providerDisplayName: null, no search query) shows only shared skills.
+    const sharedDefault = filterCustomizeSkills(reconciled, {
+      scope: "all",
+      providerDisplayName: null,
+      query: "",
+    });
+    expect(sharedDefault.anywork).toHaveLength(1);
+    expect(sharedDefault.userManaged).toHaveLength(1);
+    expect(sharedDefault.userDiscovered).toHaveLength(4);
+    expect(sharedDefault.providerExclusive).toHaveLength(0);
+    expect(sharedDefault.totalCount).toBe(6);
+
+    const anyworkOnly = filterCustomizeSkills(reconciled, {
+      scope: "anywork",
+      providerDisplayName: null,
+      query: "",
+    });
+    expect(anyworkOnly.anywork.map((item) => item.skill.slug)).toEqual(["office-docx"]);
+    expect(anyworkOnly.totalCount).toBe(1);
+
     const claudeOnly = filterCustomizeSkills(reconciled, {
       scope: "all",
       providerDisplayName: "Claude",
       query: "",
     });
-    expect(claudeOnly.managed.map((item) => item.skill.slug)).toEqual(["weekly-brief"]);
-    expect(claudeOnly.discovered.map((item) => item.normalizedName)).toEqual([
+    expect(claudeOnly.anywork).toHaveLength(0);
+    expect(claudeOnly.userManaged.map((item) => item.skill.slug)).toEqual(["weekly-brief"]);
+    expect(claudeOnly.userDiscovered.map((item) => item.normalizedName)).toEqual([
       "test-t3-app",
       "aws-iam",
+      "office-docx",
     ]);
-    expect(claudeOnly.totalCount).toBe(3);
+    expect(claudeOnly.providerExclusiveGroups.map((g) => g.provider.providerDisplayName)).toEqual([
+      "Claude",
+    ]);
+    expect(claudeOnly.totalCount).toBe(5);
 
-    const codexBuiltin = filterCustomizeSkills(reconciled, {
-      scope: "builtin",
-      providerDisplayName: "Codex",
-      query: "doc",
+    // Searching under the default shared view still surfaces matching assistant-exclusive skills.
+    const searchedExclusive = filterCustomizeSkills(reconciled, {
+      scope: "all",
+      providerDisplayName: null,
+      query: "visual",
     });
-    expect(codexBuiltin.managed).toHaveLength(0);
-    expect(codexBuiltin.discovered.map((item) => item.normalizedName)).toEqual(["builtin-doc"]);
-    expect(codexBuiltin.totalCount).toBe(1);
+    expect(searchedExclusive.providerExclusive.map((item) => item.normalizedName)).toEqual([
+      "visualize:visualize",
+    ]);
+    expect(searchedExclusive.totalCount).toBe(1);
+
+    const codexExclusiveSearch = filterCustomizeSkills(reconciled, {
+      scope: "all",
+      providerDisplayName: "Codex",
+      query: "visual",
+    });
+    expect(codexExclusiveSearch.providerExclusive.map((item) => item.normalizedName)).toEqual([
+      "visualize:visualize",
+    ]);
+    expect(codexExclusiveSearch.totalCount).toBe(1);
+  });
+
+  it("pins exclusive skills to their owning provider and switches incompatible sticky providers for shared skills", () => {
+    const codex = makeProvider({ instanceId: "codex", driver: "codex", displayName: "Codex" });
+    const claudeDisabled: ServerProvider = {
+      ...makeProvider({ instanceId: "claude", driver: "claudeAgent", displayName: "Claude" }),
+      enabled: false,
+    };
+    const devin = makeProvider({
+      instanceId: "acpRegistry_devin",
+      driver: "acpRegistry",
+      displayName: "Devin",
+    });
+    const providers = [codex, claudeDisabled, devin];
+
+    // Exclusive Codex skill pins to Codex even when Devin is active.
+    const codexLaunch = resolveSkillLaunchModelSelection({
+      providers,
+      exclusiveProviderInstanceId: codex.instanceId,
+      currentProviderInstanceId: devin.instanceId,
+    });
+    expect(codexLaunch.unavailableExclusiveProvider).toBe(false);
+    expect(codexLaunch.modelSelection?.instanceId).toBe(codex.instanceId);
+
+    // Exclusive skill owned by a disabled provider is reported unavailable.
+    expect(
+      resolveSkillLaunchModelSelection({
+        providers,
+        exclusiveProviderInstanceId: claudeDisabled.instanceId,
+        currentProviderInstanceId: codex.instanceId,
+      }),
+    ).toEqual({ modelSelection: null, unavailableExclusiveProvider: true });
+
+    // Shared skill preserves sticky provider when already supported.
+    expect(
+      resolveSkillLaunchModelSelection({
+        providers,
+        supportedProviderInstanceIds: [claudeDisabled.instanceId, codex.instanceId],
+        currentProviderInstanceId: codex.instanceId,
+      }),
+    ).toEqual({ modelSelection: null, unavailableExclusiveProvider: false });
+
+    // Shared skill switches away from an unsupported sticky provider (Devin) to the first ready owner (Codex).
+    const sharedFromDevin = resolveSkillLaunchModelSelection({
+      providers,
+      supportedProviderInstanceIds: [claudeDisabled.instanceId, codex.instanceId],
+      currentProviderInstanceId: devin.instanceId,
+    });
+    expect(sharedFromDevin.unavailableExclusiveProvider).toBe(false);
+    expect(sharedFromDevin.modelSelection?.instanceId).toBe(codex.instanceId);
+  });
+
+  it("partitions skills by saved AI groups, keeps unclassified skills first, and enforces minGroupSize", () => {
+    const items = [
+      { key: formatSharedSkillGroupKey("new-skill"), label: "New" },
+      { key: formatSharedSkillGroupKey("aws-compute"), label: "Compute" },
+      { key: formatSharedSkillGroupKey("aws-iam"), label: "IAM" },
+      { key: formatSharedSkillGroupKey("solo-in-group"), label: "Solo" },
+      { key: formatExclusiveSkillGroupKey("codex", "aws-compute"), label: "Codex AWS" },
+    ];
+    const catalog = {
+      updatedAt: "2026-12-06T00:00:00.000Z",
+      groups: [
+        {
+          name: "AWS",
+          skillKeys: [
+            formatSharedSkillGroupKey("aws-compute"),
+            formatSharedSkillGroupKey("aws-iam"),
+          ],
+        },
+        {
+          name: "Partial",
+          skillKeys: [
+            formatSharedSkillGroupKey("solo-in-group"),
+            formatSharedSkillGroupKey("filtered-out"),
+          ],
+        },
+      ],
+    };
+
+    const defaultGrouped = applySkillGroups(items, (item) => item.key, catalog);
+    expect(defaultGrouped.ungrouped.map((item) => item.label)).toEqual([
+      "New",
+      "Codex AWS",
+      "Solo",
+    ]);
+    expect(defaultGrouped.groups).toEqual([
+      {
+        name: "AWS",
+        items: [
+          { key: "shared:aws-compute", label: "Compute" },
+          { key: "shared:aws-iam", label: "IAM" },
+        ],
+      },
+    ]);
+
+    const searchGrouped = applySkillGroups(items, (item) => item.key, catalog, { minGroupSize: 1 });
+    expect(searchGrouped.groups.map((group) => [group.name, group.items.length])).toEqual([
+      ["AWS", 2],
+      ["Partial", 1],
+    ]);
+  });
+
+  it("matches disabled SKILL.disabled.md entries, resolves source kinds, and builds install prompts", () => {
+    const envId = EnvironmentId.make("env-1");
+    const disabledSharedSkill: ManagedSkillSummary = {
+      id: "personal:ppt-master",
+      slug: ManagedSkillSlug.make("ppt-master"),
+      displayName: "PPT Master",
+      description: "Slides",
+      scope: "personal",
+      sourceKind: "shared",
+      enabled: false,
+      filePath: "/home/u/.agents/skills/ppt-master/SKILL.disabled.md",
+      projectedPaths: [],
+      requiredConnectorIds: [],
+      updatedAt: "2026-12-06T00:00:00.000Z",
+    };
+    const reconciled = reconcileCustomizeSkills({
+      managedSkills: [disabledSharedSkill],
+      managedEnvironmentId: envId,
+      environments: [
+        {
+          environmentId: envId,
+          environmentLabel: "Local",
+          providers: [
+            makeProvider({
+              instanceId: "codex",
+              driver: "codex",
+              displayName: "Codex",
+              skills: [
+                {
+                  name: "ppt-master",
+                  path: "/home/u/.agents/skills/ppt-master/SKILL.md",
+                  scope: "user",
+                  enabled: true,
+                },
+              ],
+            }),
+          ],
+        },
+      ],
+      resolveProviderDisplayName: (provider) => provider.displayName ?? provider.instanceId,
+    });
+    expect(reconciled.userManaged).toHaveLength(1);
+    expect(reconciled.userDiscovered).toHaveLength(0);
+
+    expect(
+      resolveManagedSkillSourceKind({
+        slug: ManagedSkillSlug.make("install-skill"),
+        origin: "anywork",
+      }),
+    ).toBe("bundled");
+    expect(
+      resolveManagedSkillSourceKind({
+        slug: ManagedSkillSlug.make("office-pptx"),
+        origin: "anywork",
+      }),
+    ).toBe("office");
+    expect(
+      resolveManagedSkillSourceKind({
+        slug: ManagedSkillSlug.make("ppt-master"),
+        sourceKind: "shared",
+      }),
+    ).toBe("shared");
+
+    expect(buildInstallSkillPrompt({ source: "  ", scope: "personal" })).toBe("$install-skill ");
+    expect(
+      buildInstallSkillPrompt({
+        source: "https://github.com/hugohe3/ppt-master",
+        scope: "personal",
+      }),
+    ).toBe(
+      "$install-skill Install and configure the skill from: https://github.com/hugohe3/ppt-master\nTarget scope: global (~/.agents/skills)",
+    );
+    expect(
+      buildInstallSkillPrompt({
+        source: "hugohe3/ppt-master",
+        scope: "space",
+        spaceRoot: "/work/deck",
+        spaceName: "Deck",
+      }),
+    ).toBe(
+      '$install-skill Install and configure the skill from: hugohe3/ppt-master\nTarget scope: project "Deck" (/work/deck/.agents/skills)',
+    );
   });
 });

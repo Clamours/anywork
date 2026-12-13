@@ -6,11 +6,14 @@ import { mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { NodeServices } from "@effect/platform-node";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
@@ -439,6 +442,10 @@ describe("McpHubService", () => {
             id,
             callbackOrigin: "https://t3.example.test",
           });
+          expect(started.kind).toBe("authorization_code");
+          if (started.kind !== "authorization_code") {
+            throw new Error("Expected authorization_code flow");
+          }
           const authUrl = new URL(started.authorizationUrl);
           expect(authUrl.origin).toBe(authServerOrigin);
           expect(authUrl.searchParams.get("client_id")).toBe("dcr-client-123");
@@ -775,6 +782,11 @@ describe("McpHubService", () => {
             id,
             callbackOrigin: "https://t3.example.test",
           });
+          expect(firstStart.kind).toBe("authorization_code");
+          expect(secondStart.kind).toBe("authorization_code");
+          if (secondStart.kind !== "authorization_code") {
+            throw new Error("Expected authorization_code flow");
+          }
           expect(registerCalls).toBe(1);
           expect(new URL(firstStart.authorizationUrl).searchParams.get("client_id")).toBe("dcr-1");
           expect(new URL(secondStart.authorizationUrl).searchParams.get("client_id")).toBe("dcr-1");
@@ -958,5 +970,452 @@ describe("McpHubService", () => {
           }).pipe(Effect.provide(hubLayer));
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "persists registry provenance and sanitized iconUrl, falls back to builtin catalog icons, and rejects unresolved URL template variables",
+    () => {
+      const { fetchImpl } = createInMemoryUpstreamFetch();
+      const testLayer = McpHubService.layerWithOptions({ fetchImplementation: fetchImpl }).pipe(
+        Layer.provideMerge(McpOAuthClient.layer),
+        Layer.provideMerge(ServerSecretStore.layer),
+        Layer.provideMerge(
+          ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-hub-reg-" }),
+        ),
+        Layer.provideMerge(FetchHttpClient.layer),
+        Layer.provideMerge(NodeCrypto.layer),
+        Layer.provideMerge(NodeServices.layer),
+      );
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const hub = yield* McpHubService.McpHubService;
+
+          const unresolved = yield* hub
+            .upsert({
+              id: decodeConnectorId("templated"),
+              name: "Templated",
+              enabled: false,
+              source: "registry",
+              transport: {
+                kind: "http",
+                url: "https://{tenant}.example.com/mcp",
+                authMode: "none",
+              },
+            })
+            .pipe(Effect.result);
+          expect(unresolved._tag).toBe("Failure");
+          if (unresolved._tag === "Failure") {
+            expect(unresolved.failure.code).toBe("invalid_input");
+          }
+
+          const saved = yield* hub.upsert({
+            id: decodeConnectorId("acme-reg"),
+            name: "Acme",
+            enabled: false,
+            source: "registry",
+            registrySource: "github",
+            registryServerName: "com.acme/mcp",
+            registryVersion: "1.4.2",
+            iconUrl: "https://example.com/icon.png",
+            darkIconUrl: "javascript:alert(1)",
+            transport: {
+              kind: "http",
+              url: "https://mcp.acme.com/mcp",
+              authMode: "none",
+            },
+          });
+          expect(saved.source).toBe("registry");
+          expect(saved.registrySource).toBe("github");
+          expect(saved.registryServerName).toBe("com.acme/mcp");
+          expect(saved.registryVersion).toBe("1.4.2");
+          expect(saved.iconUrl).toBe("https://example.com/icon.png");
+          expect(saved.darkIconUrl).toBeUndefined();
+
+          const builtin = yield* hub.upsert({
+            id: decodeConnectorId("notion"),
+            name: "Notion",
+            enabled: false,
+            source: "catalog",
+            catalogId: "notion",
+            transport: {
+              kind: "http",
+              url: "https://mcp.notion.com/mcp",
+              authMode: "oauth",
+            },
+          });
+          expect(builtin.iconUrl).toBe("https://github.com/makenotion.png?size=64");
+
+          const listed = yield* hub.list();
+          expect(listed.catalog.length).toBeGreaterThanOrEqual(15);
+          expect(listed.catalog.length).toBeLessThanOrEqual(20);
+          const cloudflare = listed.catalog.find((entry) => entry.id === "cloudflare");
+          expect(cloudflare?.url).toBe("https://mcp.cloudflare.com/mcp");
+          expect(cloudflare?.defaultAuthMode).toBe("oauth");
+        }).pipe(Effect.provide(testLayer)),
+      );
+    },
+  );
+
+  it.effect(
+    "completes RFC 8628 Device Flow with GitHub-style HTTP 200 pending/slow_down responses and env default Client ID",
+    () => {
+      const mcpUrl = "https://api.githubcopilot.com/mcp/";
+      const authServerOrigin = "https://github.com";
+      const deviceRequests: Array<URLSearchParams> = [];
+      const pollRequests: Array<URLSearchParams> = [];
+      let pollCount = 0;
+
+      const deviceFetch: typeof fetch = async (input, init) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url === "https://api.githubcopilot.com/.well-known/oauth-protected-resource/mcp") {
+          return new Response(
+            JSON.stringify({
+              resource: mcpUrl,
+              authorization_servers: [`${authServerOrigin}/login/oauth`],
+              scopes_supported: ["repo", "read:org"],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url === `${authServerOrigin}/.well-known/oauth-authorization-server/login/oauth`) {
+          // Matches live GitHub metadata: no registration_endpoint and omits token_endpoint_auth_methods_supported.
+          return new Response(
+            JSON.stringify({
+              issuer: `${authServerOrigin}/login/oauth`,
+              authorization_endpoint: `${authServerOrigin}/login/oauth/authorize`,
+              token_endpoint: `${authServerOrigin}/login/oauth/access_token`,
+              device_authorization_endpoint: `${authServerOrigin}/login/device/code`,
+              grant_types_supported: [
+                "authorization_code",
+                "refresh_token",
+                "urn:ietf:params:oauth:grant-type:device_code",
+              ],
+              code_challenge_methods_supported: ["S256"],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url === `${authServerOrigin}/login/device/code`) {
+          deviceRequests.push(new URLSearchParams(String(init?.body ?? "")));
+          return new Response(
+            JSON.stringify({
+              device_code: "dev-code-123",
+              user_code: "WDJB-MJHT",
+              verification_uri: `${authServerOrigin}/login/device`,
+              expires_in: 600,
+              interval: 5,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url === `${authServerOrigin}/login/oauth/access_token`) {
+          pollRequests.push(new URLSearchParams(String(init?.body ?? "")));
+          pollCount += 1;
+          if (pollCount === 1) {
+            return new Response(JSON.stringify({ error: "authorization_pending" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          if (pollCount === 2) {
+            return new Response(JSON.stringify({ error: "slow_down", interval: 10 }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+          return new Response(
+            JSON.stringify({
+              access_token: "gho_device_token_xyz",
+              token_type: "bearer",
+              scope: "repo,read:org",
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url === mcpUrl) {
+          const authHeader =
+            init?.headers && typeof init.headers === "object" && !Array.isArray(init.headers)
+              ? ((init.headers as Record<string, string>)["authorization"] ??
+                (init.headers as Record<string, string>)["Authorization"])
+              : undefined;
+          if (authHeader !== "Bearer gho_device_token_xyz") {
+            return new Response("Unauthorized", {
+              status: 401,
+              headers: {
+                "www-authenticate":
+                  'Bearer resource_metadata="https://api.githubcopilot.com/.well-known/oauth-protected-resource/mcp"',
+              },
+            });
+          }
+          const msg = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          if (msg.method === "initialize") {
+            return new Response(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  protocolVersion: "2025-11-25",
+                  capabilities: { tools: {} },
+                  serverInfo: { name: "github-mcp", version: "1.0.0" },
+                },
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          if (msg.method === "tools/list") {
+            return new Response(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  tools: [
+                    {
+                      name: "list_pull_requests",
+                      description: "List PRs",
+                      inputSchema: { type: "object", properties: {} },
+                    },
+                  ],
+                },
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response(null, { status: 202 });
+        }
+        return new Response("Not Found", { status: 404 });
+      };
+
+      const makeLayer = (env: Readonly<Record<string, string | undefined>>) =>
+        McpHubService.layerWithOptions({ fetchImplementation: deviceFetch, env }).pipe(
+          Layer.provideMerge(McpOAuthClient.layer),
+          Layer.provideMerge(ServerSecretStore.layer),
+          Layer.provideMerge(
+            ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-device-test-" }),
+          ),
+          Layer.provideMerge(
+            FetchHttpClient.layer.pipe(
+              Layer.provide(Layer.succeed(FetchHttpClient.Fetch, deviceFetch)),
+            ),
+          ),
+          Layer.provideMerge(NodeCrypto.layer),
+          Layer.provideMerge(NodeServices.layer),
+        );
+
+      return Effect.gen(function* () {
+        // Without a client ID, startOAuth reports the Device Flow hint.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const hub = yield* McpHubService.McpHubService;
+            const id = decodeConnectorId("github");
+            yield* hub.upsert({
+              id,
+              name: "GitHub",
+              source: "catalog",
+              catalogId: "github",
+              enabled: true,
+              transport: { kind: "http", url: mcpUrl, authMode: "oauth", headers: {} },
+            });
+            const err = yield* hub.startOAuth({ id }).pipe(Effect.flip);
+            expect(err.code).toBe("oauth_error");
+            expect(err.message).toContain("Device Flow");
+          }).pipe(Effect.provide(makeLayer({}))),
+        );
+
+        // With ANYWORK_GITHUB_MCP_OAUTH_CLIENT_ID configured, Device Flow runs without client_secret.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const hub = yield* McpHubService.McpHubService;
+            const id = decodeConnectorId("github");
+            yield* hub.upsert({
+              id,
+              name: "GitHub",
+              source: "catalog",
+              catalogId: "github",
+              enabled: true,
+              transport: { kind: "http", url: mcpUrl, authMode: "oauth", headers: {} },
+            });
+
+            const started = yield* hub.startOAuth({ id });
+            expect(started.kind).toBe("device_code");
+            if (started.kind !== "device_code") {
+              throw new Error("Expected device_code flow");
+            }
+            expect(started.userCode).toBe("WDJB-MJHT");
+            expect(started.verificationUri).toBe("https://github.com/login/device");
+            expect(started.intervalSeconds).toBe(5);
+            expect(deviceRequests[0]?.get("client_id")).toBe("Ov23liTestClientId");
+            expect(deviceRequests[0]?.get("scope")).toBe("repo read:org");
+            expect(deviceRequests[0]?.has("client_secret")).toBe(false);
+
+            const waitFiber = yield* Effect.forkScoped(
+              hub.waitOAuth({ id, flowId: started.flowId }),
+            );
+
+            // Poll 1 at 5s -> authorization_pending (HTTP 200).
+            yield* TestClock.adjust(Duration.seconds(5));
+            expect(pollCount).toBe(1);
+            // Poll 2 at +5s -> slow_down with interval: 10 (HTTP 200).
+            yield* TestClock.adjust(Duration.seconds(5));
+            expect(pollCount).toBe(2);
+            // After slow_down (interval=10s), +5s must NOT poll early.
+            yield* TestClock.adjust(Duration.seconds(5));
+            expect(pollCount).toBe(2);
+            // At +10s total -> succeeds with access_token.
+            yield* TestClock.adjust(Duration.seconds(5));
+
+            const connected = yield* Fiber.join(waitFiber);
+            expect(connected.status).toBe("connected");
+            expect(connected.toolCount).toBe(1);
+            expect(connected.oauthState?.connected).toBe(true);
+            expect(connected.oauthState?.scopes).toEqual(["repo", "read:org"]);
+            expect(pollRequests[2]?.get("grant_type")).toBe(
+              "urn:ietf:params:oauth:grant-type:device_code",
+            );
+            expect(pollRequests[2]?.has("client_secret")).toBe(false);
+          }).pipe(
+            Effect.provide(makeLayer({ ANYWORK_GITHUB_MCP_OAUTH_CLIENT_ID: "Ov23liTestClientId" })),
+          ),
+        );
+      });
+    },
+  );
+
+  it.effect(
+    "cancels active Device Flow without signing in and reports clear hint for unauthenticated MCP servers",
+    () => {
+      const authOrigin = "https://auth.device.example";
+      const deviceMcpUrl = "https://mcp.device.example/mcp";
+      const publicDocsUrl = "https://docs.public.example/mcp";
+      let pollCalls = 0;
+
+      const customFetch: typeof fetch = async (input, init) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url === publicDocsUrl) {
+          const msg = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+          if (msg.method === "initialize") {
+            return new Response(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: {
+                  protocolVersion: "2025-11-25",
+                  capabilities: { tools: {} },
+                  serverInfo: { name: "public-docs", version: "1.0.0" },
+                },
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response(null, { status: 202 });
+        }
+        if (url === "https://mcp.device.example/.well-known/oauth-protected-resource/mcp") {
+          return new Response(
+            JSON.stringify({ resource: deviceMcpUrl, authorization_servers: [authOrigin] }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url === `${authOrigin}/.well-known/oauth-authorization-server`) {
+          return new Response(
+            JSON.stringify({
+              issuer: authOrigin,
+              authorization_endpoint: `${authOrigin}/authorize`,
+              token_endpoint: `${authOrigin}/token`,
+              device_authorization_endpoint: `${authOrigin}/device`,
+              grant_types_supported: ["urn:ietf:params:oauth:grant-type:device_code"],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url === `${authOrigin}/device`) {
+          return new Response(
+            JSON.stringify({
+              device_code: "dev-cancel-1",
+              user_code: "ABCD-EFGH",
+              verification_uri: `${authOrigin}/verify`,
+              expires_in: 300,
+              interval: 5,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url === `${authOrigin}/token`) {
+          pollCalls += 1;
+          return new Response(JSON.stringify({ access_token: "should-not-save" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url === deviceMcpUrl) {
+          return new Response("Unauthorized", { status: 401 });
+        }
+        return new Response("Not Found", { status: 404 });
+      };
+
+      const testLayer = McpHubService.layerWithOptions({ fetchImplementation: customFetch }).pipe(
+        Layer.provideMerge(McpOAuthClient.layer),
+        Layer.provideMerge(ServerSecretStore.layer),
+        Layer.provideMerge(
+          ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-cancel-test-" }),
+        ),
+        Layer.provideMerge(
+          FetchHttpClient.layer.pipe(
+            Layer.provide(Layer.succeed(FetchHttpClient.Fetch, customFetch)),
+          ),
+        ),
+        Layer.provideMerge(NodeCrypto.layer),
+        Layer.provideMerge(NodeServices.layer),
+      );
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const hub = yield* McpHubService.McpHubService;
+
+          const docsId = decodeConnectorId("public-docs");
+          yield* hub.upsert({
+            id: docsId,
+            name: "Public Docs",
+            enabled: true,
+            transport: { kind: "http", url: publicDocsUrl, authMode: "oauth", headers: {} },
+          });
+          const docsErr = yield* hub.startOAuth({ id: docsId }).pipe(Effect.flip);
+          expect(docsErr.code).toBe("oauth_error");
+          expect(docsErr.message).toContain("without requiring authentication");
+
+          const deviceId = decodeConnectorId("device-app");
+          yield* hub.upsert({
+            id: deviceId,
+            name: "Device App",
+            enabled: true,
+            transport: {
+              kind: "http",
+              url: deviceMcpUrl,
+              authMode: "oauth",
+              headers: {},
+              oauth: { clientId: "custom-client-id" },
+            },
+          });
+          const started = yield* hub.startOAuth({ id: deviceId });
+          expect(started.kind).toBe("device_code");
+          if (started.kind !== "device_code") {
+            throw new Error("Expected device_code flow");
+          }
+
+          const waitFiber = yield* Effect.forkScoped(
+            hub.waitOAuth({ id: deviceId, flowId: started.flowId }).pipe(Effect.flip),
+          );
+          yield* hub.cancelOAuth({ id: deviceId, flowId: started.flowId });
+          const cancelErr = yield* Fiber.join(waitFiber);
+          expect(cancelErr.message).toContain("cancelled");
+
+          yield* TestClock.adjust(Duration.seconds(10));
+          expect(pollCalls).toBe(0);
+          const listed = yield* hub.list();
+          expect(listed.connectors.find((c) => c.id === deviceId)?.status).toBe("auth_required");
+        }).pipe(Effect.provide(testLayer)),
+      );
+    },
   );
 });

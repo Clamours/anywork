@@ -6,9 +6,11 @@ import {
   type ManagedSkillGetInput,
   type ManagedSkillListInput,
   type ManagedSkillListResult,
+  type ManagedSkillOrigin,
   ManagedSkillScope,
   type ManagedSkillSetEnabledInput,
   ManagedSkillSlug,
+  type ManagedSkillSourceKind,
   type ManagedSkillSummary,
   type ManagedSkillUpsertInput,
   MCP_CONNECTOR_ID_PATTERN,
@@ -24,7 +26,10 @@ import {
   type PluginPackageSetEnabledInput,
   PluginPackageSource,
   type PluginPackageView,
+  type ServerProvider,
   SKILL_SLUG_PATTERN,
+  SkillGroupCatalog,
+  TextGenerationError,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -34,6 +39,7 @@ import { extractSkillIconFrontmatter } from "@t3tools/shared/skillIconMetadata";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -49,7 +55,20 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { parse as parseYamlDocument } from "yaml";
 
 import * as ServerConfig from "../config.ts";
+import { BUNDLED_OFFICE_SKILL_SLUGS } from "../office/bundledSkills.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import { BUNDLED_CORE_SKILL_SLUGS, renderBundledCoreSkills } from "./bundledSkills.ts";
 import * as McpHubService from "./McpHubService.ts";
+import {
+  buildSkillGroupingPrompt,
+  collectSkillGroupingCandidates,
+  computeSkillGroupingFingerprint,
+  MIN_SKILLS_PER_GROUP,
+  normalizeSkillGroupingLocale,
+  sanitizeSkillGroupingOutput,
+} from "./SkillGrouping.ts";
 import {
   ACTIVE_SKILL_FILENAME,
   copySkillDirectoryToDestination,
@@ -69,6 +88,9 @@ const GIT_CLONE_TIMEOUT = Duration.seconds(45);
 const GIT_REF_PATTERN = /^[a-zA-Z0-9._/-]{1,128}$/;
 const LIST_CACHE_TTL_MS = 15_000;
 const LIST_CACHE_MAX_ENTRIES = 16;
+const BUNDLED_CORE_SKILL_SLUG_SET = new Set<string>(BUNDLED_CORE_SKILL_SLUGS);
+const BUNDLED_OFFICE_SKILL_SLUG_SET = new Set<string>(BUNDLED_OFFICE_SKILL_SLUGS);
+const BUNDLED_OFFICE_SKILL_MARKER = "ANYWORK_OFFICE_PYTHON";
 
 type InstallableSkillSource =
   | {
@@ -115,8 +137,15 @@ const StoredPluginRegistry = Schema.Struct({
   version: Schema.Literal(1),
   packages: Schema.Array(StoredPluginPackageRecord),
   disabledPersonalSkills: Schema.Array(Schema.String),
+  disabledBundledSkills: Schema.optional(Schema.Array(Schema.String)),
+  skillGroups: Schema.optional(SkillGroupCatalog),
 });
 type StoredPluginRegistry = typeof StoredPluginRegistry.Type;
+
+const SKILL_GROUPING_TIMEOUT = Duration.seconds(60);
+const SKILL_GROUPING_DEFAULT_DEBOUNCE_MS = 2_000;
+const SKILL_GROUPING_FAILURE_BACKOFF_MS = 10 * 60_000;
+const SKILL_GROUPING_MAX_TRACKED_SPACE_ROOTS = 64;
 
 const decodeStoredRegistry = Schema.decodeUnknownOption(fromJsonStringPretty(StoredPluginRegistry));
 const encodeStoredRegistry = Schema.encodeSync(fromJsonStringPretty(StoredPluginRegistry));
@@ -355,6 +384,14 @@ function extractMcpSpecsFromObject(
 export interface PluginManagerOptions {
   /** Override user-level cross-provider projection directories (useful in tests). */
   readonly personalProjectionRoots?: ReadonlyArray<string>;
+  /** Override shared `~/.agents/skills` root scanned for directly installed personal skills. */
+  readonly personalAgentsSkillsRoot?: string | null;
+  /** Whether to stage and project bundled core skills (`install-skill`) during startup. */
+  readonly syncBundledSkills?: boolean;
+  /** Disable background AI skill grouping (defaults to true when TextGeneration is provided). */
+  readonly autoOrganizeSkills?: boolean;
+  /** Debounce window before running automatic background AI skill grouping. */
+  readonly skillGroupingDebounceMs?: number;
 }
 
 export class PluginManagerService extends Context.Service<
@@ -373,6 +410,8 @@ export class PluginManagerService extends Context.Service<
     readonly setSkillEnabled: (
       input: ManagedSkillSetEnabledInput,
     ) => Effect.Effect<ManagedSkillSummary, PluginError>;
+    /** Resolves once any queued or in-flight automatic background skill grouping pass finishes. */
+    readonly waitForSkillGroupingIdle: Effect.Effect<void>;
 
     readonly listPackages: (
       input: PluginPackageListInput,
@@ -398,22 +437,38 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
   const hostHome = yield* HostProcess.HomeDirectory;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const mcpHub = yield* McpHubService.McpHubService;
+  const serviceScope = yield* Effect.scope;
+  const textGenerationOpt = yield* Effect.serviceOption(TextGeneration.TextGeneration);
+  const serverSettingsOpt = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
+  const providerRegistryOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
 
   const pluginsRoot = path.join(serverConfig.stateDir, "plugins");
   const personalSkillsRoot = path.join(pluginsRoot, "skills");
   const packagesRoot = path.join(pluginsRoot, "packages");
+  const bundledCoreSkillsRoot = path.join(serverConfig.stateDir, "bundled-skills");
+  const officeSkillsRoot = path.join(serverConfig.stateDir, "office-skills");
   const registryPath = path.join(pluginsRoot, "registry.json");
 
   const personalProjectionRoots: ReadonlyArray<string> = options.personalProjectionRoots ?? [
     path.join(hostHome, ".claude", "skills"),
     path.join(hostHome, ".agents", "skills"),
-    path.join(hostHome, ".codex", "skills"),
   ];
+  const legacyPersonalCleanupRoots: ReadonlyArray<string> =
+    options.personalProjectionRoots !== undefined ? [] : [path.join(hostHome, ".codex", "skills")];
+  const personalAgentsSkillsRoot: string | null =
+    options.personalAgentsSkillsRoot !== undefined
+      ? options.personalAgentsSkillsRoot
+      : options.personalProjectionRoots !== undefined
+        ? null
+        : path.join(hostHome, ".agents", "skills");
+  const shouldSyncBundledSkills =
+    options.syncBundledSkills ?? options.personalProjectionRoots === undefined;
 
   const registryRef = yield* Ref.make<StoredPluginRegistry>({
     version: 1,
     packages: [],
     disabledPersonalSkills: [],
+    disabledBundledSkills: [],
   });
   const writeSemaphore = yield* Semaphore.make(1);
 
@@ -432,6 +487,20 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
     skillsListCache.clear();
     packagesListCache.clear();
   };
+
+  const scheduleProviderSkillsRefresh = (): Effect.Effect<void> =>
+    Option.match(providerRegistryOpt, {
+      onNone: () => Effect.void,
+      onSome: (registry) =>
+        registry.refresh().pipe(
+          Effect.asVoid,
+          Effect.catchCause((cause) =>
+            Effect.logDebug("Provider refresh after skill mutation failed", { cause }),
+          ),
+          Effect.forkIn(serviceScope),
+          Effect.asVoid,
+        ),
+    });
 
   const makeSpaceRootsCacheKey = (spaceRoots: ReadonlyArray<string> | undefined): string => {
     if (!spaceRoots || spaceRoots.length === 0) return "";
@@ -463,25 +532,71 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
       Effect.provideService(HostProcess.Platform, platform),
     );
 
-  const persistRegistry = Effect.fn("PluginManagerService.persistRegistry")(function* () {
-    yield* writeSemaphore.withPermits(1)(
-      Effect.gen(function* () {
-        yield* fileSystem.makeDirectory(pluginsRoot, { recursive: true });
-        const current = yield* Ref.get(registryRef);
-        yield* writeAtomic(registryPath, encodeStoredRegistry(current));
-        invalidateListCaches();
-      }).pipe(
-        Effect.mapError(
-          (cause) =>
-            new PluginError({
-              code: "internal_error",
-              message: "Failed to persist plugin registry.",
-              cause,
-            }),
-        ),
-      ),
-    );
+  const canAutoOrganize =
+    options.autoOrganizeSkills !== false &&
+    Option.isSome(textGenerationOpt) &&
+    Option.isSome(serverSettingsOpt);
+  const skillGroupingDebounceMs = Math.max(
+    0,
+    options.skillGroupingDebounceMs ?? SKILL_GROUPING_DEFAULT_DEBOUNCE_MS,
+  );
+  const trackedSpaceRoots = new Set<string>();
+  let preferredGroupingLocale = normalizeSkillGroupingLocale(
+    Intl.DateTimeFormat().resolvedOptions().locale,
+  );
+  let wakeGroupingDeferred = yield* Deferred.make<void>();
+  let idleGroupingDeferred: Deferred.Deferred<void> | null = null;
+  let groupingNeedsRerun = false;
+  let groupingUiPending = false;
+  let lastGroupingFailure: {
+    readonly fingerprint: string;
+    readonly modelKey: string;
+    readonly providerReadyKey: string;
+    readonly retryAfterMs: number;
+  } | null = null;
+
+  const scheduleAutoOrganize = Effect.fn("PluginManagerService.scheduleAutoOrganize")(function* (
+    markPendingForUi = false,
+  ) {
+    if (!canAutoOrganize) return;
+    groupingNeedsRerun = true;
+    if (markPendingForUi) {
+      groupingUiPending = true;
+    }
+    if (idleGroupingDeferred === null) {
+      idleGroupingDeferred = yield* Deferred.make<void>();
+    }
+    yield* Deferred.succeed(wakeGroupingDeferred, undefined);
   });
+
+  const waitForSkillGroupingIdle: Effect.Effect<void> = Effect.suspend(() =>
+    idleGroupingDeferred ? Deferred.await(idleGroupingDeferred) : Effect.void,
+  );
+
+  const persistRegistry = Effect.fn("PluginManagerService.persistRegistry")(
+    function* (persistOptions?: { readonly skipAutoOrganize?: boolean }) {
+      yield* writeSemaphore.withPermits(1)(
+        Effect.gen(function* () {
+          yield* fileSystem.makeDirectory(pluginsRoot, { recursive: true });
+          const current = yield* Ref.get(registryRef);
+          yield* writeAtomic(registryPath, encodeStoredRegistry(current));
+          invalidateListCaches();
+        }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new PluginError({
+                code: "internal_error",
+                message: "Failed to persist plugin registry.",
+                cause,
+              }),
+          ),
+        ),
+      );
+      if (!persistOptions?.skipAutoOrganize) {
+        yield* scheduleAutoOrganize();
+      }
+    },
+  );
 
   const loadRegistry = Effect.gen(function* () {
     const content = yield* fileSystem
@@ -491,6 +606,9 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
     const decoded = decodeStoredRegistry(content);
     if (Option.isSome(decoded)) {
       yield* Ref.set(registryRef, decoded.value);
+      if (decoded.value.skillGroups?.locale) {
+        preferredGroupingLocale = normalizeSkillGroupingLocale(decoded.value.skillGroups.locale);
+      }
     }
   });
   yield* loadRegistry;
@@ -586,6 +704,52 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
     yield* provideFsEnv(removeManagedProjectionDirectory(projectionRoot, slug));
   });
 
+  const removeLegacyPersonalProjections = Effect.fn(
+    "PluginManagerService.removeLegacyPersonalProjections",
+  )(function* (slug: string) {
+    for (const root of legacyPersonalCleanupRoots) {
+      yield* removeProjectionSlot(root, slug);
+    }
+  });
+
+  const stageBundledCoreSkill = Effect.fn("PluginManagerService.stageBundledCoreSkill")(
+    function* (asset: { readonly slug: string; readonly markdown: string }) {
+      const sourceDir = path.join(bundledCoreSkillsRoot, asset.slug);
+      yield* fileSystem.makeDirectory(sourceDir, { recursive: true });
+      yield* writeAtomic(path.join(sourceDir, ACTIVE_SKILL_FILENAME), asset.markdown);
+      return sourceDir;
+    },
+  );
+
+  if (shouldSyncBundledSkills) {
+    const initialRegistry = yield* Ref.get(registryRef);
+    const disabledBundled = new Set(initialRegistry.disabledBundledSkills ?? []);
+    for (const asset of renderBundledCoreSkills()) {
+      yield* Effect.gen(function* () {
+        const sourceDir = yield* stageBundledCoreSkill(asset);
+        const enabled = !disabledBundled.has(asset.slug);
+        for (const root of personalProjectionRoots) {
+          yield* syncProjectionSlot({
+            projectionRoot: root,
+            slug: asset.slug,
+            enabled,
+            sourceDir,
+          });
+        }
+        if (!enabled) {
+          yield* removeLegacyPersonalProjections(asset.slug);
+        }
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Failed to sync bundled core skill during startup.", {
+            slug: asset.slug,
+            error,
+          }),
+        ),
+      );
+    }
+  }
+
   const projectSkillToProviders = Effect.fn("PluginManagerService.projectSkillToProviders")(
     function* (input: {
       readonly scope: ManagedSkillScope;
@@ -610,6 +774,9 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
         });
         if (out) projected.push(out);
       }
+      if (input.scope === "personal" && !input.enabled) {
+        yield* removeLegacyPersonalProjections(input.slug);
+      }
       return projected;
     },
   );
@@ -620,7 +787,11 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
     readonly dirPath: string;
     readonly spaceRoot?: string;
     readonly pluginId?: PluginId;
+    readonly origin?: ManagedSkillOrigin;
+    readonly sourceKind?: ManagedSkillSourceKind;
     readonly forcedEnabled?: boolean;
+    readonly requireManagedProjection?: boolean;
+    readonly includeAssets?: boolean;
   }): Effect.fn.Return<ManagedSkillDetail | undefined> {
     const activeFile = path.join(input.dirPath, ACTIVE_SKILL_FILENAME);
     const disabledFile = path.join(input.dirPath, DISABLED_SKILL_FILENAME);
@@ -643,19 +814,33 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
     const parsed = parseManagedSkillMarkdown(rawMarkdown, input.slug);
     const enabled = input.forcedEnabled !== undefined ? input.forcedEnabled : activeExists;
     const projectedPaths: Array<string> = [];
+    const resolvedDirPath = path.resolve(input.dirPath);
     const checkRoots = projectionRootsForSkill({
       scope: input.scope,
       ...(input.spaceRoot !== undefined ? { spaceRoot: input.spaceRoot } : {}),
       isPluginSkill: input.pluginId !== undefined,
     });
     for (const root of checkRoots) {
-      const candidate = path.join(root, input.slug, ACTIVE_SKILL_FILENAME);
+      const slotDir = path.join(root, input.slug);
+      if (path.resolve(slotDir) === resolvedDirPath) {
+        continue;
+      }
+      if (
+        input.requireManagedProjection === true &&
+        !(yield* provideFsEnv(isManagedProjectionDirectory(slotDir)))
+      ) {
+        continue;
+      }
+      const candidate = path.join(slotDir, ACTIVE_SKILL_FILENAME);
       if (yield* fileSystem.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
         projectedPaths.push(candidate);
       }
     }
 
-    const assets = yield* provideFsEnv(inspectSkillDirectoryAssets(input.dirPath));
+    const assets =
+      input.includeAssets === false
+        ? undefined
+        : yield* provideFsEnv(inspectSkillDirectoryAssets(input.dirPath));
     const iconMeta = yield* provideFsEnv(
       probeSkillDirectoryIconMetadata(targetFile, {
         ...(parsed.icon !== undefined ? { icon: parsed.icon } : {}),
@@ -665,11 +850,23 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
       }),
     );
 
-    const id = input.pluginId
-      ? `plugin:${input.pluginId}:${input.slug}`
-      : input.scope === "space"
-        ? `space:${input.spaceRoot ?? ""}:${input.slug}`
-        : `personal:${input.slug}`;
+    const id =
+      input.origin === "anywork"
+        ? `anywork:${input.slug}`
+        : input.pluginId
+          ? `plugin:${input.pluginId}:${input.slug}`
+          : input.scope === "space"
+            ? `space:${input.spaceRoot ?? ""}:${input.slug}`
+            : `personal:${input.slug}`;
+    const resolvedSourceKind: ManagedSkillSourceKind =
+      input.sourceKind ??
+      (input.pluginId !== undefined
+        ? "plugin"
+        : input.origin === "anywork"
+          ? BUNDLED_OFFICE_SKILL_SLUG_SET.has(input.slug)
+            ? "office"
+            : "bundled"
+          : "managed");
     const mtime = Option.getOrUndefined(info.mtime);
     const updatedAt = mtime ? mtime.toISOString() : yield* nowIso;
     return {
@@ -682,20 +879,100 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
       ...(iconMeta.iconPath !== undefined ? { iconPath: iconMeta.iconPath } : {}),
       ...(iconMeta.iconUrl !== undefined ? { iconUrl: iconMeta.iconUrl } : {}),
       scope: input.scope,
+      ...(input.origin !== undefined ? { origin: input.origin } : {}),
+      sourceKind: resolvedSourceKind,
       ...(input.spaceRoot !== undefined ? { spaceRoot: input.spaceRoot } : {}),
       ...(input.pluginId !== undefined ? { pluginId: input.pluginId } : {}),
       enabled,
       filePath: targetFile,
       projectedPaths,
       requiredConnectorIds: [...parsed.requiredConnectorIds],
-      assetCount: assets.assetCount,
-      assetBytes: assets.assetBytes,
-      hasScripts: assets.hasScripts,
+      ...(assets !== undefined
+        ? {
+            assetCount: assets.assetCount,
+            assetBytes: assets.assetBytes,
+            hasScripts: assets.hasScripts,
+          }
+        : {}),
       updatedAt,
       instructions: parsed.instructions,
       rawMarkdown,
-      assetPaths: [...assets.assetPaths],
+      ...(assets !== undefined ? { assetPaths: [...assets.assetPaths] } : {}),
     };
+  });
+
+  const readBundledCoreSkillDetail = Effect.fn("PluginManagerService.readBundledCoreSkillDetail")(
+    function* (
+      slug: ManagedSkillSlug,
+      disabledBundledSet: ReadonlySet<string>,
+    ): Effect.fn.Return<ManagedSkillDetail | undefined> {
+      if (!BUNDLED_CORE_SKILL_SLUG_SET.has(slug)) return undefined;
+      const isDisabled = disabledBundledSet.has(slug);
+      const stagedDir = path.join(bundledCoreSkillsRoot, slug);
+      const stagedDetail = yield* readSkillDirEntry({
+        scope: "personal",
+        slug,
+        dirPath: stagedDir,
+        origin: "anywork",
+        sourceKind: "bundled",
+        forcedEnabled: !isDisabled,
+        requireManagedProjection: true,
+      });
+      if (stagedDetail && (stagedDetail.projectedPaths.length > 0 || isDisabled)) {
+        return stagedDetail;
+      }
+      return undefined;
+    },
+  );
+
+  const readBundledOfficeSkillDetail = Effect.fn(
+    "PluginManagerService.readBundledOfficeSkillDetail",
+  )(function* (
+    slug: ManagedSkillSlug,
+    disabledBundledSet: ReadonlySet<string>,
+  ): Effect.fn.Return<ManagedSkillDetail | undefined> {
+    if (!BUNDLED_OFFICE_SKILL_SLUG_SET.has(slug)) return undefined;
+    const isDisabled = disabledBundledSet.has(slug);
+    const stagedDir = path.join(officeSkillsRoot, slug);
+    const stagedDetail = yield* readSkillDirEntry({
+      scope: "personal",
+      slug,
+      dirPath: stagedDir,
+      origin: "anywork",
+      sourceKind: "office",
+      forcedEnabled: !isDisabled,
+      requireManagedProjection: true,
+    });
+    if (stagedDetail && (stagedDetail.projectedPaths.length > 0 || isDisabled)) {
+      return stagedDetail;
+    }
+
+    // Another AnyWork state directory (e.g. desktop vs dev worktree) may have projected the
+    // bundled Office skill into the user's global skill roots with the managed marker.
+    for (const root of personalProjectionRoots) {
+      const slotDir = path.join(root, slug);
+      if (!(yield* provideFsEnv(isManagedProjectionDirectory(slotDir)))) continue;
+      const slotDetail = yield* readSkillDirEntry({
+        scope: "personal",
+        slug,
+        dirPath: slotDir,
+        origin: "anywork",
+        sourceKind: "office",
+        forcedEnabled: !isDisabled,
+        requireManagedProjection: true,
+      });
+      if (slotDetail && slotDetail.rawMarkdown.includes(BUNDLED_OFFICE_SKILL_MARKER)) {
+        const selfActivePath = path.join(slotDir, ACTIVE_SKILL_FILENAME);
+        return {
+          ...slotDetail,
+          projectedPaths: [
+            selfActivePath,
+            ...slotDetail.projectedPaths.filter((candidate) => candidate !== selfActivePath),
+          ],
+        };
+      }
+    }
+    return undefined;
   });
 
   const scanSkillDirectory = Effect.fn("PluginManagerService.scanSkillDirectory")(
@@ -704,8 +981,11 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
       readonly scope: ManagedSkillScope;
       readonly spaceRoot?: string;
       readonly pluginId?: PluginId;
+      readonly sourceKind?: ManagedSkillSourceKind;
       readonly disabledSet?: ReadonlySet<string>;
+      readonly skipSlugs?: ReadonlySet<string>;
       readonly skipManagedProjections?: boolean;
+      readonly includeAssets?: boolean;
     }): Effect.fn.Return<ReadonlyArray<ManagedSkillSummary>> {
       const entries = yield* fileSystem
         .readDirectory(input.rootDir)
@@ -713,6 +993,7 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
       const results: Array<ManagedSkillSummary> = [];
       for (const entry of [...entries].sort()) {
         if (!SKILL_SLUG_PATTERN.test(entry)) continue;
+        if (input.skipSlugs?.has(entry)) continue;
         const dirPath = path.join(input.rootDir, entry);
         if (
           input.skipManagedProjections === true &&
@@ -726,9 +1007,11 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
           dirPath,
           ...(input.spaceRoot !== undefined ? { spaceRoot: input.spaceRoot } : {}),
           ...(input.pluginId !== undefined ? { pluginId: input.pluginId } : {}),
+          ...(input.sourceKind !== undefined ? { sourceKind: input.sourceKind } : {}),
           ...(input.disabledSet !== undefined
             ? { forcedEnabled: !input.disabledSet.has(entry) }
             : {}),
+          ...(input.includeAssets !== undefined ? { includeAssets: input.includeAssets } : {}),
         });
         if (!detail) continue;
         const { instructions: _i, rawMarkdown: _r, assetPaths: _a, ...summary } = detail;
@@ -738,10 +1021,58 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
     },
   );
 
-  const listSkills: PluginManagerService["Service"]["listSkills"] = Effect.fn(
-    "PluginManagerService.listSkills",
-  )(function* (input) {
-    const cacheKey = makeSpaceRootsCacheKey(input.spaceRoots);
+  const computeProviderReadyKey = (providers: ReadonlyArray<ServerProvider>): string =>
+    providers
+      .filter((provider) => provider.enabled && provider.status === "ready")
+      .map((provider) => provider.instanceId)
+      .sort()
+      .join(",");
+
+  const isGroupingFailureBackedOff = (input: {
+    readonly fingerprint: string;
+    readonly modelKey: string;
+    readonly providerReadyKey: string;
+    readonly nowMs: number;
+  }): boolean =>
+    lastGroupingFailure !== null &&
+    lastGroupingFailure.fingerprint === input.fingerprint &&
+    lastGroupingFailure.modelKey === input.modelKey &&
+    lastGroupingFailure.providerReadyKey === input.providerReadyKey &&
+    input.nowMs < lastGroupingFailure.retryAfterMs;
+
+  const rememberGroupingSpaceRoots = (spaceRoots: ReadonlyArray<string> | undefined): void => {
+    if (!spaceRoots || spaceRoots.length === 0) return;
+    for (const rawRoot of spaceRoots) {
+      if (!path.isAbsolute(rawRoot)) continue;
+      const normalized = path.resolve(rawRoot);
+      if (trackedSpaceRoots.has(normalized)) continue;
+      if (trackedSpaceRoots.size >= SKILL_GROUPING_MAX_TRACKED_SPACE_ROOTS) {
+        const oldest = trackedSpaceRoots.values().next().value;
+        if (oldest !== undefined) trackedSpaceRoots.delete(oldest);
+      }
+      trackedSpaceRoots.add(normalized);
+    }
+  };
+
+  const readSkillListSnapshot = Effect.fn("PluginManagerService.readSkillListSnapshot")(function* (
+    spaceRoots: ReadonlyArray<string> | undefined,
+  ) {
+    const readDirStamp = (dir: string | null) =>
+      dir === null
+        ? Effect.succeed("disabled")
+        : fileSystem.stat(dir).pipe(
+            Effect.map((stat) => String(Option.getOrUndefined(stat.mtime)?.getTime() ?? 0)),
+            Effect.orElseSucceed(() => "absent"),
+          );
+    const [officeSkillsStamp, bundledCoreStamp, personalAgentsStamp] = yield* Effect.all(
+      [
+        readDirStamp(officeSkillsRoot),
+        readDirStamp(bundledCoreSkillsRoot),
+        readDirStamp(personalAgentsSkillsRoot),
+      ],
+      { concurrency: "unbounded" },
+    );
+    const cacheKey = `${makeSpaceRootsCacheKey(spaceRoots)}\u0001${officeSkillsStamp}\u0001${bundledCoreStamp}\u0001${personalAgentsStamp}`;
     const nowMs = yield* Clock.currentTimeMillis;
     const cached = skillsListCache.get(cacheKey);
     if (cached && cached.expiresAtMs > nowMs) {
@@ -751,12 +1082,14 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
     const generation = listCacheGeneration;
     const registry = yield* Ref.get(registryRef);
     const disabledPersonal = new Set(registry.disabledPersonalSkills);
+    const disabledBundled = new Set(registry.disabledBundledSkills ?? []);
     const collected: Array<ManagedSkillSummary> = [];
 
     collected.push(
       ...(yield* scanSkillDirectory({
         rootDir: personalSkillsRoot,
         scope: "personal",
+        sourceKind: "managed",
         disabledSet: disabledPersonal,
       })),
     );
@@ -772,13 +1105,44 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
           scope: pkg.scope,
           ...(pkg.spaceRoot !== undefined ? { spaceRoot: pkg.spaceRoot } : {}),
           pluginId: pkg.id,
+          sourceKind: "plugin",
           disabledSet: disabledPkgSkills,
         })),
       );
     }
 
+    const claimedPersonalSlugs = new Set<string>(
+      collected.filter((item) => item.scope === "personal").map((item) => item.slug),
+    );
+    if (personalAgentsSkillsRoot !== null) {
+      collected.push(
+        ...(yield* scanSkillDirectory({
+          rootDir: personalAgentsSkillsRoot,
+          scope: "personal",
+          sourceKind: "shared",
+          skipSlugs: claimedPersonalSlugs,
+          skipManagedProjections: true,
+          includeAssets: false,
+        })),
+      );
+    }
+    for (const slug of BUNDLED_CORE_SKILL_SLUGS) {
+      if (claimedPersonalSlugs.has(slug)) continue;
+      const detail = yield* readBundledCoreSkillDetail(slug as ManagedSkillSlug, disabledBundled);
+      if (!detail) continue;
+      const { instructions: _i, rawMarkdown: _r, assetPaths: _a, ...summary } = detail;
+      collected.push(summary);
+    }
+    for (const slug of BUNDLED_OFFICE_SKILL_SLUGS) {
+      if (claimedPersonalSlugs.has(slug)) continue;
+      const detail = yield* readBundledOfficeSkillDetail(slug as ManagedSkillSlug, disabledBundled);
+      if (!detail) continue;
+      const { instructions: _i, rawMarkdown: _r, assetPaths: _a, ...summary } = detail;
+      collected.push(summary);
+    }
+
     const seenSpaceRoots = new Set<string>();
-    for (const rawSpaceRoot of input.spaceRoots ?? []) {
+    for (const rawSpaceRoot of spaceRoots ?? []) {
       if (!path.isAbsolute(rawSpaceRoot)) continue;
       const canonical = yield* fileSystem
         .realPath(rawSpaceRoot)
@@ -796,7 +1160,10 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
     }
 
     collected.sort((a, b) => a.slug.localeCompare(b.slug));
-    const result: ManagedSkillListResult = { skills: collected };
+    const result: ManagedSkillListResult = {
+      skills: collected,
+      ...(registry.skillGroups !== undefined ? { skillGroups: registry.skillGroups } : {}),
+    };
     if (listCacheGeneration === generation) {
       const storedAtMs = yield* Clock.currentTimeMillis;
       setBoundedCacheEntry(skillsListCache, cacheKey, storedAtMs + LIST_CACHE_TTL_MS, result);
@@ -804,13 +1171,101 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
     return result;
   });
 
+  const listSkills: PluginManagerService["Service"]["listSkills"] = Effect.fn(
+    "PluginManagerService.listSkills",
+  )(function* (input) {
+    rememberGroupingSpaceRoots(input.spaceRoots);
+    if (input.locale !== undefined && input.locale.trim().length > 0) {
+      preferredGroupingLocale = normalizeSkillGroupingLocale(input.locale);
+    }
+    const snapshot = yield* readSkillListSnapshot(input.spaceRoots);
+    if (canAutoOrganize && Option.isSome(serverSettingsOpt)) {
+      const providers = Option.isSome(providerRegistryOpt)
+        ? yield* providerRegistryOpt.value.getProviders
+        : [];
+      const candidates = collectSkillGroupingCandidates({
+        managedSkills: snapshot.skills,
+        providers,
+      });
+      const fingerprint = computeSkillGroupingFingerprint({
+        candidates,
+        locale: preferredGroupingLocale,
+      });
+      const current = (yield* Ref.get(registryRef)).skillGroups;
+      if (candidates.length >= MIN_SKILLS_PER_GROUP && current?.fingerprint !== fingerprint) {
+        const settings = yield* serverSettingsOpt.value.getSettings.pipe(
+          Effect.orElseSucceed(() => undefined),
+        );
+        if (settings !== undefined) {
+          const modelKey = `${settings.textGenerationModelSelection.instanceId}:${settings.textGenerationModelSelection.model}`;
+          const providerReadyKey = computeProviderReadyKey(providers);
+          const nowMs = yield* Clock.currentTimeMillis;
+          if (!isGroupingFailureBackedOff({ fingerprint, modelKey, providerReadyKey, nowMs })) {
+            yield* scheduleAutoOrganize(true);
+          }
+        }
+      } else if (
+        candidates.length < MIN_SKILLS_PER_GROUP &&
+        current !== undefined &&
+        current.groups.length > 0
+      ) {
+        yield* scheduleAutoOrganize(false);
+      }
+    }
+    return groupingUiPending ? { ...snapshot, skillGroupsPending: true } : snapshot;
+  });
+
+  const hasSkillMarkdownFile = Effect.fn("PluginManagerService.hasSkillMarkdownFile")(function* (
+    dirPath: string,
+  ) {
+    const activeExists = yield* fileSystem
+      .exists(path.join(dirPath, ACTIVE_SKILL_FILENAME))
+      .pipe(Effect.orElseSucceed(() => false));
+    if (activeExists) return true;
+    return yield* fileSystem
+      .exists(path.join(dirPath, DISABLED_SKILL_FILENAME))
+      .pipe(Effect.orElseSucceed(() => false));
+  });
+
+  const isUnmanagedSharedPersonalSkill = Effect.fn(
+    "PluginManagerService.isUnmanagedSharedPersonalSkill",
+  )(function* (slug: ManagedSkillSlug): Effect.fn.Return<string | undefined, PluginError> {
+    if (personalAgentsSkillsRoot === null) return undefined;
+    const candidate = path.resolve(personalAgentsSkillsRoot, slug);
+    if (!isInsideDirectory(path, personalAgentsSkillsRoot, candidate)) {
+      return yield* new PluginError({
+        code: "path_out_of_bounds",
+        message: "Resolved skill path escapes its allowed root directory.",
+      });
+    }
+    const stat = yield* fileSystem.lstat(candidate).pipe(Effect.orElseSucceed(() => undefined));
+    if (!stat) return undefined;
+    if (yield* provideFsEnv(isManagedProjectionDirectory(candidate))) return undefined;
+    return candidate;
+  });
+
   const getSkill: PluginManagerService["Service"]["getSkill"] = Effect.fn(
     "PluginManagerService.getSkill",
   )(function* (input) {
     const registry = yield* Ref.get(registryRef);
+    const disabledBundled = new Set(registry.disabledBundledSkills ?? []);
+    if (input.origin === "anywork") {
+      const detail =
+        (yield* readBundledCoreSkillDetail(input.slug, disabledBundled)) ??
+        (yield* readBundledOfficeSkillDetail(input.slug, disabledBundled));
+      if (!detail) {
+        return yield* new PluginError({
+          code: "not_found",
+          message: `Skill '$${input.slug}' was not found.`,
+        });
+      }
+      return detail;
+    }
+
     let dirPath: string;
     let spaceRoot: string | undefined;
     let forcedEnabled: boolean | undefined;
+    let sourceKind: ManagedSkillSourceKind = "managed";
 
     if (input.pluginId) {
       const pkg = registry.packages.find((candidate) => candidate.id === input.pluginId);
@@ -822,20 +1277,36 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
       }
       dirPath = yield* resolveSafeChildDir(packagesRoot, pkg.id, "skills", input.slug);
       spaceRoot = pkg.spaceRoot;
+      sourceKind = "plugin";
       const skillMeta = pkg.skills.find((s) => s.slug === input.slug);
       forcedEnabled = pkg.enabled && (skillMeta?.enabled ?? true);
     } else if (input.scope === "space") {
       spaceRoot = yield* ensureContainedSpaceRoot(input.spaceRoot);
       dirPath = yield* resolveSafeChildDir(spaceRoot, ".agents", "skills", input.slug);
     } else {
-      dirPath = yield* resolveSafeChildDir(personalSkillsRoot, input.slug);
-      forcedEnabled = !registry.disabledPersonalSkills.includes(input.slug);
+      const managedDir = yield* resolveSafeChildDir(personalSkillsRoot, input.slug);
+      if (yield* hasSkillMarkdownFile(managedDir)) {
+        dirPath = managedDir;
+        forcedEnabled = !registry.disabledPersonalSkills.includes(input.slug);
+      } else {
+        const agentsRoot = personalAgentsSkillsRoot;
+        const sharedCandidate = yield* isUnmanagedSharedPersonalSkill(input.slug);
+        if (agentsRoot === null || sharedCandidate === undefined) {
+          return yield* new PluginError({
+            code: "not_found",
+            message: `Skill '/${input.slug}' was not found.`,
+          });
+        }
+        dirPath = yield* resolveSafeChildDir(agentsRoot, input.slug);
+        sourceKind = "shared";
+      }
     }
 
     const detail = yield* readSkillDirEntry({
       scope: input.scope,
       slug: input.slug,
       dirPath,
+      sourceKind,
       ...(spaceRoot !== undefined ? { spaceRoot } : {}),
       ...(input.pluginId !== undefined ? { pluginId: input.pluginId } : {}),
       ...(forcedEnabled !== undefined ? { forcedEnabled } : {}),
@@ -882,6 +1353,15 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
         code: "already_exists",
         message: `Skill '/${input.slug}' already exists. Confirm overwrite to replace it.`,
       });
+    }
+    if (input.scope === "personal" && !existsAlready) {
+      const sharedConflict = yield* isUnmanagedSharedPersonalSkill(input.slug);
+      if (sharedConflict !== undefined && input.overwrite !== true) {
+        return yield* new PluginError({
+          code: "already_exists",
+          message: `Skill '/${input.slug}' already exists in ~/.agents/skills. Remove it or choose a different name.`,
+        });
+      }
     }
 
     yield* fileSystem.makeDirectory(targetDir, { recursive: true }).pipe(
@@ -938,6 +1418,11 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
       sourceDir: targetDir,
     });
     invalidateListCaches();
+    yield* scheduleProviderSkillsRefresh();
+    if (resolvedSpaceRoot !== undefined) {
+      rememberGroupingSpaceRoots([resolvedSpaceRoot]);
+    }
+    yield* scheduleAutoOrganize();
 
     return yield* getSkill({
       scope: input.scope,
@@ -949,56 +1434,289 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
   const deleteSkill: PluginManagerService["Service"]["deleteSkill"] = Effect.fn(
     "PluginManagerService.deleteSkill",
   )(function* (input) {
-    let targetDir: string;
-    let resolvedSpaceRoot: string | undefined;
     if (input.scope === "space") {
-      resolvedSpaceRoot = yield* ensureContainedSpaceRoot(input.spaceRoot);
-      targetDir = yield* resolveSafeChildDir(resolvedSpaceRoot, ".agents", "skills", input.slug);
-    } else {
-      targetDir = yield* resolveSafeChildDir(personalSkillsRoot, input.slug);
-    }
-
-    const exists = yield* fileSystem.exists(targetDir).pipe(Effect.orElseSucceed(() => false));
-    if (!exists) {
-      return yield* new PluginError({
-        code: "not_found",
-        message: `Skill '/${input.slug}' was not found.`,
+      const resolvedSpaceRoot = yield* ensureContainedSpaceRoot(input.spaceRoot);
+      const targetDir = yield* resolveSafeChildDir(
+        resolvedSpaceRoot,
+        ".agents",
+        "skills",
+        input.slug,
+      );
+      const exists = yield* fileSystem.exists(targetDir).pipe(Effect.orElseSucceed(() => false));
+      if (!exists) {
+        return yield* new PluginError({
+          code: "not_found",
+          message: `Skill '/${input.slug}' was not found.`,
+        });
+      }
+      yield* fileSystem.remove(targetDir, { recursive: true, force: true }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new PluginError({
+              code: "internal_error",
+              message: `Failed to remove skill '/${input.slug}'.`,
+              cause,
+            }),
+        ),
+      );
+      const roots = projectionRootsForSkill({
+        scope: "space",
+        spaceRoot: resolvedSpaceRoot,
+        isPluginSkill: false,
       });
+      for (const root of roots) {
+        yield* removeProjectionSlot(root, input.slug);
+      }
+      invalidateListCaches();
+      yield* scheduleProviderSkillsRefresh();
+      yield* scheduleAutoOrganize();
+      return;
     }
 
-    yield* fileSystem.remove(targetDir, { recursive: true, force: true }).pipe(
-      Effect.mapError(
-        (cause) =>
-          new PluginError({
-            code: "internal_error",
-            message: `Failed to remove skill '/${input.slug}'.`,
-            cause,
-          }),
-      ),
-    );
-
-    const roots = projectionRootsForSkill({
-      scope: input.scope,
-      ...(resolvedSpaceRoot !== undefined ? { spaceRoot: resolvedSpaceRoot } : {}),
-      isPluginSkill: false,
-    });
-    for (const root of roots) {
-      yield* removeProjectionSlot(root, input.slug);
-    }
-
-    if (input.scope === "personal") {
+    const managedDir = yield* resolveSafeChildDir(personalSkillsRoot, input.slug);
+    const managedExists = yield* fileSystem
+      .exists(managedDir)
+      .pipe(Effect.orElseSucceed(() => false));
+    if (managedExists) {
+      yield* fileSystem.remove(managedDir, { recursive: true, force: true }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new PluginError({
+              code: "internal_error",
+              message: `Failed to remove skill '/${input.slug}'.`,
+              cause,
+            }),
+        ),
+      );
+      for (const root of personalProjectionRoots) {
+        yield* removeProjectionSlot(root, input.slug);
+      }
+      yield* removeLegacyPersonalProjections(input.slug);
       yield* Ref.update(registryRef, (current) => ({
         ...current,
         disabledPersonalSkills: current.disabledPersonalSkills.filter((s) => s !== input.slug),
       }));
       yield* persistRegistry();
+      yield* scheduleProviderSkillsRefresh();
+      return;
     }
+
+    const agentsRoot = personalAgentsSkillsRoot;
+    const sharedCandidate = yield* isUnmanagedSharedPersonalSkill(input.slug);
+    if (agentsRoot === null || sharedCandidate === undefined) {
+      return yield* new PluginError({
+        code: "not_found",
+        message: `Skill '/${input.slug}' was not found.`,
+      });
+    }
+    const candidateLstat = yield* fileSystem
+      .lstat(sharedCandidate)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (!candidateLstat) {
+      return yield* new PluginError({
+        code: "not_found",
+        message: `Skill '/${input.slug}' was not found.`,
+      });
+    }
+    const resolvedSharedTarget = path.resolve(sharedCandidate);
+    const canonicalSharedTarget = yield* fileSystem
+      .realPath(sharedCandidate)
+      .pipe(Effect.orElseSucceed(() => undefined));
+
+    if (candidateLstat.type === "SymbolicLink") {
+      yield* fileSystem.remove(sharedCandidate).pipe(
+        Effect.mapError(
+          (cause) =>
+            new PluginError({
+              code: "internal_error",
+              message: `Failed to unlink skill '/${input.slug}'.`,
+              cause,
+            }),
+        ),
+      );
+    } else {
+      const containedDir = yield* resolveSafeChildDir(agentsRoot, input.slug);
+      yield* fileSystem.remove(containedDir, { recursive: true, force: true }).pipe(
+        Effect.mapError(
+          (cause) =>
+            new PluginError({
+              code: "internal_error",
+              message: `Failed to remove skill '/${input.slug}'.`,
+              cause,
+            }),
+        ),
+      );
+    }
+
+    // Remove managed projections and any direct symlink pointing strictly at the deleted shared skill.
+    for (const root of personalProjectionRoots) {
+      const slotDir = path.resolve(root, input.slug);
+      if (slotDir === resolvedSharedTarget) continue;
+      if (!isInsideDirectory(path, root, slotDir)) continue;
+      if (yield* provideFsEnv(isManagedProjectionDirectory(slotDir))) {
+        yield* removeProjectionSlot(root, input.slug);
+        continue;
+      }
+      const linkValue = yield* fileSystem
+        .readLink(slotDir)
+        .pipe(Effect.orElseSucceed(() => undefined));
+      if (linkValue !== undefined) {
+        const resolvedLink = path.resolve(path.dirname(slotDir), linkValue);
+        if (
+          resolvedLink === resolvedSharedTarget ||
+          (canonicalSharedTarget !== undefined && resolvedLink === canonicalSharedTarget)
+        ) {
+          yield* fileSystem.remove(slotDir).pipe(Effect.ignore);
+        }
+      }
+    }
+    yield* removeLegacyPersonalProjections(input.slug);
     invalidateListCaches();
+    yield* scheduleProviderSkillsRefresh();
+    yield* scheduleAutoOrganize();
+  });
+
+  const renameSkillToggleFile = Effect.fn("PluginManagerService.renameSkillToggleFile")(function* (
+    targetDir: string,
+    slug: ManagedSkillSlug,
+    enabled: boolean,
+  ) {
+    const activeFile = path.join(targetDir, ACTIVE_SKILL_FILENAME);
+    const disabledFile = path.join(targetDir, DISABLED_SKILL_FILENAME);
+    const sourceFile = enabled ? disabledFile : activeFile;
+    const targetFile = enabled ? activeFile : disabledFile;
+    if (
+      !(yield* fileSystem.exists(targetFile).pipe(Effect.orElseSucceed(() => false))) &&
+      (yield* fileSystem.exists(sourceFile).pipe(Effect.orElseSucceed(() => false)))
+    ) {
+      yield* fileSystem.rename(sourceFile, targetFile).pipe(
+        Effect.mapError(
+          (cause) =>
+            new PluginError({
+              code: "internal_error",
+              message: `Failed to toggle skill '/${slug}'.`,
+              cause,
+            }),
+        ),
+      );
+    }
   });
 
   const setSkillEnabled: PluginManagerService["Service"]["setSkillEnabled"] = Effect.fn(
     "PluginManagerService.setSkillEnabled",
   )(function* (input) {
+    if (input.origin === "anywork") {
+      const isCore = BUNDLED_CORE_SKILL_SLUG_SET.has(input.slug);
+      const isOffice = BUNDLED_OFFICE_SKILL_SLUG_SET.has(input.slug);
+      if (!isCore && !isOffice) {
+        return yield* new PluginError({
+          code: "not_found",
+          message: `Skill '$${input.slug}' was not found.`,
+        });
+      }
+
+      let sourceDir: string;
+      if (isCore) {
+        sourceDir = path.join(bundledCoreSkillsRoot, input.slug);
+        if (
+          !(yield* fileSystem
+            .exists(path.join(sourceDir, ACTIVE_SKILL_FILENAME))
+            .pipe(Effect.orElseSucceed(() => false)))
+        ) {
+          const asset = renderBundledCoreSkills().find(
+            (candidate) => candidate.slug === input.slug,
+          );
+          if (!asset) {
+            return yield* new PluginError({
+              code: "not_found",
+              message: `Skill '$${input.slug}' was not found.`,
+            });
+          }
+          yield* stageBundledCoreSkill(asset).pipe(
+            Effect.mapError(
+              (cause) =>
+                new PluginError({
+                  code: "internal_error",
+                  message: `Failed to stage built-in skill '$${input.slug}'.`,
+                  cause,
+                }),
+            ),
+          );
+        }
+      } else {
+        sourceDir = path.join(officeSkillsRoot, input.slug);
+        const stagedActive = path.join(sourceDir, ACTIVE_SKILL_FILENAME);
+        if (!(yield* fileSystem.exists(stagedActive).pipe(Effect.orElseSucceed(() => false)))) {
+          // Materialize a cross-state-directory managed Office projection before removing it so
+          // the user can toggle the skill right back on later.
+          let foundMarkdown: string | undefined;
+          for (const root of personalProjectionRoots) {
+            const slotDir = path.join(root, input.slug);
+            if (!(yield* provideFsEnv(isManagedProjectionDirectory(slotDir)))) continue;
+            const raw = yield* fileSystem
+              .readFileString(path.join(slotDir, ACTIVE_SKILL_FILENAME))
+              .pipe(Effect.orElseSucceed(() => undefined));
+            if (raw !== undefined && raw.includes(BUNDLED_OFFICE_SKILL_MARKER)) {
+              foundMarkdown = raw;
+              break;
+            }
+          }
+          if (foundMarkdown === undefined) {
+            return yield* new PluginError({
+              code: "not_found",
+              message: `Skill '$${input.slug}' was not found.`,
+            });
+          }
+          yield* fileSystem.makeDirectory(sourceDir, { recursive: true }).pipe(
+            Effect.mapError(
+              (cause) =>
+                new PluginError({
+                  code: "internal_error",
+                  message: `Failed to stage Office skill '$${input.slug}'.`,
+                  cause,
+                }),
+            ),
+          );
+          yield* writeAtomic(stagedActive, foundMarkdown).pipe(
+            Effect.mapError(
+              (cause) =>
+                new PluginError({
+                  code: "internal_error",
+                  message: `Failed to stage Office skill '$${input.slug}'.`,
+                  cause,
+                }),
+            ),
+          );
+        }
+      }
+
+      yield* Ref.update(registryRef, (current) => {
+        const nextDisabled = new Set(current.disabledBundledSkills ?? []);
+        if (input.enabled) nextDisabled.delete(input.slug);
+        else nextDisabled.add(input.slug);
+        return { ...current, disabledBundledSkills: [...nextDisabled].sort() };
+      });
+      yield* persistRegistry({ skipAutoOrganize: true });
+
+      yield* projectSkillToProviders({
+        scope: "personal",
+        isPluginSkill: false,
+        slug: input.slug,
+        enabled: input.enabled,
+        sourceDir,
+      });
+      invalidateListCaches();
+      yield* scheduleProviderSkillsRefresh();
+
+      const updated = yield* getSkill({
+        scope: "personal",
+        slug: input.slug,
+        origin: "anywork",
+      });
+      const { instructions: _i, rawMarkdown: _r, assetPaths: _a, ...summary } = updated;
+      return summary;
+    }
+
     if (input.pluginId) {
       const registry = yield* Ref.get(registryRef);
       const pkg = registry.packages.find((candidate) => candidate.id === input.pluginId);
@@ -1033,6 +1751,7 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
         sourceDir: skillDir,
       });
       invalidateListCaches();
+      yield* scheduleProviderSkillsRefresh();
       const detail = yield* getSkill({
         scope: pkg.scope,
         slug: input.slug,
@@ -1057,26 +1776,7 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
         "skills",
         existing.slug,
       );
-      const activeFile = path.join(targetDir, ACTIVE_SKILL_FILENAME);
-      const disabledFile = path.join(targetDir, DISABLED_SKILL_FILENAME);
-      const sourceFile = input.enabled ? disabledFile : activeFile;
-      const targetFile = input.enabled ? activeFile : disabledFile;
-
-      if (
-        !(yield* fileSystem.exists(targetFile).pipe(Effect.orElseSucceed(() => false))) &&
-        (yield* fileSystem.exists(sourceFile).pipe(Effect.orElseSucceed(() => false)))
-      ) {
-        yield* fileSystem.rename(sourceFile, targetFile).pipe(
-          Effect.mapError(
-            (cause) =>
-              new PluginError({
-                code: "internal_error",
-                message: `Failed to toggle skill '/${existing.slug}'.`,
-                cause,
-              }),
-          ),
-        );
-      }
+      yield* renameSkillToggleFile(targetDir, existing.slug, input.enabled);
 
       yield* projectSkillToProviders({
         scope: "space",
@@ -1087,11 +1787,35 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
         sourceDir: targetDir,
       });
       invalidateListCaches();
+      yield* scheduleProviderSkillsRefresh();
+      rememberGroupingSpaceRoots([resolvedSpaceRoot]);
+      yield* scheduleAutoOrganize();
 
       const updated = yield* getSkill({
         scope: "space",
         slug: existing.slug,
         spaceRoot: resolvedSpaceRoot,
+      });
+      const { instructions: _i, rawMarkdown: _r, assetPaths: _a, ...summary } = updated;
+      return summary;
+    }
+
+    if (existing.sourceKind === "shared" && personalAgentsSkillsRoot !== null) {
+      const targetDir = yield* resolveSafeChildDir(personalAgentsSkillsRoot, existing.slug);
+      yield* renameSkillToggleFile(targetDir, existing.slug, input.enabled);
+      if (!input.enabled) {
+        const resolvedTarget = path.resolve(targetDir);
+        for (const root of personalProjectionRoots) {
+          if (path.resolve(root, existing.slug) === resolvedTarget) continue;
+          yield* removeProjectionSlot(root, existing.slug);
+        }
+        yield* removeLegacyPersonalProjections(existing.slug);
+      }
+      invalidateListCaches();
+      yield* scheduleProviderSkillsRefresh();
+      const updated = yield* getSkill({
+        scope: "personal",
+        slug: existing.slug,
       });
       const { instructions: _i, rawMarkdown: _r, assetPaths: _a, ...summary } = updated;
       return summary;
@@ -1114,6 +1838,7 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
       sourceDir: targetDir,
     });
     invalidateListCaches();
+    yield* scheduleProviderSkillsRefresh();
 
     const updated = yield* getSkill({
       scope: "personal",
@@ -1840,6 +2565,9 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
       for (const root of roots) {
         yield* removeProjectionSlot(root, skill.slug);
       }
+      if (pkg.scope === "personal") {
+        yield* removeLegacyPersonalProjections(skill.slug);
+      }
     }
 
     yield* mcpHub.removePluginConnectors(pkg.id);
@@ -1877,12 +2605,206 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
     });
   });
 
+  const isTextGenerationError = Schema.is(TextGenerationError);
+
+  const runAutoOrganizePass = Effect.fn("PluginManagerService.runAutoOrganizePass")(function* () {
+    const textGeneration = Option.getOrUndefined(textGenerationOpt);
+    const serverSettings = Option.getOrUndefined(serverSettingsOpt);
+    if (!textGeneration || !serverSettings) return;
+
+    const settings = yield* serverSettings.getSettings.pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Skipping automatic skill grouping: failed to read settings.", {
+          cause,
+        }).pipe(Effect.as(undefined)),
+      ),
+    );
+    if (settings === undefined) return;
+
+    const spaceRoots = [...trackedSpaceRoots];
+    const snapshot = yield* readSkillListSnapshot(spaceRoots);
+
+    const providers = Option.isSome(providerRegistryOpt)
+      ? yield* providerRegistryOpt.value.getProviders
+      : [];
+    const candidates = collectSkillGroupingCandidates({
+      managedSkills: snapshot.skills,
+      providers,
+    });
+    const targetLocale = preferredGroupingLocale;
+    const fingerprint = computeSkillGroupingFingerprint({ candidates, locale: targetLocale });
+    const current = (yield* Ref.get(registryRef)).skillGroups;
+    if (current?.fingerprint === fingerprint) {
+      return;
+    }
+
+    const modelSelection = settings.textGenerationModelSelection;
+    const modelLabel = modelSelection.model.trim();
+    if (candidates.length < MIN_SKILLS_PER_GROUP) {
+      if (current === undefined && candidates.length === 0) {
+        return;
+      }
+      const updatedAt = yield* nowIso;
+      const skillGroups: SkillGroupCatalog = {
+        groups: [],
+        updatedAt,
+        fingerprint,
+        locale: targetLocale,
+        ...(modelLabel.length > 0 ? { model: modelLabel } : {}),
+      };
+      yield* Ref.update(registryRef, (registry) => ({ ...registry, skillGroups }));
+      yield* persistRegistry({ skipAutoOrganize: true }).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Failed to persist empty automatic skill groups.", { cause }),
+        ),
+      );
+      return;
+    }
+
+    const modelKey = `${modelSelection.instanceId}:${modelSelection.model}`;
+    const providerReadyKey = computeProviderReadyKey(providers);
+    const nowMs = yield* Clock.currentTimeMillis;
+    if (isGroupingFailureBackedOff({ fingerprint, modelKey, providerReadyKey, nowMs })) {
+      return;
+    }
+
+    groupingUiPending = true;
+    const existingGroups =
+      current !== undefined &&
+      current.groups.length > 0 &&
+      normalizeSkillGroupingLocale(current.locale) === targetLocale
+        ? current.groups
+        : undefined;
+    const prompt = buildSkillGroupingPrompt({
+      candidates,
+      locale: targetLocale,
+      ...(existingGroups !== undefined ? { existingGroups } : {}),
+    });
+
+    const output = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const cwd = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-skill-grouping-" });
+        return yield* textGeneration.generateSkillGrouping({
+          cwd,
+          prompt,
+          modelSelection,
+        });
+      }),
+    ).pipe(
+      Effect.timeout(SKILL_GROUPING_TIMEOUT),
+      Effect.catch((cause) =>
+        Effect.gen(function* () {
+          const failedAtMs = yield* Clock.currentTimeMillis;
+          lastGroupingFailure = {
+            fingerprint,
+            modelKey,
+            providerReadyKey,
+            retryAfterMs: failedAtMs + SKILL_GROUPING_FAILURE_BACKOFF_MS,
+          };
+          const detail =
+            cause._tag === "TimeoutError"
+              ? "Timed out waiting for text generation model."
+              : isTextGenerationError(cause)
+                ? cause.detail.trim() || cause.message
+                : cause instanceof Error
+                  ? cause.message
+                  : String(cause);
+          yield* Effect.logWarning("Automatic background skill grouping failed.", {
+            detail,
+            model: modelKey,
+          });
+          return undefined;
+        }),
+      ),
+    );
+    if (output === undefined) return;
+
+    lastGroupingFailure = null;
+    const updatedAt = yield* nowIso;
+    const sanitized = sanitizeSkillGroupingOutput({ output, candidates });
+    const skillGroups: SkillGroupCatalog = {
+      groups: sanitized.groups,
+      updatedAt,
+      fingerprint,
+      locale: targetLocale,
+      ...(modelLabel.length > 0 ? { model: modelLabel } : {}),
+    };
+    yield* Ref.update(registryRef, (registry) => ({ ...registry, skillGroups }));
+    yield* persistRegistry({ skipAutoOrganize: true }).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Failed to persist automatic skill groups.", { cause }),
+      ),
+    );
+  });
+
+  if (canAutoOrganize && Option.isSome(serverSettingsOpt)) {
+    yield* Effect.forever(
+      Effect.gen(function* () {
+        if (!groupingNeedsRerun) {
+          const nextWake = yield* Deferred.make<void>();
+          wakeGroupingDeferred = nextWake;
+          if (!groupingNeedsRerun) {
+            yield* Deferred.await(nextWake);
+          }
+        }
+        while (groupingNeedsRerun) {
+          groupingNeedsRerun = false;
+          if (skillGroupingDebounceMs > 0) {
+            yield* Effect.sleep(Duration.millis(skillGroupingDebounceMs));
+          }
+          if (groupingNeedsRerun) {
+            continue;
+          }
+          yield* runAutoOrganizePass();
+        }
+        groupingUiPending = false;
+        const done = idleGroupingDeferred;
+        idleGroupingDeferred = null;
+        if (done !== null) {
+          yield* Deferred.succeed(done, undefined);
+        }
+      }),
+    ).pipe(
+      Effect.ensuring(
+        Effect.suspend(() => {
+          groupingNeedsRerun = false;
+          groupingUiPending = false;
+          const done = idleGroupingDeferred;
+          idleGroupingDeferred = null;
+          return done !== null ? Deferred.succeed(done, undefined) : Effect.void;
+        }),
+      ),
+      Effect.forkScoped,
+    );
+
+    if (Option.isSome(providerRegistryOpt)) {
+      yield* providerRegistryOpt.value.streamChanges.pipe(
+        Stream.runForEach(() => scheduleAutoOrganize()),
+        Effect.forkScoped,
+      );
+    }
+
+    yield* serverSettingsOpt.value.streamChanges.pipe(
+      Stream.runForEach((nextSettings) => {
+        if (lastGroupingFailure === null) return Effect.void;
+        const nextModelKey = `${nextSettings.textGenerationModelSelection.instanceId}:${nextSettings.textGenerationModelSelection.model}`;
+        if (nextModelKey === lastGroupingFailure.modelKey) return Effect.void;
+        lastGroupingFailure = null;
+        return scheduleAutoOrganize();
+      }),
+      Effect.forkScoped,
+    );
+
+    yield* scheduleAutoOrganize();
+  }
+
   return PluginManagerService.of({
     listSkills,
     getSkill,
     upsertSkill,
     deleteSkill,
     setSkillEnabled,
+    waitForSkillGroupingIdle,
     listPackages,
     importPackage,
     setPackageEnabled,

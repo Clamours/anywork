@@ -19,6 +19,7 @@ import {
   ProviderTurnId,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ServerProvider,
   ProviderSetupError,
   RunAttemptId,
   RunId,
@@ -59,6 +60,7 @@ import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { layerRealGit } from "./ProviderTurnStartService.testkit.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { withInlineContext } from "./ContextHandoffDelivery.ts";
@@ -220,6 +222,9 @@ function startWithMissingWorktree(
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
         Layer.mock(ProviderAuthService.ProviderAuthService)({
           tryHandlePromptCommand: () => Effect.succeed(false),
+        }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed([]),
         }),
         Layer.mock(RunExecutionService.RunExecutionServiceV2)({ startRootRun }),
         Layer.mock(RuntimePolicy.RuntimePolicyV2)({}),
@@ -449,6 +454,8 @@ it.each([
 
 function makeLocalCommandHarness(input: {
   readonly text: string;
+  readonly providers?: ReadonlyArray<ServerProvider>;
+  readonly promptCommandHandled?: boolean;
   readonly manualContinuation?: boolean;
   readonly nativeResumeUnsupported?: boolean;
   readonly steeringRestart?: boolean;
@@ -1225,7 +1232,7 @@ function makeLocalCommandHarness(input: {
   );
   const tryHandlePromptCommand = vi.fn(() =>
     input.logoutFailure === undefined
-      ? Effect.succeed(true)
+      ? Effect.succeed(input.promptCommandHandled ?? true)
       : Effect.fail(
           new ProviderSetupError({
             instanceId: oldInstanceId,
@@ -1387,6 +1394,9 @@ function makeLocalCommandHarness(input: {
             ),
         }),
         Layer.mock(ProviderAuthService.ProviderAuthService)({ tryHandlePromptCommand }),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({
+          getProviders: Effect.succeed(input.providers ?? []),
+        }),
         Layer.mock(RunExecutionService.RunExecutionServiceV2)({
           startRootRun,
         }),
@@ -3313,4 +3323,70 @@ effectIt.effect("rejects citation expansion before opening a provider session", 
     ]);
     expect(harness.projection().messages[0]?.text).toBe(text);
   }),
+);
+
+effectIt.effect(
+  "rejects another provider's exclusive built-in skill before opening a provider session",
+  () =>
+    Effect.gen(function* () {
+      const providers = [
+        {
+          instanceId: ProviderInstanceId.make("codex-personal"),
+          driver: ProviderDriverKind.make("codex"),
+          displayName: "Codex",
+          enabled: true,
+          installed: true,
+          version: "1.0.0",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-01-01T00:00:00.000Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        },
+        {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          driver: ProviderDriverKind.make("claudeAgent"),
+          displayName: "Claude",
+          enabled: true,
+          installed: true,
+          version: "1.0.0",
+          status: "ready",
+          auth: { status: "authenticated" },
+          checkedAt: "2026-01-01T00:00:00.000Z",
+          models: [],
+          slashCommands: [],
+          skills: [
+            {
+              name: "acme:qa",
+              path: "/home/u/.claude/plugins/cache/acme/1.0/skills/qa/SKILL.md",
+              scope: "user",
+              enabled: true,
+            },
+          ],
+        },
+      ] satisfies ReadonlyArray<ServerProvider>;
+
+      for (const text of ["$acme:qa verify login", "/acme:qa"]) {
+        const harness = makeLocalCommandHarness({
+          text,
+          providers,
+          promptCommandHandled: false,
+        });
+        yield* harness.start;
+        expect(harness.open).not.toHaveBeenCalled();
+        expect(harness.startTurn).not.toHaveBeenCalled();
+        expect(harness.projection().runs.at(-1)?.status).toBe("failed");
+        expect(harness.projection().turnItems).toMatchObject([
+          {
+            type: "error",
+            title: "Skill unavailable for this assistant",
+            failure: {
+              class: "validation_error",
+              message: expect.stringContaining("exclusive to Claude"),
+            },
+          },
+        ]);
+      }
+    }),
 );

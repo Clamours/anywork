@@ -1,8 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  applySkillGroups,
+  buildInstallSkillPrompt,
   filterCustomizeSkills,
+  formatExclusiveSkillGroupKey,
+  formatSharedSkillGroupKey,
   humanizeSkillDisplayName,
+  INSTALL_SKILL_SLUG,
   reconcileCustomizeSkills,
+  resolveManagedSkillSourceKind,
+  resolveSkillLaunchModelSelection,
+  SKILL_GROUP_AUTO_COLLAPSE_THRESHOLD,
   slugifySkillName,
   type CustomizeTab,
   type ReconciledDiscoveredSkill,
@@ -21,25 +29,31 @@ import {
   type ManagedSkillSlug,
   type ManagedSkillSummary,
   type PluginId,
+  type ProviderInstanceId,
 } from "@t3tools/contracts";
 import { useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
-import { T, useGT } from "gt-react";
+import { T, useGT, useLocale } from "gt-react";
 import {
+  BotIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   CopyIcon,
   DownloadIcon,
+  LockIcon,
   MessageSquareIcon,
   PackageIcon,
   PencilIcon,
   PlusIcon,
   PuzzleIcon,
+  SettingsIcon,
   TerminalIcon,
   Trash2Icon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { useComposerDraftStore } from "../../composerDraftStore";
 import { requestConfirmDialog } from "../../confirmDialog";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useClientSettings } from "../../hooks/useSettings";
@@ -112,7 +126,7 @@ export interface CustomizeRouteSearch {
   readonly pkg?: PluginId;
 }
 
-const ALL_PROVIDERS_VALUE = "__all_providers__";
+const SHARED_PROVIDERS_VALUE = "__shared_providers__";
 const isPluginError = Schema.is(PluginError);
 
 const customizeSkillWritePermissionsAtom = environmentAtomList(
@@ -127,6 +141,7 @@ export function CustomizePage(props?: {
   const search = props?.search ?? {};
   const onSearchChange = props?.onSearchChange;
   const gt = useGT();
+  const locale = useLocale();
   const navigate = useNavigate();
   const { environments } = useEnvironments();
   const providersByEnvironment = useEnvironmentProviders();
@@ -192,7 +207,7 @@ export function CustomizePage(props?: {
   };
 
   const [scopeFilter, setScopeFilter] = useState<SkillScopeFilter>("all");
-  const [providerFilter, setProviderFilter] = useState<string>(ALL_PROVIDERS_VALUE);
+  const [providerFilter, setProviderFilter] = useState<string>(SHARED_PROVIDERS_VALUE);
   const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
   const [selectedManagedEntry, setSelectedManagedEntry] = useState<ReconciledManagedSkill | null>(
     null,
@@ -204,6 +219,10 @@ export function CustomizePage(props?: {
   const [copiedSkillId, setCopiedSkillId] = useState<string | null>(null);
 
   const [importPackageOpen, setImportPackageOpen] = useState(false);
+  const [installSkillDialogOpen, setInstallSkillDialogOpen] = useState(false);
+  const [installSkillSource, setInstallSkillSource] = useState("");
+  const [installSkillScope, setInstallSkillScope] = useState<ManagedSkillScope>("personal");
+  const [installSkillSpaceKey, setInstallSkillSpaceKey] = useState<string>("");
   const [managePackagesOpen, setManagePackagesOpen] = useState(false);
   const [focusedPackageId, setFocusedPackageId] = useState<PluginId | null>(null);
 
@@ -215,6 +234,9 @@ export function CustomizePage(props?: {
   const [createDescription, setCreateDescription] = useState("");
   const [createInstructions, setCreateInstructions] = useState("");
   const [savingSkill, setSavingSkill] = useState(false);
+  const [groupExpandedOverrides, setGroupExpandedOverrides] = useState<
+    Readonly<Record<string, boolean>>
+  >({});
 
   const connectedEnvironments = environments.filter((env) => env.serverConfig !== null);
   const requestedEnvId = onSearchChange ? (search.env ?? null) : uncontrolledEnvId;
@@ -256,7 +278,10 @@ export function CustomizePage(props?: {
     activeEnvId
       ? pluginsEnvironment.listSkills({
           environmentId: activeEnvId,
-          input: { spaceRoots: activeEnvSpaceRoots },
+          input: {
+            spaceRoots: activeEnvSpaceRoots,
+            ...(locale ? { locale } : {}),
+          },
         })
       : null,
   );
@@ -300,6 +325,20 @@ export function CustomizePage(props?: {
 
   const packages = packagesQuery.data?.packages ?? [];
   const managedSkills = managedSkillsQuery.data?.skills ?? [];
+  const skillGroups = managedSkillsQuery.data?.skillGroups ?? null;
+  const skillGroupsPending = managedSkillsQuery.data?.skillGroupsPending === true;
+  const refreshManagedSkills = managedSkillsQuery.refresh;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes once background server-side skill grouping finishes while Skills is visible
+  useEffect(() => {
+    if (tab !== "skills" || !skillGroupsPending || managedSkillsQuery.isPending) return;
+    const timer = window.setInterval(() => {
+      refreshManagedSkills();
+    }, 2_500);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [tab, skillGroupsPending, managedSkillsQuery.isPending, refreshManagedSkills]);
 
   const reconciledSkills = reconcileCustomizeSkills({
     managedSkills,
@@ -318,7 +357,7 @@ export function CustomizePage(props?: {
 
   const skillProviderNames = reconciledSkills.providerDisplayNames;
   const effectiveProviderFilter =
-    providerFilter !== ALL_PROVIDERS_VALUE && skillProviderNames.includes(providerFilter)
+    providerFilter !== SHARED_PROVIDERS_VALUE && skillProviderNames.includes(providerFilter)
       ? providerFilter
       : null;
 
@@ -328,10 +367,39 @@ export function CustomizePage(props?: {
     query,
   });
 
+  const activeEnvProviders = activeEnvId ? (providersByEnvironment.get(activeEnvId) ?? []) : [];
+  const allDiscoveredSkills = [
+    ...reconciledSkills.userDiscovered,
+    ...reconciledSkills.providerExclusive,
+  ];
   const activeDiscoveredSkill: ReconciledDiscoveredSkill | null =
     selectedSkillId !== null
-      ? (reconciledSkills.discovered.find((entry) => entry.id === selectedSkillId) ?? null)
+      ? (allDiscoveredSkills.find((entry) => entry.id === selectedSkillId) ?? null)
       : null;
+
+  const activeDiscoveredSpaces = activeDiscoveredSkill
+    ? realSpaces.filter((space) =>
+        space.group.memberProjects.some(
+          (member) => member.environmentId === activeDiscoveredSkill.environmentId,
+        ),
+      )
+    : realSpaces;
+  const selectableSpacesForDiscovered =
+    activeDiscoveredSpaces.length > 0 ? activeDiscoveredSpaces : realSpaces;
+  const resolvedSpaceForDiscovered =
+    selectableSpacesForDiscovered.find((space) => space.routeProjectKey === selectedSpaceKey) ??
+    selectableSpacesForDiscovered.find((space) => space.group.pinned) ??
+    selectableSpacesForDiscovered[0] ??
+    null;
+
+  const activeDiscoveredLaunch = activeDiscoveredSkill?.exclusiveProvider
+    ? resolveSkillLaunchModelSelection({
+        providers:
+          providersByEnvironment.get(activeDiscoveredSkill.environmentId) ?? activeEnvProviders,
+        exclusiveProviderInstanceId: activeDiscoveredSkill.exclusiveProvider.providerInstanceId,
+      })
+    : null;
+  const isExclusiveSkillUnavailable = activeDiscoveredLaunch?.unavailableExclusiveProvider === true;
 
   const isPackageDialogOpen = managePackagesOpen || search.pkg !== undefined;
   const effectiveFocusedPackageId = focusedPackageId ?? search.pkg ?? null;
@@ -357,22 +425,24 @@ export function CustomizePage(props?: {
   };
 
   const sourceLabels = {
-    app: gt("Built-in"),
+    app: gt("Exclusive"),
     repo: gt("Project"),
     project: gt("Project"),
-    personal: gt("Personal"),
-    system: gt("Built-in"),
-    other: gt("Custom"),
+    personal: gt("Global"),
+    system: gt("Exclusive"),
+    other: gt("Local"),
   } as const;
 
   const scopeOptions = (
     [
       { value: "all", label: gt("All"), count: reconciledSkills.scopeCounts.all },
-      { value: "space", label: gt("Project"), count: reconciledSkills.scopeCounts.space },
-      { value: "personal", label: gt("Personal"), count: reconciledSkills.scopeCounts.personal },
-      { value: "builtin", label: gt("Built-in"), count: reconciledSkills.scopeCounts.builtin },
+      { value: "anywork", label: gt("AnyWork"), count: reconciledSkills.scopeCounts.anywork },
+      { value: "user", label: gt("My skills"), count: reconciledSkills.scopeCounts.user },
     ] as const
   ).filter((option) => option.value === "all" || option.count > 0);
+  const showAssistantFilter =
+    skillProviderNames.length > 0 &&
+    (skillProviderNames.length > 1 || reconciledSkills.providerExclusive.length > 0);
 
   const skillTemplates = [
     {
@@ -404,24 +474,73 @@ export function CustomizePage(props?: {
     },
   ] as const;
 
-  const handleUseSkillSlugInChat = (skillSlug: string, spaceOverrideKey?: string | null) => {
+  const handleUseSkillSlugInChat = (
+    skillSlug: string,
+    options?: {
+      readonly spaceOverrideKey?: string | null;
+      readonly environmentId?: EnvironmentId | null;
+      readonly exclusiveProviderInstanceId?: ProviderInstanceId | null;
+      readonly exclusiveProviderDisplayName?: string;
+      readonly supportedProviderInstanceIds?: ReadonlyArray<ProviderInstanceId>;
+    },
+  ) => {
+    const preferredEnvId = options?.environmentId ?? activeEnvId;
     const targetSpace =
-      realSpaces.find((space) => space.routeProjectKey === spaceOverrideKey) ?? activeSpaceForSkill;
+      realSpaces.find((space) => space.routeProjectKey === options?.spaceOverrideKey) ??
+      (preferredEnvId
+        ? realSpaces.find((space) =>
+            space.group.memberProjects.some((member) => member.environmentId === preferredEnvId),
+          )
+        : undefined) ??
+      activeSpaceForSkill;
     const targetMember =
+      (targetSpace && preferredEnvId
+        ? targetSpace.group.memberProjects.find((member) => member.environmentId === preferredEnvId)
+        : undefined) ??
       (targetSpace ? resolvePrimaryProjectGroupMember(targetSpace.group) : null) ??
+      (preferredEnvId
+        ? projects.find(
+            (project) => project.archivedAt == null && project.environmentId === preferredEnvId,
+          )
+        : undefined) ??
       projects.find((project) => project.archivedAt == null) ??
       null;
     if (!targetMember) {
       void navigate({ to: "/spaces" });
       return;
     }
+    const targetProviders =
+      providersByEnvironment.get(targetMember.environmentId) ?? activeEnvProviders;
+    const draftState = useComposerDraftStore.getState();
+    const launchSelection = resolveSkillLaunchModelSelection({
+      providers: targetProviders,
+      exclusiveProviderInstanceId: options?.exclusiveProviderInstanceId ?? null,
+      ...(options?.supportedProviderInstanceIds
+        ? { supportedProviderInstanceIds: options.supportedProviderInstanceIds }
+        : {}),
+      currentProviderInstanceId: draftState.stickyActiveProvider,
+      preferredByProvider: draftState.stickyModelSelectionByProvider,
+    });
+    if (launchSelection.unavailableExclusiveProvider) {
+      toastManager.add({
+        type: "error",
+        title: gt("{provider} is currently unavailable", {
+          provider: options?.exclusiveProviderDisplayName ?? gt("This assistant"),
+        }),
+        description: gt(
+          "Enable and sign in to this assistant in Settings before running its skill.",
+        ),
+      });
+      return;
+    }
     void startNewThread(scopeProjectRef(targetMember.environmentId, targetMember.id), {
-      prompt: `/${skillSlug} `,
+      prompt: `$${skillSlug} `,
+      ...(launchSelection.modelSelection ? { modelSelection: launchSelection.modelSelection } : {}),
     });
   };
 
   const copySkillTrigger = async (skillId: string, skillName: string) => {
-    const trigger = `/${skillName}`;
+    const trigger = `$${skillName}`;
     try {
       await navigator.clipboard.writeText(trigger);
       setCopiedSkillId(skillId);
@@ -443,6 +562,81 @@ export function CustomizePage(props?: {
         title: gt("Could not copy skill command"),
       });
     }
+  };
+
+  const openInstallSkillDialog = () => {
+    const preferredSpace =
+      activeEnvSpaceOptions[0] ??
+      (defaultSpace
+        ? {
+            routeProjectKey: defaultSpace.routeProjectKey,
+          }
+        : null);
+    setInstallSkillSource("");
+    setInstallSkillScope("personal");
+    setInstallSkillSpaceKey(preferredSpace?.routeProjectKey ?? "");
+    setInstallSkillDialogOpen(true);
+  };
+
+  const installSkillTargetSpace =
+    activeEnvSpaceOptions.find((space) => space.routeProjectKey === installSkillSpaceKey) ??
+    activeEnvSpaceOptions[0] ??
+    null;
+
+  const handleStartInstallSkillChat = () => {
+    const targetSpaceKey =
+      installSkillScope === "space" ? (installSkillTargetSpace?.routeProjectKey ?? null) : null;
+    const preferredEnvId = activeEnvId;
+    const targetSpace =
+      realSpaces.find((space) => space.routeProjectKey === targetSpaceKey) ??
+      (preferredEnvId
+        ? realSpaces.find((space) =>
+            space.group.memberProjects.some((member) => member.environmentId === preferredEnvId),
+          )
+        : undefined) ??
+      activeSpaceForSkill;
+    const targetMember =
+      (targetSpace && preferredEnvId
+        ? targetSpace.group.memberProjects.find((member) => member.environmentId === preferredEnvId)
+        : undefined) ??
+      (targetSpace ? resolvePrimaryProjectGroupMember(targetSpace.group) : null) ??
+      (preferredEnvId
+        ? projects.find(
+            (project) => project.archivedAt == null && project.environmentId === preferredEnvId,
+          )
+        : undefined) ??
+      projects.find((project) => project.archivedAt == null) ??
+      null;
+    if (!targetMember) {
+      setInstallSkillDialogOpen(false);
+      void navigate({ to: "/spaces" });
+      return;
+    }
+    const targetProviders =
+      providersByEnvironment.get(targetMember.environmentId) ?? activeEnvProviders;
+    const draftState = useComposerDraftStore.getState();
+    const launchSelection = resolveSkillLaunchModelSelection({
+      providers: targetProviders,
+      exclusiveProviderInstanceId: null,
+      currentProviderInstanceId: draftState.stickyActiveProvider,
+      preferredByProvider: draftState.stickyModelSelectionByProvider,
+    });
+    const prompt = buildInstallSkillPrompt({
+      source: installSkillSource,
+      scope: installSkillScope,
+      ...(installSkillScope === "space" && installSkillTargetSpace
+        ? {
+            spaceRoot: installSkillTargetSpace.workspaceRoot,
+            spaceName: installSkillTargetSpace.displayName,
+          }
+        : {}),
+    });
+    setInstallSkillDialogOpen(false);
+    setInstallSkillSource("");
+    void startNewThread(scopeProjectRef(targetMember.environmentId, targetMember.id), {
+      prompt,
+      ...(launchSelection.modelSelection ? { modelSelection: launchSelection.modelSelection } : {}),
+    });
   };
 
   const openCreateSkillDialog = () => {
@@ -468,6 +662,7 @@ export function CustomizePage(props?: {
       input: {
         scope: skill.scope,
         slug: skill.slug,
+        ...(skill.origin ? { origin: skill.origin } : {}),
         ...(skill.spaceRoot ? { spaceRoot: skill.spaceRoot } : {}),
         ...(skill.pluginId ? { pluginId: skill.pluginId } : {}),
       },
@@ -478,7 +673,7 @@ export function CustomizePage(props?: {
   };
 
   const openEditManagedSkillDialog = async (skill: ManagedSkillSummary) => {
-    if (!activeEnvId || skill.pluginId) return;
+    if (!activeEnvId || resolveManagedSkillSourceKind(skill) !== "managed") return;
     const result = await getManagedSkill({
       environmentId: activeEnvId,
       input: {
@@ -555,8 +750,8 @@ export function CustomizePage(props?: {
       if (isPluginError(failure) && failure.code === "already_exists") {
         const confirmed =
           (await requestConfirmDialog(
-            gt("Overwrite existing skill /{slug}?", { slug: createSlug }),
-          )) ?? window.confirm(gt("Overwrite existing skill /{slug}?", { slug: createSlug }));
+            gt("Overwrite existing skill ${slug}?", { slug: createSlug }),
+          )) ?? window.confirm(gt("Overwrite existing skill ${slug}?", { slug: createSlug }));
         if (confirmed) {
           result = await upsertManagedSkill({
             environmentId: targetEnvId,
@@ -571,7 +766,7 @@ export function CustomizePage(props?: {
       managedSkillsQuery.refresh();
       toastManager.add({
         type: "success",
-        title: gt("Saved skill /{slug}", { slug: result.value.slug }),
+        title: gt("Saved skill ${slug}", { slug: result.value.slug }),
         description:
           result.value.projectedPaths.length > 0
             ? gt("Synced across assistants automatically.")
@@ -582,11 +777,13 @@ export function CustomizePage(props?: {
 
   const handleToggleManagedSkill = async (skill: ManagedSkillSummary, enabled: boolean) => {
     if (!activeEnvId) return;
+    if (skill.scope === "personal" && !canWritePersonalSkills) return;
     const result = await setManagedSkillEnabled({
       environmentId: activeEnvId,
       input: {
         scope: skill.scope,
         slug: skill.slug,
+        ...(skill.origin ? { origin: skill.origin } : {}),
         ...(skill.spaceRoot ? { spaceRoot: skill.spaceRoot } : {}),
         ...(skill.pluginId ? { pluginId: skill.pluginId } : {}),
         enabled,
@@ -598,18 +795,20 @@ export function CustomizePage(props?: {
   };
 
   const handleDeleteManagedSkill = async (skill: ManagedSkillSummary) => {
-    if (!activeEnvId || skill.pluginId) return;
+    const sourceKind = resolveManagedSkillSourceKind(skill);
+    if (!activeEnvId || (sourceKind !== "managed" && sourceKind !== "shared")) return;
+    if (skill.scope === "personal" && !canWritePersonalSkills) return;
+    const confirmMessage =
+      sourceKind === "shared"
+        ? gt(
+            "Delete skill ${slug} from ~/.agents/skills? Any linked assistant entry pointing to it will also be removed.",
+            { slug: skill.slug },
+          )
+        : gt("Delete skill ${slug}? Its cross-assistant synced copies will also be removed.", {
+            slug: skill.slug,
+          });
     const confirmed =
-      (await requestConfirmDialog(
-        gt("Delete skill /{slug}? Its cross-provider synced copies will also be removed.", {
-          slug: skill.slug,
-        }),
-      )) ??
-      window.confirm(
-        gt("Delete skill /{slug}? Its cross-provider synced copies will also be removed.", {
-          slug: skill.slug,
-        }),
-      );
+      (await requestConfirmDialog(confirmMessage)) ?? window.confirm(confirmMessage);
     if (!confirmed) return;
     const result = await deleteManagedSkill({
       environmentId: activeEnvId,
@@ -628,12 +827,274 @@ export function CustomizePage(props?: {
       managedSkillsQuery.refresh();
       toastManager.add({
         type: "success",
-        title: gt("Deleted skill /{slug}", { slug: skill.slug }),
+        title: gt("Deleted skill ${slug}", { slug: skill.slug }),
       });
     }
   };
 
-  const selectedManagedSkill = selectedManagedEntry?.skill ?? null;
+  const liveSelectedManagedEntry = selectedManagedEntry
+    ? ([...reconciledSkills.anywork, ...reconciledSkills.userManaged].find(
+        (candidate) => candidate.skill.id === selectedManagedEntry.skill.id,
+      ) ?? selectedManagedEntry)
+    : null;
+  const selectedManagedSkill = liveSelectedManagedEntry?.skill ?? null;
+  const selectedManagedSourceKind = selectedManagedSkill
+    ? resolveManagedSkillSourceKind(selectedManagedSkill)
+    : null;
+
+  const hasSearchQuery = query.trim().length > 0;
+  const minVisibleGroupSize = hasSearchQuery ? 1 : 2;
+
+  const isSkillGroupExpanded = (groupKey: string, itemCount: number): boolean => {
+    if (hasSearchQuery) return true;
+    const override = groupExpandedOverrides[groupKey];
+    if (override !== undefined) return override;
+    return itemCount <= SKILL_GROUP_AUTO_COLLAPSE_THRESHOLD;
+  };
+
+  const toggleSkillGroupExpanded = (groupKey: string, itemCount: number): void => {
+    setGroupExpandedOverrides((prev) => {
+      const current = prev[groupKey] ?? itemCount <= SKILL_GROUP_AUTO_COLLAPSE_THRESHOLD;
+      return { ...prev, [groupKey]: !current };
+    });
+  };
+
+  const renderManagedSkillCard = (entry: ReconciledManagedSkill) => {
+    const skill = entry.skill;
+    return (
+      <div
+        key={skill.id}
+        className="flex min-w-0 items-center gap-3 rounded-2xl border border-border/60 bg-card/75 px-3.5 py-3 shadow-xs/5"
+      >
+        <button
+          type="button"
+          onClick={() => void openManagedSkillDetail(entry)}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        >
+          <SkillIcon
+            skill={{
+              name: skill.slug,
+              displayName: skill.displayName,
+              description: skill.description,
+              path: skill.filePath,
+              icon: skill.icon,
+              brandColor: skill.brandColor,
+              iconPath: skill.iconPath,
+              iconUrl: skill.iconUrl,
+            }}
+            environmentId={activeEnvId}
+            size="md"
+          />
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="truncate text-sm font-medium text-foreground">
+                {skill.displayName}
+              </span>
+              <Badge variant="outline" size="sm">
+                {skill.scope === "personal" ? <T>Global</T> : <T>Project</T>}
+              </Badge>
+              {skill.pluginId ? (
+                <Badge variant="secondary" size="sm">
+                  {skill.pluginId}
+                </Badge>
+              ) : null}
+              {(skill.assetCount ?? 0) > 0 ? (
+                <Badge variant="outline" size="sm">
+                  {gt("{count, plural, one {{count} file} other {{count} files}}", {
+                    count: skill.assetCount ?? 0,
+                  })}
+                </Badge>
+              ) : null}
+            </div>
+            <p className="truncate text-xs text-muted-foreground">
+              {skill.description || `$${skill.slug}`}
+            </p>
+          </div>
+        </button>
+        <div className="flex shrink-0 items-center gap-1">
+          {skill.pluginId ? (
+            <Button
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={gt("Manage owning package")}
+              onClick={() => openPackageManager(skill.pluginId!)}
+            >
+              <PackageIcon className="size-3.5" aria-hidden />
+            </Button>
+          ) : null}
+          {resolveManagedSkillSourceKind(skill) === "managed" && canCreateAnySkill ? (
+            <Button
+              size="icon-xs"
+              variant="ghost-muted"
+              aria-label={gt("Edit skill")}
+              onClick={() => void openEditManagedSkillDialog(skill)}
+            >
+              <PencilIcon className="size-3.5" aria-hidden />
+            </Button>
+          ) : null}
+          {skill.scope === "personal" ? (
+            canWritePersonalSkills ? (
+              <Switch
+                size="sm"
+                aria-label={skill.displayName}
+                checked={skill.enabled}
+                onCheckedChange={(checked) => void handleToggleManagedSkill(skill, checked)}
+              />
+            ) : null
+          ) : canCreateAnySkill ? (
+            <Switch
+              size="sm"
+              aria-label={skill.displayName}
+              checked={skill.enabled}
+              onCheckedChange={(checked) => void handleToggleManagedSkill(skill, checked)}
+            />
+          ) : null}
+        </div>
+      </div>
+    );
+  };
+
+  const renderDiscoveredSkillCard = (
+    entry: ReconciledDiscoveredSkill,
+    showSourceBadge: boolean,
+  ) => {
+    const subtitle =
+      entry.skill.shortDescription?.trim() ||
+      entry.skill.description?.trim() ||
+      `$${entry.skill.name}`;
+    return (
+      <button
+        key={entry.id}
+        type="button"
+        onClick={() => setSelectedSkillId(entry.id)}
+        className="group flex min-w-0 cursor-pointer items-center gap-3 rounded-2xl border border-transparent px-3.5 py-3 text-left transition-colors outline-none hover:bg-accent/55 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+      >
+        <SkillIcon skill={entry.skill} environmentId={entry.environmentId} size="md" />
+        <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="truncate text-sm font-medium text-foreground">
+              {humanizeSkillDisplayName(entry.skill)}
+            </span>
+            {showSourceBadge ? (
+              <Badge variant="outline" size="sm">
+                {sourceLabels[entry.sourceKind]}
+              </Badge>
+            ) : null}
+          </div>
+          <p className="truncate text-xs text-muted-foreground">{subtitle}</p>
+        </div>
+        <CheckIcon
+          className="size-3.5 shrink-0 text-muted-foreground/50 transition-colors group-hover:text-foreground"
+          aria-hidden
+        />
+      </button>
+    );
+  };
+
+  const mySkillEntries = [
+    ...filteredSkills.userManaged.map((entry) => ({
+      kind: "managed" as const,
+      entry,
+      groupKey: formatSharedSkillGroupKey(entry.skill.slug),
+    })),
+    ...filteredSkills.userDiscovered.map((entry) => ({
+      kind: "discovered" as const,
+      entry,
+      groupKey: formatSharedSkillGroupKey(entry.normalizedName),
+    })),
+  ];
+  const groupedMySkills = applySkillGroups(mySkillEntries, (item) => item.groupKey, skillGroups, {
+    minGroupSize: minVisibleGroupSize,
+  });
+
+  const exclusiveSkillSections = filteredSkills.providerExclusiveGroups.map((group) => {
+    const groupedExclusive = applySkillGroups(
+      group.skills,
+      (entry) =>
+        formatExclusiveSkillGroupKey(group.provider.providerInstanceId, entry.normalizedName),
+      skillGroups,
+      { minGroupSize: minVisibleGroupSize },
+    );
+    return (
+      <WorkSection
+        key={group.key}
+        title={group.provider.providerDisplayName}
+        titleAction={
+          <Badge variant="outline" size="sm">
+            <LockIcon className="size-3" aria-hidden />
+            <T>Exclusive</T>
+          </Badge>
+        }
+        headerAction={
+          <span className="text-xs text-muted-foreground">
+            {gt("{count, plural, one {{count} skill} other {{count} skills}}", {
+              count: group.skills.length,
+            })}
+          </span>
+        }
+        surface="plain"
+      >
+        {groupedExclusive.groups.length === 0 ? (
+          <div
+            data-testid={`customize-provider-skills-${group.provider.providerInstanceId}`}
+            className="grid grid-cols-1 gap-x-6 gap-y-2 border-t border-border/50 pt-3 md:grid-cols-2"
+          >
+            {group.skills.map((entry) => renderDiscoveredSkillCard(entry, false))}
+          </div>
+        ) : (
+          <div
+            data-testid={`customize-provider-skills-${group.provider.providerInstanceId}`}
+            className="flex flex-col gap-3 border-t border-border/50 pt-3"
+          >
+            {groupedExclusive.ungrouped.length > 0 ? (
+              <div className="grid grid-cols-1 gap-x-6 gap-y-2 md:grid-cols-2">
+                {groupedExclusive.ungrouped.map((entry) => renderDiscoveredSkillCard(entry, false))}
+              </div>
+            ) : null}
+            {groupedExclusive.groups.map((subgroup) => {
+              const toggleKey = `exclusive:${group.key}:${subgroup.name}`;
+              const expanded = isSkillGroupExpanded(toggleKey, subgroup.items.length);
+              return (
+                <div key={toggleKey} className="flex flex-col gap-1.5">
+                  <button
+                    type="button"
+                    aria-expanded={expanded}
+                    onClick={() => toggleSkillGroupExpanded(toggleKey, subgroup.items.length)}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-border/50 bg-muted/25 px-3 py-2 text-left transition-colors outline-none hover:bg-accent/55 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      {expanded ? (
+                        <ChevronDownIcon
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden
+                        />
+                      ) : (
+                        <ChevronRightIcon
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                          aria-hidden
+                        />
+                      )}
+                      <span className="truncate text-xs font-medium text-foreground">
+                        {subgroup.name}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                      {subgroup.items.length}
+                    </span>
+                  </button>
+                  {expanded ? (
+                    <div className="grid grid-cols-1 gap-x-6 gap-y-2 pt-1 md:grid-cols-2">
+                      {subgroup.items.map((entry) => renderDiscoveredSkillCard(entry, false))}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </WorkSection>
+    );
+  });
 
   return (
     <WorkPageShell
@@ -648,6 +1109,113 @@ export function CustomizePage(props?: {
             spaces={activeEnvSpaceOptions}
             onImported={refreshAllPluginData}
           />
+
+          <Dialog open={installSkillDialogOpen} onOpenChange={setInstallSkillDialogOpen}>
+            <DialogPopup className="max-w-lg">
+              <DialogHeader>
+                <DialogTitle>
+                  <T>Install skill with agent</T>
+                </DialogTitle>
+                <DialogDescription>
+                  {gt(
+                    "Start a guided chat using ${slug}. The agent inspects the source, installs into ~/.agents/skills (synced across assistants), checks dependencies, and verifies the setup.",
+                    { slug: INSTALL_SKILL_SLUG },
+                  )}
+                </DialogDescription>
+              </DialogHeader>
+              <DialogPanel>
+                <div className="flex flex-col gap-3.5">
+                  <div className="flex flex-col gap-1.5">
+                    <label className="text-xs font-medium text-foreground">
+                      <T>Repository URL or skill name</T>
+                    </label>
+                    <Input
+                      size="sm"
+                      value={installSkillSource}
+                      onChange={(event) => setInstallSkillSource(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          handleStartInstallSkillChat();
+                        }
+                      }}
+                      placeholder={gt("https://github.com/org/my-skill")}
+                    />
+                    <p className="text-2xs text-muted-foreground">
+                      <T>
+                        Paste a GitHub URL, archive path, or short description. Leave blank to open
+                        a prefilled chat draft.
+                      </T>
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="flex flex-col gap-1.5">
+                      <label className="text-xs font-medium text-foreground">
+                        <T>Scope</T>
+                      </label>
+                      <Select
+                        value={installSkillScope}
+                        onValueChange={(value) => {
+                          if (value === "personal" || value === "space") {
+                            setInstallSkillScope(value);
+                          }
+                        }}
+                      >
+                        <SelectTrigger size="sm">
+                          <SelectValue>
+                            {installSkillScope === "personal"
+                              ? gt("Global (all projects)")
+                              : gt("Project only")}
+                          </SelectValue>
+                        </SelectTrigger>
+                        <SelectPopup>
+                          <SelectItem value="personal">{gt("Global (all projects)")}</SelectItem>
+                          {activeEnvSpaceOptions.length > 0 ? (
+                            <SelectItem value="space">{gt("Project only")}</SelectItem>
+                          ) : null}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+
+                    {installSkillScope === "space" && activeEnvSpaceOptions.length > 0 ? (
+                      <div className="flex flex-col gap-1.5">
+                        <label className="text-xs font-medium text-foreground">
+                          <T>Project</T>
+                        </label>
+                        <Select
+                          value={installSkillTargetSpace?.routeProjectKey ?? ""}
+                          onValueChange={(value) => {
+                            if (typeof value === "string") setInstallSkillSpaceKey(value);
+                          }}
+                        >
+                          <SelectTrigger size="sm">
+                            <SelectValue>{installSkillTargetSpace?.displayName}</SelectValue>
+                          </SelectTrigger>
+                          <SelectPopup>
+                            {activeEnvSpaceOptions.map((space) => (
+                              <SelectItem key={space.routeProjectKey} value={space.routeProjectKey}>
+                                {space.displayName}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              </DialogPanel>
+              <DialogFooter>
+                <Button variant="outline" onClick={() => setInstallSkillDialogOpen(false)}>
+                  <T>Cancel</T>
+                </Button>
+                <Button onClick={handleStartInstallSkillChat}>
+                  <MessageSquareIcon className="size-3.5" aria-hidden />
+                  <T>Start install chat</T>
+                </Button>
+              </DialogFooter>
+            </DialogPopup>
+          </Dialog>
 
           <ManagePluginPackagesDialog
             open={isPackageDialogOpen}
@@ -720,14 +1288,14 @@ export function CustomizePage(props?: {
                           <SelectTrigger size="sm">
                             <SelectValue>
                               {createScope === "personal"
-                                ? gt("Personal (all projects)")
+                                ? gt("Global (all projects)")
                                 : gt("Project only")}
                             </SelectValue>
                           </SelectTrigger>
                           <SelectPopup>
                             {canWritePersonalSkills ? (
                               <SelectItem value="personal">
-                                {gt("Personal (all projects)")}
+                                {gt("Global (all projects)")}
                               </SelectItem>
                             ) : null}
                             {writableSpaces.length > 0 ? (
@@ -782,8 +1350,12 @@ export function CustomizePage(props?: {
                     {createSlug ? (
                       <p className="font-mono text-3xs text-muted-foreground">
                         {createScope === "space"
-                          ? `/${createSlug} · .agents/skills/${createSlug}/SKILL.md + .claude/skills`
-                          : `/${createSlug} · Personal global skill (synced across assistants)`}
+                          ? gt("${slug} · .agents/skills/{slug}/SKILL.md + .claude/skills", {
+                              slug: createSlug,
+                            })
+                          : gt("${slug} · Global skill (synced across assistants)", {
+                              slug: createSlug,
+                            })}
                       </p>
                     ) : null}
                   </div>
@@ -869,13 +1441,20 @@ export function CustomizePage(props?: {
                           <span className="block truncate">{selectedManagedSkill.displayName}</span>
                         </DialogTitle>
                         <DialogDescription>
-                          {selectedManagedSkill.pluginId
-                            ? gt("Imported from package {name}", {
-                                name: selectedManagedSkill.pluginId,
-                              })
-                            : selectedManagedSkill.scope === "personal"
-                              ? gt("Personal skill · synced across assistants")
-                              : gt("Project skill · synced across assistants")}
+                          {selectedManagedSourceKind === "office"
+                            ? gt("Provided by AnyWork · synced across assistants")
+                            : selectedManagedSourceKind === "bundled"
+                              ? gt("Built into AnyWork · synced across assistants")
+                              : selectedManagedSourceKind === "plugin" &&
+                                  selectedManagedSkill.pluginId
+                                ? gt("Imported from package {name}", {
+                                    name: selectedManagedSkill.pluginId,
+                                  })
+                                : selectedManagedSourceKind === "shared"
+                                  ? gt("Installed in ~/.agents/skills · synced across assistants")
+                                  : selectedManagedSkill.scope === "personal"
+                                    ? gt("Global skill · synced across assistants")
+                                    : gt("Project skill · synced across assistants")}
                         </DialogDescription>
                       </div>
                     </div>
@@ -887,32 +1466,117 @@ export function CustomizePage(props?: {
                           {selectedManagedSkill.description}
                         </p>
                       ) : null}
-                      {selectedManagedSkill.pluginId ? (
+                      {selectedManagedSourceKind === "office" ? (
+                        <div className="flex items-center justify-between gap-2 rounded-xl border border-border/55 bg-card/70 px-3 py-2">
+                          <span className="text-xs text-muted-foreground">
+                            <T>Managed by AnyWork Office runtime</T>
+                          </span>
+                          <div className="flex items-center gap-2">
+                            {canWritePersonalSkills ? (
+                              <Switch
+                                size="sm"
+                                aria-label={selectedManagedSkill.displayName}
+                                checked={selectedManagedSkill.enabled}
+                                onCheckedChange={(checked) =>
+                                  void handleToggleManagedSkill(selectedManagedSkill, checked)
+                                }
+                              />
+                            ) : null}
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => {
+                                setSelectedManagedEntry(null);
+                                setSelectedManagedSkillDetail(null);
+                                void navigate({ to: "/settings/office" });
+                              }}
+                            >
+                              <SettingsIcon className="size-3.5" aria-hidden />
+                              <T>Office settings</T>
+                            </Button>
+                          </div>
+                        </div>
+                      ) : selectedManagedSourceKind === "bundled" ? (
+                        <div className="flex items-center justify-between gap-2 rounded-xl border border-border/55 bg-card/70 px-3 py-2">
+                          <span className="text-xs text-muted-foreground">
+                            <T>Built into AnyWork</T>
+                          </span>
+                          {canWritePersonalSkills ? (
+                            <Switch
+                              size="sm"
+                              aria-label={selectedManagedSkill.displayName}
+                              checked={selectedManagedSkill.enabled}
+                              onCheckedChange={(checked) =>
+                                void handleToggleManagedSkill(selectedManagedSkill, checked)
+                              }
+                            />
+                          ) : null}
+                        </div>
+                      ) : selectedManagedSkill.pluginId ? (
                         <div className="flex items-center justify-between gap-2 rounded-xl border border-border/55 bg-card/70 px-3 py-2">
                           <span className="text-xs text-muted-foreground">
                             {gt("Imported from package {name}", {
                               name: selectedManagedSkill.pluginId,
                             })}
                           </span>
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            onClick={() => {
-                              const pkgId = selectedManagedSkill.pluginId;
-                              setSelectedManagedEntry(null);
-                              setSelectedManagedSkillDetail(null);
-                              if (pkgId) openPackageManager(pkgId);
-                            }}
-                          >
-                            <PackageIcon className="size-3.5" aria-hidden />
-                            <T>Manage package</T>
-                          </Button>
+                          <div className="flex items-center gap-2">
+                            {(
+                              selectedManagedSkill.scope === "personal"
+                                ? canWritePersonalSkills
+                                : canCreateAnySkill
+                            ) ? (
+                              <Switch
+                                size="sm"
+                                aria-label={selectedManagedSkill.displayName}
+                                checked={selectedManagedSkill.enabled}
+                                onCheckedChange={(checked) =>
+                                  void handleToggleManagedSkill(selectedManagedSkill, checked)
+                                }
+                              />
+                            ) : null}
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => {
+                                const pkgId = selectedManagedSkill.pluginId;
+                                setSelectedManagedEntry(null);
+                                setSelectedManagedSkillDetail(null);
+                                if (pkgId) openPackageManager(pkgId);
+                              }}
+                            >
+                              <PackageIcon className="size-3.5" aria-hidden />
+                              <T>Manage package</T>
+                            </Button>
+                          </div>
+                        </div>
+                      ) : (
+                          selectedManagedSkill.scope === "personal"
+                            ? canWritePersonalSkills
+                            : canCreateAnySkill
+                        ) ? (
+                        <div className="flex items-center justify-between gap-2 rounded-xl border border-border/55 bg-card/70 px-3 py-2">
+                          <span className="text-xs text-muted-foreground">
+                            {selectedManagedSkill.enabled ? <T>Enabled</T> : <T>Disabled</T>}
+                          </span>
+                          <Switch
+                            size="sm"
+                            aria-label={selectedManagedSkill.displayName}
+                            checked={selectedManagedSkill.enabled}
+                            onCheckedChange={(checked) =>
+                              void handleToggleManagedSkill(selectedManagedSkill, checked)
+                            }
+                          />
                         </div>
                       ) : null}
                       <div className="flex items-center justify-between gap-3 rounded-xl border border-border/55 bg-card/70 px-3.5 py-2.5">
-                        <code className="truncate font-mono text-xs text-foreground">
-                          /{selectedManagedSkill.slug}
-                        </code>
+                        <div className="min-w-0">
+                          <div className="text-2xs font-medium text-muted-foreground">
+                            <T>Skill command</T>
+                          </div>
+                          <code className="block truncate font-mono text-xs text-foreground">
+                            ${selectedManagedSkill.slug}
+                          </code>
+                        </div>
                         <Button
                           size="xs"
                           variant="outline"
@@ -931,13 +1595,14 @@ export function CustomizePage(props?: {
                           {copiedSkillId === selectedManagedSkill.id ? <T>Copied</T> : <T>Copy</T>}
                         </Button>
                       </div>
-                      {selectedManagedEntry.syncedProviders.length > 0 ? (
+                      {liveSelectedManagedEntry &&
+                      liveSelectedManagedEntry.syncedProviders.length > 0 ? (
                         <div className="space-y-1.5">
                           <div className="text-2xs font-medium text-muted-foreground">
                             <T>Active in assistants</T>
                           </div>
                           <div className="flex flex-wrap gap-1.5">
-                            {selectedManagedEntry.syncedProviders.map((provider) => (
+                            {liveSelectedManagedEntry.syncedProviders.map((provider) => (
                               <Badge
                                 key={provider.providerInstanceId}
                                 variant="secondary"
@@ -1015,30 +1680,43 @@ export function CustomizePage(props?: {
                     </div>
                   </DialogPanel>
                   <DialogFooter>
-                    {!selectedManagedSkill.pluginId && canCreateAnySkill ? (
-                      <>
-                        <Button
-                          variant="outline"
-                          onClick={() => void openEditManagedSkillDialog(selectedManagedSkill)}
-                        >
-                          <PencilIcon className="size-3.5" aria-hidden />
-                          <T>Edit</T>
-                        </Button>
-                        <Button
-                          variant="destructive-outline"
-                          onClick={() => void handleDeleteManagedSkill(selectedManagedSkill)}
-                        >
-                          <Trash2Icon className="size-3.5" aria-hidden />
-                          <T>Delete</T>
-                        </Button>
-                      </>
+                    {selectedManagedSourceKind === "managed" &&
+                    (selectedManagedSkill.scope === "personal"
+                      ? canWritePersonalSkills
+                      : canCreateAnySkill) ? (
+                      <Button
+                        variant="outline"
+                        onClick={() => void openEditManagedSkillDialog(selectedManagedSkill)}
+                      >
+                        <PencilIcon className="size-3.5" aria-hidden />
+                        <T>Edit</T>
+                      </Button>
+                    ) : null}
+                    {(selectedManagedSourceKind === "managed" ||
+                      selectedManagedSourceKind === "shared") &&
+                    (selectedManagedSkill.scope === "personal"
+                      ? canWritePersonalSkills
+                      : canCreateAnySkill) ? (
+                      <Button
+                        variant="destructive-outline"
+                        onClick={() => void handleDeleteManagedSkill(selectedManagedSkill)}
+                      >
+                        <Trash2Icon className="size-3.5" aria-hidden />
+                        <T>Delete</T>
+                      </Button>
                     ) : null}
                     <Button
                       onClick={() => {
-                        const chosen = selectedManagedSkill;
+                        const chosen = liveSelectedManagedEntry;
+                        if (!chosen) return;
                         setSelectedManagedEntry(null);
                         setSelectedManagedSkillDetail(null);
-                        handleUseSkillSlugInChat(chosen.slug);
+                        handleUseSkillSlugInChat(chosen.skill.slug, {
+                          environmentId: activeEnvId,
+                          supportedProviderInstanceIds: chosen.syncedProviders.map(
+                            (provider) => provider.providerInstanceId,
+                          ),
+                        });
                       }}
                     >
                       <MessageSquareIcon className="size-3.5" aria-hidden />
@@ -1073,7 +1751,9 @@ export function CustomizePage(props?: {
                           </span>
                         </DialogTitle>
                         <DialogDescription>
-                          {`${activeDiscoveredSkill.providers.map((p) => p.providerDisplayName).join(" · ")} · ${sourceLabels[activeDiscoveredSkill.sourceKind]}`}
+                          {activeDiscoveredSkill.exclusiveProvider
+                            ? `${activeDiscoveredSkill.exclusiveProvider.providerDisplayName} · ${sourceLabels[activeDiscoveredSkill.sourceKind]}`
+                            : sourceLabels[activeDiscoveredSkill.sourceKind]}
                         </DialogDescription>
                       </div>
                     </div>
@@ -1093,13 +1773,39 @@ export function CustomizePage(props?: {
                         </div>
                       ) : null}
 
+                      {activeDiscoveredSkill.exclusiveProvider ? (
+                        <div className="flex items-start gap-2.5 rounded-xl border border-border/55 bg-card/70 px-3 py-2.5">
+                          <LockIcon
+                            className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                            aria-hidden
+                          />
+                          <p className="text-xs leading-relaxed text-muted-foreground">
+                            {isExclusiveSkillUnavailable
+                              ? gt(
+                                  "{provider} is currently unavailable. Enable and sign in to it in Settings before using this skill.",
+                                  {
+                                    provider:
+                                      activeDiscoveredSkill.exclusiveProvider.providerDisplayName,
+                                  },
+                                )
+                              : gt(
+                                  "Only available in {provider}. Opening a chat switches the assistant to {provider}.",
+                                  {
+                                    provider:
+                                      activeDiscoveredSkill.exclusiveProvider.providerDisplayName,
+                                  },
+                                )}
+                          </p>
+                        </div>
+                      ) : null}
+
                       <div className="flex items-center justify-between gap-3 rounded-xl border border-border/55 bg-card/70 px-3.5 py-2.5">
                         <div className="min-w-0">
                           <div className="text-2xs font-medium text-muted-foreground">
-                            <T>Slash command</T>
+                            <T>Skill command</T>
                           </div>
                           <code className="block truncate font-mono text-xs text-foreground">
-                            /{activeDiscoveredSkill.skill.name}
+                            ${activeDiscoveredSkill.skill.name}
                           </code>
                         </div>
                         <Button
@@ -1121,24 +1827,25 @@ export function CustomizePage(props?: {
                         </Button>
                       </div>
 
-                      {realSpaces.length > 0 ? (
+                      {selectableSpacesForDiscovered.length > 0 ? (
                         <div className="flex flex-col gap-1.5">
                           <div className="text-xs font-medium text-foreground">
                             <T>Run in project</T>
                           </div>
                           <Select
-                            value={activeSpaceForSkill?.routeProjectKey ?? ""}
+                            value={resolvedSpaceForDiscovered?.routeProjectKey ?? ""}
                             onValueChange={(value) => {
                               if (typeof value === "string") setSelectedSpaceKey(value);
                             }}
                           >
                             <SelectTrigger size="sm">
                               <SelectValue>
-                                {activeSpaceForSkill?.group.displayName ?? gt("Choose a project")}
+                                {resolvedSpaceForDiscovered?.group.displayName ??
+                                  gt("Choose a project")}
                               </SelectValue>
                             </SelectTrigger>
                             <SelectPopup align="end" alignItemWithTrigger={false}>
-                              {realSpaces.map((space) => (
+                              {selectableSpacesForDiscovered.map((space) => (
                                 <SelectItem
                                   key={space.routeProjectKey}
                                   value={space.routeProjectKey}
@@ -1153,11 +1860,22 @@ export function CustomizePage(props?: {
 
                       <div className="space-y-1">
                         <div className="text-2xs font-medium text-muted-foreground">
-                          <T>Location</T>
+                          {activeDiscoveredSkill.paths.length > 1 ? (
+                            <T>Locations</T>
+                          ) : (
+                            <T>Location</T>
+                          )}
                         </div>
-                        <p className="break-all font-mono text-3xs text-muted-foreground">
-                          {activeDiscoveredSkill.skill.path}
-                        </p>
+                        <div className="space-y-0.5">
+                          {activeDiscoveredSkill.paths.map((skillPath) => (
+                            <p
+                              key={skillPath}
+                              className="break-all font-mono text-3xs text-muted-foreground"
+                            >
+                              {skillPath}
+                            </p>
+                          ))}
+                        </div>
                       </div>
                     </div>
                   </DialogPanel>
@@ -1166,17 +1884,37 @@ export function CustomizePage(props?: {
                       <T>Close</T>
                     </Button>
                     <Button
+                      disabled={isExclusiveSkillUnavailable}
                       onClick={() => {
                         const chosen = activeDiscoveredSkill;
+                        const spaceKey = resolvedSpaceForDiscovered?.routeProjectKey ?? null;
                         setSelectedSkillId(null);
-                        handleUseSkillSlugInChat(
-                          chosen.skill.name,
-                          activeSpaceForSkill?.routeProjectKey ?? null,
-                        );
+                        handleUseSkillSlugInChat(chosen.skill.name, {
+                          spaceOverrideKey: spaceKey,
+                          environmentId: chosen.environmentId,
+                          ...(chosen.exclusiveProvider
+                            ? {
+                                exclusiveProviderInstanceId:
+                                  chosen.exclusiveProvider.providerInstanceId,
+                                exclusiveProviderDisplayName:
+                                  chosen.exclusiveProvider.providerDisplayName,
+                              }
+                            : {
+                                supportedProviderInstanceIds: chosen.providers.map(
+                                  (provider) => provider.providerInstanceId,
+                                ),
+                              }),
+                        });
                       }}
                     >
                       <MessageSquareIcon className="size-3.5" aria-hidden />
-                      <T>Use in chat</T>
+                      {activeDiscoveredSkill.exclusiveProvider ? (
+                        gt("Use in {provider}", {
+                          provider: activeDiscoveredSkill.exclusiveProvider.providerDisplayName,
+                        })
+                      ) : (
+                        <T>Use in chat</T>
+                      )}
                     </Button>
                   </DialogFooter>
                 </>
@@ -1240,12 +1978,10 @@ export function CustomizePage(props?: {
                   ariaLabel={gt("Search skills")}
                   clearLabel={gt("Clear search")}
                 />
-                {canManagePackages ? (
-                  <Button variant="outline" onClick={() => setImportPackageOpen(true)}>
-                    <PackageIcon className="size-3.5" aria-hidden />
-                    <T>Import package</T>
-                  </Button>
-                ) : null}
+                <Button variant="outline" onClick={openInstallSkillDialog}>
+                  <BotIcon className="size-3.5" aria-hidden />
+                  <T>Install with agent</T>
+                </Button>
                 {canCreateAnySkill ? (
                   <Button onClick={openCreateSkillDialog}>
                     <T>New skill</T>
@@ -1305,16 +2041,11 @@ export function CustomizePage(props?: {
               <>
                 {scopeOptions.length > 1 ? (
                   <ToggleGroup
-                    aria-label={gt("Skill scope")}
+                    aria-label={gt("Skill source")}
                     value={[scopeFilter]}
                     onValueChange={(next) => {
                       const first = next[0];
-                      if (
-                        first === "all" ||
-                        first === "space" ||
-                        first === "personal" ||
-                        first === "builtin"
-                      ) {
+                      if (first === "all" || first === "anywork" || first === "user") {
                         setScopeFilter(first);
                       }
                     }}
@@ -1326,14 +2057,14 @@ export function CustomizePage(props?: {
                     ))}
                   </ToggleGroup>
                 ) : null}
-                {skillProviderNames.length > 1 ? (
+                {showAssistantFilter ? (
                   <WorkBreadcrumbFilter
-                    value={effectiveProviderFilter ?? ALL_PROVIDERS_VALUE}
-                    label={effectiveProviderFilter ?? gt("All assistants")}
+                    value={effectiveProviderFilter ?? SHARED_PROVIDERS_VALUE}
+                    label={effectiveProviderFilter ?? gt("Shared")}
                     ariaLabel={gt("Filter by assistant")}
                     separateFirst
                     options={[
-                      { value: ALL_PROVIDERS_VALUE, label: gt("All assistants") },
+                      { value: SHARED_PROVIDERS_VALUE, label: gt("Shared") },
                       ...skillProviderNames.map((name) => ({ value: name, label: name })),
                     ]}
                     onValueChange={setProviderFilter}
@@ -1350,110 +2081,16 @@ export function CustomizePage(props?: {
           environmentId={activeEnvId}
           spaces={activeEnvSpaceOptions}
           query={query}
+          onQueryChange={(nextQuery) => {
+            setQuery(nextQuery);
+            updateSearch({ q: nextQuery || undefined });
+          }}
           actionsRef={connectorsActionsRef}
           onOpenPackage={(packageId) => openPackageManager(packageId)}
           onDataChanged={refreshAllPluginData}
         />
       ) : (
         <div className="flex flex-col gap-8">
-          {filteredSkills.managed.length > 0 ? (
-            <WorkSection title={<T>Managed by AnyWork</T>} surface="plain">
-              <div className="grid grid-cols-1 gap-x-6 gap-y-2 border-t border-border/50 pt-3 md:grid-cols-2">
-                {filteredSkills.managed.map((entry) => {
-                  const skill = entry.skill;
-                  return (
-                    <div
-                      key={skill.id}
-                      className="flex min-w-0 items-center gap-3 rounded-2xl border border-border/60 bg-card/75 px-3.5 py-3 shadow-xs/5"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void openManagedSkillDetail(entry)}
-                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                      >
-                        <SkillIcon
-                          skill={{
-                            name: skill.slug,
-                            displayName: skill.displayName,
-                            description: skill.description,
-                            path: skill.filePath,
-                            icon: skill.icon,
-                            brandColor: skill.brandColor,
-                            iconPath: skill.iconPath,
-                            iconUrl: skill.iconUrl,
-                          }}
-                          environmentId={activeEnvId}
-                          size="md"
-                        />
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="truncate text-sm font-medium text-foreground">
-                              {skill.displayName}
-                            </span>
-                            <Badge variant="outline" size="sm">
-                              {skill.scope === "personal" ? <T>Personal</T> : <T>Project</T>}
-                            </Badge>
-                            {skill.pluginId ? (
-                              <Badge variant="secondary" size="sm">
-                                {skill.pluginId}
-                              </Badge>
-                            ) : null}
-                            {(skill.assetCount ?? 0) > 0 ? (
-                              <Badge variant="outline" size="sm">
-                                {gt("{count, plural, one {{count} file} other {{count} files}}", {
-                                  count: skill.assetCount ?? 0,
-                                })}
-                              </Badge>
-                            ) : null}
-                          </div>
-                          <p className="truncate text-xs text-muted-foreground">
-                            {skill.description ||
-                              (entry.syncedProviders.length > 0
-                                ? entry.syncedProviders
-                                    .map((p) => p.providerDisplayName)
-                                    .join(" · ")
-                                : `/${skill.slug}`)}
-                          </p>
-                        </div>
-                      </button>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {skill.pluginId ? (
-                          <Button
-                            size="icon-xs"
-                            variant="ghost-muted"
-                            aria-label={gt("Manage owning package")}
-                            onClick={() => openPackageManager(skill.pluginId!)}
-                          >
-                            <PackageIcon className="size-3.5" aria-hidden />
-                          </Button>
-                        ) : null}
-                        {!skill.pluginId && canCreateAnySkill ? (
-                          <Button
-                            size="icon-xs"
-                            variant="ghost-muted"
-                            aria-label={gt("Edit skill")}
-                            onClick={() => void openEditManagedSkillDialog(skill)}
-                          >
-                            <PencilIcon className="size-3.5" aria-hidden />
-                          </Button>
-                        ) : null}
-                        {canCreateAnySkill ? (
-                          <Switch
-                            size="sm"
-                            checked={skill.enabled}
-                            onCheckedChange={(checked) =>
-                              void handleToggleManagedSkill(skill, checked)
-                            }
-                          />
-                        ) : null}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </WorkSection>
-          ) : null}
-
           {reconciledSkills.scopeCounts.all === 0 ? (
             <Empty size="compact">
               <EmptyMedia variant="icon">
@@ -1465,23 +2102,21 @@ export function CustomizePage(props?: {
                 </EmptyTitle>
                 <EmptyDescription>
                   <T>
-                    Create a personal or project SKILL.md workflow, or import a package so it syncs
-                    across all assistants automatically.
+                    Install a skill with an agent or create a SKILL.md workflow so it syncs across
+                    all assistants automatically.
                   </T>
                 </EmptyDescription>
               </EmptyHeader>
               <EmptyContent className="max-w-md">
                 <div className="flex flex-wrap justify-center gap-2">
+                  <Button size="sm" variant="outline" onClick={openInstallSkillDialog}>
+                    <BotIcon className="size-3.5" aria-hidden />
+                    <T>Install with agent</T>
+                  </Button>
                   {canCreateAnySkill ? (
                     <Button size="sm" variant="outline" onClick={openCreateSkillDialog}>
                       <PlusIcon className="size-3.5" aria-hidden />
                       <T>New skill</T>
-                    </Button>
-                  ) : null}
-                  {canManagePackages ? (
-                    <Button size="sm" variant="outline" onClick={() => setImportPackageOpen(true)}>
-                      <PackageIcon className="size-3.5" aria-hidden />
-                      <T>Import package</T>
                     </Button>
                   ) : null}
                   <Button
@@ -1511,65 +2146,187 @@ export function CustomizePage(props?: {
                   onClick={() => {
                     setQuery("");
                     setScopeFilter("all");
-                    setProviderFilter(ALL_PROVIDERS_VALUE);
+                    setProviderFilter(SHARED_PROVIDERS_VALUE);
                   }}
                 >
                   <T>Reset filters</T>
                 </Button>
               </EmptyContent>
             </Empty>
-          ) : filteredSkills.discovered.length > 0 ? (
-            <section className="space-y-4">
-              <div className="flex items-center justify-between border-b border-border/50 pb-2.5">
-                <span className="text-xs font-medium text-muted-foreground">
-                  {gt(
-                    "{count, plural, one {{count} discovered skill} other {{count} discovered skills}}",
-                    {
-                      count: filteredSkills.discovered.length,
-                    },
-                  )}
-                </span>
-              </div>
-              <div
-                data-testid="customize-skills-grid"
-                className="grid grid-cols-1 gap-x-6 gap-y-2 md:grid-cols-2"
-              >
-                {filteredSkills.discovered.map((entry) => {
-                  const providerLabel = entry.providers
-                    .map((provider) => provider.providerDisplayName)
-                    .join(" · ");
-                  const subtitle =
-                    entry.skill.shortDescription?.trim() ||
-                    entry.skill.description?.trim() ||
-                    `${providerLabel} · ${sourceLabels[entry.sourceKind]}`;
-                  return (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      onClick={() => setSelectedSkillId(entry.id)}
-                      className="group flex min-w-0 cursor-pointer items-center gap-3.5 rounded-2xl px-3 py-3 text-left transition-colors outline-none hover:bg-accent/55 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                    >
-                      <SkillIcon
-                        skill={entry.skill}
-                        environmentId={entry.environmentId}
-                        size="md"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate text-sm font-medium text-foreground">
-                          {humanizeSkillDisplayName(entry.skill)}
+          ) : (
+            <>
+              {effectiveProviderFilter !== null ? exclusiveSkillSections : null}
+              {filteredSkills.anywork.length > 0 ? (
+                <WorkSection
+                  title={<T>Provided by AnyWork</T>}
+                  headerAction={
+                    <span className="text-xs text-muted-foreground">
+                      {gt("{count, plural, one {{count} skill} other {{count} skills}}", {
+                        count: filteredSkills.anywork.length,
+                      })}
+                    </span>
+                  }
+                  surface="plain"
+                >
+                  <div
+                    data-testid="customize-anywork-skills-grid"
+                    className="grid grid-cols-1 gap-x-6 gap-y-2 border-t border-border/50 pt-3 md:grid-cols-2"
+                  >
+                    {filteredSkills.anywork.map((entry) => {
+                      const skill = entry.skill;
+                      return (
+                        <div
+                          key={skill.id}
+                          className="flex min-w-0 items-center gap-3 rounded-2xl border border-border/60 bg-card/75 px-3.5 py-3 shadow-xs/5"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => void openManagedSkillDetail(entry)}
+                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                          >
+                            <SkillIcon
+                              skill={{
+                                name: skill.slug,
+                                displayName: skill.displayName,
+                                description: skill.description,
+                                path: skill.filePath,
+                                icon: skill.icon,
+                                brandColor: skill.brandColor,
+                                iconPath: skill.iconPath,
+                                iconUrl: skill.iconUrl,
+                              }}
+                              environmentId={activeEnvId}
+                              size="md"
+                            />
+                            <div className="min-w-0 flex-1 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate text-sm font-medium text-foreground">
+                                  {skill.displayName}
+                                </span>
+                              </div>
+                              <p className="truncate text-xs text-muted-foreground">
+                                {skill.description || `$${skill.slug}`}
+                              </p>
+                            </div>
+                          </button>
+                          {canWritePersonalSkills ? (
+                            <Switch
+                              size="sm"
+                              aria-label={skill.displayName}
+                              checked={skill.enabled}
+                              onCheckedChange={(checked) =>
+                                void handleToggleManagedSkill(skill, checked)
+                              }
+                            />
+                          ) : null}
                         </div>
-                        <p className="mt-0.5 truncate text-xs text-muted-foreground">{subtitle}</p>
+                      );
+                    })}
+                  </div>
+                </WorkSection>
+              ) : null}
+
+              {filteredSkills.userManaged.length > 0 || filteredSkills.userDiscovered.length > 0 ? (
+                <WorkSection
+                  title={<T>My skills</T>}
+                  headerAction={
+                    <span className="text-xs text-muted-foreground">
+                      {gt("{count, plural, one {{count} skill} other {{count} skills}}", {
+                        count:
+                          filteredSkills.userManaged.length + filteredSkills.userDiscovered.length,
+                      })}
+                    </span>
+                  }
+                  surface="plain"
+                >
+                  <div className="flex flex-col gap-3 border-t border-border/50 pt-3">
+                    {groupedMySkills.groups.length === 0 ? (
+                      <>
+                        {filteredSkills.userManaged.length > 0 ? (
+                          <div
+                            data-testid="customize-user-managed-skills-grid"
+                            className="grid grid-cols-1 gap-x-6 gap-y-2 md:grid-cols-2"
+                          >
+                            {filteredSkills.userManaged.map(renderManagedSkillCard)}
+                          </div>
+                        ) : null}
+
+                        {filteredSkills.userDiscovered.length > 0 ? (
+                          <div
+                            data-testid="customize-skills-grid"
+                            className="grid grid-cols-1 gap-x-6 gap-y-2 md:grid-cols-2"
+                          >
+                            {filteredSkills.userDiscovered.map((entry) =>
+                              renderDiscoveredSkillCard(entry, true),
+                            )}
+                          </div>
+                        ) : null}
+                      </>
+                    ) : (
+                      <div data-testid="customize-skills-grid" className="flex flex-col gap-3">
+                        {groupedMySkills.ungrouped.length > 0 ? (
+                          <div className="grid grid-cols-1 gap-x-6 gap-y-2 md:grid-cols-2">
+                            {groupedMySkills.ungrouped.map((item) =>
+                              item.kind === "managed"
+                                ? renderManagedSkillCard(item.entry)
+                                : renderDiscoveredSkillCard(item.entry, true),
+                            )}
+                          </div>
+                        ) : null}
+                        {groupedMySkills.groups.map((subgroup) => {
+                          const toggleKey = `shared:${subgroup.name}`;
+                          const expanded = isSkillGroupExpanded(toggleKey, subgroup.items.length);
+                          return (
+                            <div key={toggleKey} className="flex flex-col gap-1.5">
+                              <button
+                                type="button"
+                                aria-expanded={expanded}
+                                onClick={() =>
+                                  toggleSkillGroupExpanded(toggleKey, subgroup.items.length)
+                                }
+                                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl border border-border/50 bg-muted/25 px-3 py-2 text-left transition-colors outline-none hover:bg-accent/55 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  {expanded ? (
+                                    <ChevronDownIcon
+                                      className="size-3.5 shrink-0 text-muted-foreground"
+                                      aria-hidden
+                                    />
+                                  ) : (
+                                    <ChevronRightIcon
+                                      className="size-3.5 shrink-0 text-muted-foreground"
+                                      aria-hidden
+                                    />
+                                  )}
+                                  <span className="truncate text-xs font-medium text-foreground">
+                                    {subgroup.name}
+                                  </span>
+                                </span>
+                                <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                                  {subgroup.items.length}
+                                </span>
+                              </button>
+                              {expanded ? (
+                                <div className="grid grid-cols-1 gap-x-6 gap-y-2 pt-1 md:grid-cols-2">
+                                  {subgroup.items.map((item) =>
+                                    item.kind === "managed"
+                                      ? renderManagedSkillCard(item.entry)
+                                      : renderDiscoveredSkillCard(item.entry, true),
+                                  )}
+                                </div>
+                              ) : null}
+                            </div>
+                          );
+                        })}
                       </div>
-                      <CheckIcon
-                        className="size-3.5 shrink-0 text-muted-foreground/50 transition-colors group-hover:text-foreground"
-                        aria-hidden
-                      />
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-          ) : null}
+                    )}
+                  </div>
+                </WorkSection>
+              ) : null}
+
+              {effectiveProviderFilter === null ? exclusiveSkillSections : null}
+            </>
+          )}
         </div>
       )}
     </WorkPageShell>

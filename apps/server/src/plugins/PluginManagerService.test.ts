@@ -1,14 +1,25 @@
-import { ManagedSkillSlug, PluginId } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ManagedSkillSlug,
+  PluginId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  TextGenerationError,
+  type ModelSelection,
+  type ServerSettings as ServerSettingsContract,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { describe, expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { NodeServices } from "@effect/platform-node";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -18,6 +29,9 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as McpHubService from "./McpHubService.ts";
 import * as McpOAuthClient from "./McpOAuthClient.ts";
 import * as PluginManagerService from "./PluginManagerService.ts";
@@ -736,6 +750,581 @@ describe("PluginManagerService", () => {
             });
             const afterDelete = yield* manager.listSkills({ spaceRoots: [spaceRoot] });
             expect(afterDelete.skills.map((s) => s.slug)).toEqual(["external-skill"]);
+          }).pipe(Effect.provide(pluginLayer));
+        }),
+      ).pipe(Effect.provide(testLayer));
+    },
+  );
+
+  it.effect(
+    "lists bundled AnyWork Office skills with origin 'anywork' and only includes managed projections",
+    () => {
+      const testLayer = makeTestLayer();
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const config = yield* ServerConfig.ServerConfig;
+          const claudeRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-office-claude-" });
+          const agentsRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-office-agents-" });
+
+          const officeDocxDir = path.join(config.stateDir, "office-skills", "office-docx");
+          yield* fs.makeDirectory(officeDocxDir, { recursive: true });
+          const officeMarkdown =
+            '---\nname: office-docx\ndescription: "Word helper"\n---\n\n# Word (.docx) Workflow\n\nUse "$ANYWORK_OFFICE_PYTHON".\n';
+          yield* fs.writeFileString(path.join(officeDocxDir, "SKILL.md"), officeMarkdown);
+
+          // Managed projection in ~/.agents/skills/office-docx
+          const managedAgentsSlot = path.join(agentsRoot, "office-docx");
+          yield* fs.makeDirectory(managedAgentsSlot, { recursive: true });
+          yield* fs.writeFileString(path.join(managedAgentsSlot, "SKILL.md"), officeMarkdown);
+          yield* fs.writeFileString(
+            path.join(managedAgentsSlot, ".t3-managed-projection"),
+            "managed-by-t3-work\n",
+          );
+
+          // User-owned custom copy in ~/.claude/skills/office-docx (no managed marker)
+          const userClaudeSlot = path.join(claudeRoot, "office-docx");
+          yield* fs.makeDirectory(userClaudeSlot, { recursive: true });
+          yield* fs.writeFileString(
+            path.join(userClaudeSlot, "SKILL.md"),
+            "---\nname: office-docx\ndescription: Custom user docx skill\n---\n\n# Custom\n",
+          );
+
+          const pluginLayer = PluginManagerService.layerWithOptions({
+            personalProjectionRoots: [claudeRoot, agentsRoot],
+          });
+
+          yield* Effect.gen(function* () {
+            const manager = yield* PluginManagerService.PluginManagerService;
+            const listed = yield* manager.listSkills({});
+            const bundled = listed.skills.find((s) => s.slug === "office-docx");
+            expect(bundled).toMatchObject({
+              id: "anywork:office-docx",
+              slug: "office-docx",
+              origin: "anywork",
+              scope: "personal",
+              enabled: true,
+              projectedPaths: [path.join(managedAgentsSlot, "SKILL.md")],
+            });
+
+            const detail = yield* manager.getSkill({
+              scope: "personal",
+              slug: decodeSkillSlug("office-docx"),
+              origin: "anywork",
+            });
+            expect(detail.origin).toBe("anywork");
+            expect(detail.filePath).toBe(path.join(officeDocxDir, "SKILL.md"));
+
+            // User-created personal skill with the same slug overrides the bundled listing.
+            yield* manager.upsertSkill({
+              scope: "personal",
+              slug: decodeSkillSlug("office-docx"),
+              displayName: "My DOCX",
+              description: "Personal override",
+              instructions: "Custom steps.",
+            });
+            const afterOverride = yield* manager.listSkills({});
+            const entries = afterOverride.skills.filter((s) => s.slug === "office-docx");
+            expect(entries).toHaveLength(1);
+            expect(entries[0]?.id).toBe("personal:office-docx");
+            expect(entries[0]?.origin).toBeUndefined();
+          }).pipe(Effect.provide(pluginLayer));
+        }),
+      ).pipe(Effect.provide(testLayer));
+    },
+  );
+
+  it.effect(
+    "automatically organizes skills in the background using settings.textGenerationModelSelection, caches by fingerprint, preserves groups on failure, and recovers on model change",
+    () => {
+      const testLayer = makeTestLayer();
+      let activeModel: ModelSelection = {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.3-codex-spark",
+      };
+      let failNextCall = false;
+      const seenModels: Array<ModelSelection> = [];
+      const seenPrompts: Array<string> = [];
+
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tmpRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-skill-org-test-" });
+          const projectionRoot = path.join(tmpRoot, "agents");
+          const settingsChanges = yield* PubSub.unbounded<ServerSettingsContract>();
+
+          const makeExtraServices = () =>
+            Layer.mergeAll(
+              Layer.succeed(ServerSettings.ServerSettingsService, {
+                getSettings: Effect.sync(() => ({
+                  ...DEFAULT_SERVER_SETTINGS,
+                  textGenerationModelSelection: activeModel,
+                })),
+                streamChanges: Stream.fromPubSub(settingsChanges),
+              } as unknown as ServerSettings.ServerSettingsService["Service"]),
+              Layer.succeed(ProviderRegistry.ProviderRegistry, {
+                getProviders: Effect.succeed([
+                  {
+                    driver: ProviderDriverKind.make("codex"),
+                    instanceId: ProviderInstanceId.make("codex"),
+                    enabled: true,
+                    installed: true,
+                    version: "1.0.0",
+                    status: "ready",
+                    auth: { status: "authenticated" },
+                    checkedAt: "2026-01-01T00:00:00.000Z",
+                    models: [],
+                    slashCommands: [],
+                    skills: [
+                      {
+                        name: "aws-compute",
+                        path: "/tmp/agents/aws-compute/SKILL.md",
+                        enabled: true,
+                        scope: "user",
+                        description: "EC2 compute",
+                      },
+                      {
+                        name: "aws-iam",
+                        path: "/tmp/agents/aws-iam/SKILL.md",
+                        enabled: true,
+                        scope: "user",
+                        description: "IAM policies",
+                      },
+                      {
+                        name: "notion:search",
+                        path: "/tmp/codex/notion-search/SKILL.md",
+                        enabled: true,
+                        scope: "app",
+                        description: "Search Notion",
+                      },
+                      {
+                        name: "notion:create",
+                        path: "/tmp/codex/notion-create/SKILL.md",
+                        enabled: true,
+                        scope: "app",
+                        description: "Create Notion page",
+                      },
+                    ],
+                  },
+                ]),
+                refresh: () => Effect.succeed([]),
+                streamChanges: Stream.empty,
+              } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
+              Layer.succeed(TextGeneration.TextGeneration, {
+                generateTranscriptionPostProcessing: () => Effect.die("unused"),
+                generateBotMemoryDistillation: () => Effect.die("unused"),
+                generateCommitMessage: () => Effect.die("unused"),
+                generatePrContent: () => Effect.die("unused"),
+                generateBranchName: () => Effect.die("unused"),
+                generateThreadTitle: () => Effect.die("unused"),
+                generateReviewGuide: () => Effect.die("unused"),
+                generateSkillGrouping: (input) => {
+                  seenModels.push(input.modelSelection);
+                  seenPrompts.push(input.prompt);
+                  if (failNextCall) {
+                    failNextCall = false;
+                    return Effect.fail(
+                      new TextGenerationError({
+                        operation: "generateSkillGrouping",
+                        detail: "temporary model error",
+                      }),
+                    );
+                  }
+                  return Effect.succeed({
+                    groups: [
+                      {
+                        name: "AWS",
+                        keys: ["shared:aws-compute", "shared:aws-iam", "shared:does-not-exist"],
+                      },
+                      {
+                        name: "Notion",
+                        keys: ["exclusive:codex:notion:search", "exclusive:codex:notion:create"],
+                      },
+                      {
+                        name: "Solo",
+                        keys: ["shared:custom-solo"],
+                      },
+                    ],
+                  });
+                },
+              }),
+            );
+
+          const makePluginLayer = () =>
+            PluginManagerService.layerWithOptions({
+              personalProjectionRoots: [projectionRoot],
+              skillGroupingDebounceMs: 0,
+            }).pipe(Layer.provide(makeExtraServices()));
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const manager = yield* PluginManagerService.PluginManagerService;
+              yield* manager.waitForSkillGroupingIdle;
+
+              const listedZh = yield* manager.listSkills({ locale: "zh" });
+              yield* manager.waitForSkillGroupingIdle;
+              const settledZh = yield* manager.listSkills({ locale: "zh-CN" });
+
+              expect(settledZh.skillGroupsPending).toBeUndefined();
+              expect(settledZh.skillGroups?.locale).toBe("zh");
+              expect(settledZh.skillGroups?.model).toBe("gpt-5.3-codex-spark");
+              expect(settledZh.skillGroups?.fingerprint).toMatch(/^v1:[a-f0-9]{24}$/);
+              expect(settledZh.skillGroups?.groups).toEqual([
+                { name: "AWS", skillKeys: ["shared:aws-compute", "shared:aws-iam"] },
+                {
+                  name: "Notion",
+                  skillKeys: ["exclusive:codex:notion:search", "exclusive:codex:notion:create"],
+                },
+              ]);
+              expect(seenModels.at(-1)).toEqual(activeModel);
+              expect(seenPrompts.at(-1)).toContain('locale "zh"');
+              // Calling listSkills with regional alias zh-CN reuses the cached zh fingerprint without re-running.
+              const callsAfterZh = seenPrompts.length;
+              expect(listedZh.skills.length).toBeGreaterThanOrEqual(0);
+              yield* manager.waitForSkillGroupingIdle;
+              expect(seenPrompts.length).toBe(callsAfterZh);
+
+              // A skill mutation triggers incremental re-grouping and passes existing group names for stability.
+              yield* manager.upsertSkill({
+                scope: "personal",
+                slug: decodeSkillSlug("custom-solo"),
+                displayName: "Custom Solo",
+                description: "Standalone skill",
+                instructions: "Do one thing.",
+              });
+              yield* manager.waitForSkillGroupingIdle;
+              expect(seenPrompts.length).toBe(callsAfterZh + 1);
+              expect(seenPrompts.at(-1)).toContain("<existing_groups_json>");
+              expect(seenPrompts.at(-1)).toContain("AWS");
+
+              // Failure preserves existing groups, backs off repeated requests, and recovers when model changes.
+              failNextCall = true;
+              const failedLocaleList = yield* manager.listSkills({ locale: "en" });
+              expect(failedLocaleList.skillGroupsPending).toBe(true);
+              yield* manager.waitForSkillGroupingIdle;
+              const callsAfterFailure = seenPrompts.length;
+
+              const afterFailure = yield* manager.listSkills({ locale: "en" });
+              expect(afterFailure.skillGroupsPending).toBeUndefined();
+              expect(afterFailure.skillGroups?.groups).toHaveLength(2);
+              yield* manager.waitForSkillGroupingIdle;
+              expect(seenPrompts.length).toBe(callsAfterFailure);
+
+              activeModel = {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: "gpt-5.4-mini",
+              };
+              yield* PubSub.publish(settingsChanges, {
+                ...DEFAULT_SERVER_SETTINGS,
+                textGenerationModelSelection: activeModel,
+              });
+              yield* manager.waitForSkillGroupingIdle;
+              const recovered = yield* manager.listSkills({ locale: "en" });
+              expect(recovered.skillGroups?.locale).toBe("en");
+              expect(recovered.skillGroups?.model).toBe("gpt-5.4-mini");
+              expect(seenPrompts.at(-1)).not.toContain("<existing_groups_json>");
+            }).pipe(Effect.provide(makePluginLayer())),
+          );
+
+          // Reloading from registry.json with the same skills & locale makes zero extra LLM calls.
+          const callsBeforeReload = seenPrompts.length;
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const manager = yield* PluginManagerService.PluginManagerService;
+              yield* manager.waitForSkillGroupingIdle;
+              const reloaded = yield* manager.listSkills({ locale: "en-US" });
+              expect(reloaded.skillGroupsPending).toBeUndefined();
+              expect(reloaded.skillGroups?.groups).toHaveLength(2);
+              expect(seenPrompts.length).toBe(callsBeforeReload);
+            }).pipe(Effect.provide(makePluginLayer())),
+          );
+        }),
+      ).pipe(Effect.provide(testLayer));
+    },
+  );
+
+  it.effect(
+    "omits ~/.codex/skills by default, syncs bundled install-skill, and toggles bundled anywork skills reversibly",
+    () => {
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const fakeHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-plugin-home-" });
+          const claudeRoot = path.join(fakeHome, ".claude", "skills");
+          const agentsRoot = path.join(fakeHome, ".agents", "skills");
+          const codexRoot = path.join(fakeHome, ".codex", "skills");
+
+          // Pre-seed one legacy AnyWork-managed projection and one user-owned skill under ~/.codex/skills.
+          const legacyManagedCodex = path.join(codexRoot, "weekly-note");
+          yield* fs.makeDirectory(legacyManagedCodex, { recursive: true });
+          yield* fs.writeFileString(path.join(legacyManagedCodex, "SKILL.md"), "# Legacy\n");
+          yield* fs.writeFileString(
+            path.join(legacyManagedCodex, ".t3-managed-projection"),
+            "managed-by-t3-work\n",
+          );
+          const userOwnedCodex = path.join(codexRoot, "custom-codex");
+          yield* fs.makeDirectory(userOwnedCodex, { recursive: true });
+          yield* fs.writeFileString(path.join(userOwnedCodex, "SKILL.md"), "# User Codex\n");
+
+          const scopedLayer = makeTestLayer().pipe(
+            Layer.provideMerge(Layer.succeed(HostProcess.HomeDirectory, fakeHome)),
+          );
+
+          yield* Effect.gen(function* () {
+            const config = yield* ServerConfig.ServerConfig;
+
+            // Pre-seed a cross-state-directory managed Office skill projection (no local office-skills copy).
+            const officePptxMarkdown =
+              '---\nname: office-pptx\ndescription: "Slides"\n---\n\n# Slides\n\nUse "$ANYWORK_OFFICE_PYTHON".\n';
+            const crossStateOfficeSlot = path.join(agentsRoot, "office-pptx");
+            yield* fs.makeDirectory(crossStateOfficeSlot, { recursive: true });
+            yield* fs.writeFileString(
+              path.join(crossStateOfficeSlot, "SKILL.md"),
+              officePptxMarkdown,
+            );
+            yield* fs.writeFileString(
+              path.join(crossStateOfficeSlot, ".t3-managed-projection"),
+              "managed-by-t3-work\n",
+            );
+
+            const providerRefreshed = yield* Deferred.make<void>();
+            const pluginLayer = PluginManagerService.layerWithOptions({
+              autoOrganizeSkills: false,
+            }).pipe(
+              Layer.provide(
+                Layer.succeed(ProviderRegistry.ProviderRegistry, {
+                  getProviders: Effect.succeed([]),
+                  refresh: () => Deferred.succeed(providerRefreshed, undefined).pipe(Effect.as([])),
+                  streamChanges: Stream.empty,
+                } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
+              ),
+            );
+
+            yield* Effect.gen(function* () {
+              const manager = yield* PluginManagerService.PluginManagerService;
+
+              // Default startup projects bundled install-skill to ~/.claude and ~/.agents only (never ~/.codex).
+              expect(yield* fs.exists(path.join(agentsRoot, "install-skill", "SKILL.md"))).toBe(
+                true,
+              );
+              expect(yield* fs.exists(path.join(claudeRoot, "install-skill", "SKILL.md"))).toBe(
+                true,
+              );
+              expect(yield* fs.exists(path.join(codexRoot, "install-skill"))).toBe(false);
+
+              const initial = yield* manager.listSkills({});
+              const installSkill = initial.skills.find((s) => s.id === "anywork:install-skill");
+              expect(installSkill).toMatchObject({
+                origin: "anywork",
+                sourceKind: "bundled",
+                enabled: true,
+              });
+
+              // Disabling install-skill removes projections while keeping it listed so it can be re-enabled.
+              const disabledInstall = yield* manager.setSkillEnabled({
+                scope: "personal",
+                slug: decodeSkillSlug("install-skill"),
+                origin: "anywork",
+                enabled: false,
+              });
+              expect(disabledInstall.enabled).toBe(false);
+              yield* Deferred.await(providerRefreshed);
+              expect(yield* fs.exists(path.join(agentsRoot, "install-skill"))).toBe(false);
+              expect(yield* fs.exists(path.join(claudeRoot, "install-skill"))).toBe(false);
+              expect(
+                (yield* manager.listSkills({})).skills.find((s) => s.id === "anywork:install-skill")
+                  ?.enabled,
+              ).toBe(false);
+
+              // Re-enabling restores projections cleanly.
+              const reenabledInstall = yield* manager.setSkillEnabled({
+                scope: "personal",
+                slug: decodeSkillSlug("install-skill"),
+                origin: "anywork",
+                enabled: true,
+              });
+              expect(reenabledInstall.enabled).toBe(true);
+              expect(yield* fs.exists(path.join(agentsRoot, "install-skill", "SKILL.md"))).toBe(
+                true,
+              );
+
+              // Disabling a cross-state-dir Office skill materializes it into local staging first.
+              const disabledOffice = yield* manager.setSkillEnabled({
+                scope: "personal",
+                slug: decodeSkillSlug("office-pptx"),
+                origin: "anywork",
+                enabled: false,
+              });
+              expect(disabledOffice).toMatchObject({
+                id: "anywork:office-pptx",
+                origin: "anywork",
+                sourceKind: "office",
+                enabled: false,
+              });
+              expect(yield* fs.exists(crossStateOfficeSlot)).toBe(false);
+              expect(
+                yield* fs.exists(
+                  path.join(config.stateDir, "office-skills", "office-pptx", "SKILL.md"),
+                ),
+              ).toBe(true);
+
+              const reenabledOffice = yield* manager.setSkillEnabled({
+                scope: "personal",
+                slug: decodeSkillSlug("office-pptx"),
+                origin: "anywork",
+                enabled: true,
+              });
+              expect(reenabledOffice.enabled).toBe(true);
+              expect(yield* fs.exists(path.join(agentsRoot, "office-pptx", "SKILL.md"))).toBe(true);
+
+              // Upserting a personal skill does not write to ~/.codex/skills, and deleting cleans legacy managed copies only.
+              yield* manager.upsertSkill({
+                scope: "personal",
+                slug: decodeSkillSlug("weekly-note"),
+                displayName: "Weekly Note",
+                description: "Summary",
+                instructions: "Write summary.",
+              });
+              expect(yield* fs.exists(path.join(agentsRoot, "weekly-note", "SKILL.md"))).toBe(true);
+              expect(yield* fs.exists(path.join(claudeRoot, "weekly-note", "SKILL.md"))).toBe(true);
+              expect(yield* fs.readFileString(path.join(legacyManagedCodex, "SKILL.md"))).toBe(
+                "# Legacy\n",
+              );
+
+              yield* manager.deleteSkill({
+                scope: "personal",
+                slug: decodeSkillSlug("weekly-note"),
+              });
+              expect(yield* fs.exists(legacyManagedCodex)).toBe(false);
+              expect(yield* fs.exists(path.join(userOwnedCodex, "SKILL.md"))).toBe(true);
+            }).pipe(Effect.provide(pluginLayer));
+          }).pipe(Effect.provide(scopedLayer));
+        }).pipe(Effect.provide(NodeServices.layer)),
+      );
+    },
+  );
+
+  it.effect(
+    "lists, toggles, guards against shadowing, and deletes directly installed ~/.agents/skills entries safely",
+    () => {
+      const testLayer = makeTestLayer();
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const claudeRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-shared-claude-" });
+          const agentsRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-shared-agents-" });
+
+          // External agent-installed skill with custom frontmatter metadata.
+          const pptDir = path.join(agentsRoot, "ppt-master");
+          yield* fs.makeDirectory(path.join(pptDir, "scripts"), { recursive: true });
+          const rawSkill =
+            '---\nname: ppt-master\ndescription: "Slides generator"\nmetadata:\n  version: "6.10.1"\n---\n\n# PPT Master\n\nWorkflow body.\n';
+          yield* fs.writeFileString(path.join(pptDir, "SKILL.md"), rawSkill);
+          yield* fs.writeFileString(path.join(pptDir, "scripts", "guard.py"), "print('ok')\n");
+
+          // Symlink in ~/.claude/skills pointing to ~/.agents/skills/ppt-master (standalone claude CLI).
+          const linkedClaudePpt = path.join(claudeRoot, "ppt-master");
+          yield* fs.symlink(pptDir, linkedClaudePpt);
+
+          // Another shared skill with an independent user-authored directory in ~/.claude/skills.
+          const independentDir = path.join(agentsRoot, "independent-skill");
+          yield* fs.makeDirectory(independentDir, { recursive: true });
+          yield* fs.writeFileString(
+            path.join(independentDir, "SKILL.md"),
+            "---\nname: independent-skill\ndescription: Agents copy\n---\n\n# Independent\n",
+          );
+          const independentClaudeDir = path.join(claudeRoot, "independent-skill");
+          yield* fs.makeDirectory(independentClaudeDir, { recursive: true });
+          yield* fs.writeFileString(
+            path.join(independentClaudeDir, "SKILL.md"),
+            "# Separate Claude copy\n",
+          );
+
+          const pluginLayer = PluginManagerService.layerWithOptions({
+            personalProjectionRoots: [claudeRoot, agentsRoot],
+            personalAgentsSkillsRoot: agentsRoot,
+            syncBundledSkills: false,
+            autoOrganizeSkills: false,
+          });
+
+          yield* Effect.gen(function* () {
+            const manager = yield* PluginManagerService.PluginManagerService;
+
+            const listed = yield* manager.listSkills({});
+            const pptSummary = listed.skills.find((s) => s.slug === "ppt-master");
+            expect(pptSummary).toMatchObject({
+              id: "personal:ppt-master",
+              scope: "personal",
+              sourceKind: "shared",
+              enabled: true,
+              filePath: path.join(pptDir, "SKILL.md"),
+              projectedPaths: [path.join(linkedClaudePpt, "SKILL.md")],
+            });
+            // listSkills avoids recursive asset scanning for shared skills; getSkill loads assets on demand.
+            expect(pptSummary?.assetCount).toBeUndefined();
+
+            const pptDetail = yield* manager.getSkill({
+              scope: "personal",
+              slug: decodeSkillSlug("ppt-master"),
+            });
+            expect(pptDetail.sourceKind).toBe("shared");
+            expect(pptDetail.assetCount).toBe(1);
+            expect(pptDetail.hasScripts).toBe(true);
+            expect(pptDetail.rawMarkdown).toBe(rawSkill);
+
+            // upsertSkill refuses to silently shadow an existing unmanaged ~/.agents/skills entry.
+            const conflict = yield* Effect.flip(
+              manager.upsertSkill({
+                scope: "personal",
+                slug: decodeSkillSlug("ppt-master"),
+                displayName: "Duplicate",
+                description: "Should fail",
+                instructions: "Body",
+              }),
+            );
+            expect(conflict.code).toBe("already_exists");
+
+            // Disabling renames SKILL.md -> SKILL.disabled.md in place without rewriting frontmatter or copying.
+            const disabled = yield* manager.setSkillEnabled({
+              scope: "personal",
+              slug: decodeSkillSlug("ppt-master"),
+              enabled: false,
+            });
+            expect(disabled.enabled).toBe(false);
+            expect(yield* fs.exists(path.join(pptDir, "SKILL.md"))).toBe(false);
+            expect(yield* fs.readFileString(path.join(pptDir, "SKILL.disabled.md"))).toBe(rawSkill);
+
+            const reenabled = yield* manager.setSkillEnabled({
+              scope: "personal",
+              slug: decodeSkillSlug("ppt-master"),
+              enabled: true,
+            });
+            expect(reenabled.enabled).toBe(true);
+            expect(yield* fs.readFileString(path.join(pptDir, "SKILL.md"))).toBe(rawSkill);
+
+            // Deleting removes the shared directory and unlinks matching ~/.claude/skills symlink only.
+            yield* manager.deleteSkill({
+              scope: "personal",
+              slug: decodeSkillSlug("ppt-master"),
+            });
+            expect(yield* fs.exists(pptDir)).toBe(false);
+            expect(
+              yield* fs.lstat(linkedClaudePpt).pipe(Effect.orElseSucceed(() => undefined)),
+            ).toBe(undefined);
+
+            // Deleting a shared skill never deletes an independent directory under ~/.claude/skills.
+            yield* manager.deleteSkill({
+              scope: "personal",
+              slug: decodeSkillSlug("independent-skill"),
+            });
+            expect(yield* fs.exists(independentDir)).toBe(false);
+            expect(yield* fs.readFileString(path.join(independentClaudeDir, "SKILL.md"))).toBe(
+              "# Separate Claude copy\n",
+            );
           }).pipe(Effect.provide(pluginLayer));
         }),
       ).pipe(Effect.provide(testLayer));

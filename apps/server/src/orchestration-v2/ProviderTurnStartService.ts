@@ -1,8 +1,10 @@
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
+import { findProviderExclusiveSkillConflict } from "@t3tools/shared/inlineSkills";
 import {
   CommandId,
+  PROVIDER_DISPLAY_NAMES,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   latestProviderTurnForAttempt,
   withMessageSenderNote,
@@ -41,6 +43,7 @@ import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { makeRestoreMissingWorktree } from "../workspace/restoreMissingWorktree.ts";
 import * as EventSink from "./EventSink.ts";
@@ -263,6 +266,7 @@ export const layer: Layer.Layer<
   | GitWorkflowService.GitWorkflowService
   | ProjectService.ProjectService
   | ProviderAuthService.ProviderAuthService
+  | ProviderRegistry.ProviderRegistry
   | ProjectionStore.ProjectionStoreV2
   | ProviderSessionManager.ProviderSessionManagerV2
   | RunExecutionService.RunExecutionServiceV2
@@ -276,7 +280,9 @@ export const layer: Layer.Layer<
     const contextHandoffService = yield* ContextHandoffService.ContextHandoffServiceV2;
     const idAllocator = yield* IdAllocator.IdAllocatorV2;
     const path = yield* Path.Path;
+    const projectService = yield* ProjectService.ProjectService;
     const providerAuth = yield* ProviderAuthService.ProviderAuthService;
+    const providerRegistry = yield* ProviderRegistry.ProviderRegistry;
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
@@ -796,6 +802,59 @@ export const layer: Layer.Layer<
                     ? "not_loaded"
                     : "idle",
               updatedAt: now,
+            },
+          });
+          return;
+        }
+      }
+      if (
+        /\p{Sc}/u.test(providerMessage.text) ||
+        providerMessage.text.trimStart().startsWith("/")
+      ) {
+        const providers = yield* providerRegistry.getProviders.pipe(Effect.orElseSucceed(() => []));
+        const skillCwd =
+          projection.thread.worktreePath ??
+          Option.getOrUndefined(
+            yield* projectService
+              .getById(projection.thread.projectId)
+              .pipe(Effect.orElseSucceed(() => Option.none())),
+          )?.workspaceRoot;
+        const resolveProviderLabel = (provider: (typeof providers)[number]): string =>
+          provider.displayName?.trim() ||
+          PROVIDER_DISPLAY_NAMES[provider.driver] ||
+          provider.instanceId;
+        const conflict = findProviderExclusiveSkillConflict({
+          text: providerMessage.text,
+          targetProviderInstanceId: run.providerInstanceId,
+          providers,
+          cwd: skillCwd,
+          resolveProviderDisplayName: resolveProviderLabel,
+        });
+        if (conflict !== null) {
+          const ownerLabels = conflict.ownerProviders.map((owner) => owner.displayName).join(", ");
+          const targetProvider = providers.find(
+            (provider) => provider.instanceId === run.providerInstanceId,
+          );
+          const targetLabel = targetProvider
+            ? resolveProviderLabel(targetProvider)
+            : run.providerInstanceId;
+          yield* settleRunBeforeStart({
+            run,
+            rootNode,
+            attempt,
+            turnItems: projection.turnItems,
+            signal: "provider-exclusive-skill-mismatch",
+            status: "failed",
+            now: yield* DateTime.now,
+            providerInstanceId: run.providerInstanceId,
+            itemProviderThreadId: providerThread.id,
+            item: {
+              type: "error",
+              title: "Skill unavailable for this assistant",
+              failure: makeProviderFailure({
+                class: "validation_error",
+                message: `Skill '$${conflict.skillName}' is exclusive to ${ownerLabels} and cannot be used with ${targetLabel}. Switch to ${ownerLabels} to use it.`,
+              }),
             },
           });
           return;

@@ -32,6 +32,15 @@ export function createPluginsEnvironmentAtoms<R, E>(
       label: "environment-command:plugins:connectors-oauth-start",
       tag: WS_METHODS.pluginsConnectorsOAuthStart,
     }),
+    // Unscheduled: device-flow sign-in waits on the user in a browser and must not block other calls.
+    waitConnectorOAuth: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:plugins:connectors-oauth-wait",
+      tag: WS_METHODS.pluginsConnectorsOAuthWait,
+    }),
+    cancelConnectorOAuth: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:plugins:connectors-oauth-cancel",
+      tag: WS_METHODS.pluginsConnectorsOAuthCancel,
+    }),
     completeConnectorOAuth: createEnvironmentRpcCommand(runtime, {
       label: "environment-command:plugins:connectors-oauth-complete",
       tag: WS_METHODS.pluginsConnectorsOAuthComplete,
@@ -47,6 +56,10 @@ export function createPluginsEnvironmentAtoms<R, E>(
     importLocalConnectors: createEnvironmentRpcCommand(runtime, {
       label: "environment-command:plugins:connectors-import-local",
       tag: WS_METHODS.pluginsConnectorsImportLocal,
+    }),
+    searchRegistryConnectors: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:plugins:connectors-search-registry",
+      tag: WS_METHODS.pluginsConnectorsSearchRegistry,
     }),
 
     listSkills: createEnvironmentRpcQueryAtomFamily(runtime, {

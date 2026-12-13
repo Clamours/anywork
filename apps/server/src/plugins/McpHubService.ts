@@ -8,11 +8,13 @@ import {
   type McpConnectorImportLocalResult,
   type McpConnectorImportLocalSkipped,
   type McpConnectorListResult,
+  type McpConnectorOAuthCancelInput,
   type McpConnectorOAuthCompleteInput,
   McpConnectorOAuthConfig,
   type McpConnectorOAuthDisconnectInput,
   type McpConnectorOAuthStartInput,
   type McpConnectorOAuthStartResult,
+  type McpConnectorOAuthWaitInput,
   type McpConnectorRefreshInput,
   type McpConnectorSecretSlotView,
   type McpConnectorSecretValueInput,
@@ -23,6 +25,7 @@ import {
   type McpConnectorTransportView,
   type McpConnectorUpsertInput,
   type McpConnectorView,
+  McpRegistrySource,
   PluginError,
   PluginId,
   SecretReference,
@@ -56,8 +59,12 @@ import {
   discoverLocalMcpServers,
   type DiscoverLocalMcpOptions,
 } from "./LocalMcpConfigDiscovery.ts";
-import { MCP_CONNECTOR_CATALOG } from "./McpConnectorCatalog.ts";
+import {
+  MCP_CONNECTOR_CATALOG,
+  resolveDefaultCatalogOAuthClientId,
+} from "./McpConnectorCatalog.ts";
 import * as McpOAuthClient from "./McpOAuthClient.ts";
+import { hasUnresolvedUrlTemplateVariable, sanitizeSafeHttpsUrl } from "./McpRegistrySchema.ts";
 import {
   connectHttpUpstreamMcp,
   connectStdioUpstreamMcp,
@@ -105,10 +112,15 @@ const StoredConnectorRecord = Schema.Struct({
   description: Schema.optional(Schema.String),
   category: Schema.optional(Schema.String),
   iconSlug: Schema.optional(Schema.String),
+  iconUrl: Schema.optional(Schema.String),
+  darkIconUrl: Schema.optional(Schema.String),
   docsUrl: Schema.optional(Schema.String),
   enabled: Schema.Boolean,
   source: McpConnectorSourceKind,
   catalogId: Schema.optional(Schema.String),
+  registrySource: Schema.optional(McpRegistrySource),
+  registryServerName: Schema.optional(Schema.String),
+  registryVersion: Schema.optional(Schema.String),
   pluginId: Schema.optional(PluginId),
   transport: Schema.Union([StoredHttpTransport, StoredStdioTransport]),
   updatedAt: Schema.String,
@@ -218,6 +230,10 @@ export class McpHubService extends Context.Service<
     readonly startOAuth: (
       input: McpConnectorOAuthStartInput,
     ) => Effect.Effect<McpConnectorOAuthStartResult, PluginError>;
+    readonly waitOAuth: (
+      input: McpConnectorOAuthWaitInput,
+    ) => Effect.Effect<McpConnectorView, PluginError>;
+    readonly cancelOAuth: (input: McpConnectorOAuthCancelInput) => Effect.Effect<void, PluginError>;
     readonly completeOAuth: (
       input: McpConnectorOAuthCompleteInput,
     ) => Effect.Effect<McpConnectorView, PluginError>;
@@ -267,6 +283,14 @@ function validateConnectorTransport(
   path: Path.Path,
 ): Effect.Effect<void, PluginError> {
   if (transport.kind === "http") {
+    if (hasUnresolvedUrlTemplateVariable(transport.url)) {
+      return Effect.fail(
+        new PluginError({
+          code: "invalid_input",
+          message: "Fill in all URL template variables (such as {tenant}) before saving.",
+        }),
+      );
+    }
     try {
       const parsed = new URL(transport.url);
       if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
@@ -352,6 +376,7 @@ function toMcpCallToolContent(blocks: ReadonlyArray<unknown>): Array<McpHubToolC
 export interface McpHubOptions {
   readonly fetchImplementation?: typeof fetch;
   readonly localDiscoveryOptions?: Omit<DiscoverLocalMcpOptions, "spaceRoots">;
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions = {}) {
@@ -939,16 +964,29 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
       ? "disabled"
       : (live?.status ?? "disconnected");
 
+    const catalogFallback = record.catalogId
+      ? MCP_CONNECTOR_CATALOG.find((entry) => entry.id === record.catalogId)
+      : undefined;
+    const iconUrl = record.iconUrl ?? catalogFallback?.iconUrl;
+    const darkIconUrl = record.darkIconUrl ?? catalogFallback?.darkIconUrl;
+
     return {
       id: record.id,
       name: record.name,
       ...(record.description !== undefined ? { description: record.description } : {}),
       ...(record.category !== undefined ? { category: record.category } : {}),
       ...(record.iconSlug !== undefined ? { iconSlug: record.iconSlug } : {}),
+      ...(iconUrl !== undefined ? { iconUrl } : {}),
+      ...(darkIconUrl !== undefined ? { darkIconUrl } : {}),
       ...(record.docsUrl !== undefined ? { docsUrl: record.docsUrl } : {}),
       enabled: record.enabled,
       source: record.source,
       ...(record.catalogId !== undefined ? { catalogId: record.catalogId } : {}),
+      ...(record.registrySource !== undefined ? { registrySource: record.registrySource } : {}),
+      ...(record.registryServerName !== undefined
+        ? { registryServerName: record.registryServerName }
+        : {}),
+      ...(record.registryVersion !== undefined ? { registryVersion: record.registryVersion } : {}),
       ...(record.pluginId !== undefined ? { pluginId: record.pluginId } : {}),
       transport: transportView,
       status,
@@ -1062,12 +1100,23 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
       }
 
       const timestamp = yield* nowIso;
+      const sanitizedIconUrl =
+        input.iconUrl !== undefined ? sanitizeSafeHttpsUrl(input.iconUrl) : existing?.iconUrl;
+      const sanitizedDarkIconUrl =
+        input.darkIconUrl !== undefined
+          ? sanitizeSafeHttpsUrl(input.darkIconUrl)
+          : existing?.darkIconUrl;
+      const registrySource = input.registrySource ?? existing?.registrySource;
+      const registryServerName = input.registryServerName ?? existing?.registryServerName;
+      const registryVersion = input.registryVersion ?? existing?.registryVersion;
       return {
         id: input.id,
         name: input.name,
         ...(input.description !== undefined ? { description: input.description } : {}),
         ...(input.category !== undefined ? { category: input.category } : {}),
         ...(input.iconSlug !== undefined ? { iconSlug: input.iconSlug } : {}),
+        ...(sanitizedIconUrl !== undefined ? { iconUrl: sanitizedIconUrl } : {}),
+        ...(sanitizedDarkIconUrl !== undefined ? { darkIconUrl: sanitizedDarkIconUrl } : {}),
         ...(input.docsUrl !== undefined ? { docsUrl: input.docsUrl } : {}),
         enabled: input.enabled ?? existing?.enabled ?? true,
         source: pluginId ? "plugin" : (input.source ?? existing?.source ?? "custom"),
@@ -1076,6 +1125,9 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
           : existing?.catalogId !== undefined
             ? { catalogId: existing.catalogId }
             : {}),
+        ...(registrySource !== undefined ? { registrySource } : {}),
+        ...(registryServerName !== undefined ? { registryServerName } : {}),
+        ...(registryVersion !== undefined ? { registryVersion } : {}),
         ...(pluginId !== undefined
           ? { pluginId }
           : existing?.pluginId !== undefined
@@ -1145,6 +1197,17 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
     function* (input) {
       const existing = (yield* Ref.get(recordsRef)).get(input.id);
       const nextRecord = yield* buildStoredRecordFromInput(input, existing, undefined);
+      const oauthTargetChanged =
+        existing?.transport.kind === "http" &&
+        (nextRecord.transport.kind !== "http" ||
+          existing.transport.url !== nextRecord.transport.url ||
+          existing.transport.authMode !== nextRecord.transport.authMode ||
+          existing.transport.oauth?.clientId !== nextRecord.transport.oauth?.clientId ||
+          existing.transport.oauth?.authorizationServerUrl !==
+            nextRecord.transport.oauth?.authorizationServerUrl);
+      if (oauthTargetChanged) {
+        yield* oauthClient.cancelDeviceFlow(nextRecord.id);
+      }
       yield* Ref.update(recordsRef, (current) => new Map(current).set(nextRecord.id, nextRecord));
       yield* persistRecords();
       yield* connectConnectorInternal(nextRecord.id);
@@ -1238,15 +1301,48 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
           message: "OAuth sign-in is only supported for remote HTTP MCP connectors.",
         });
       }
+      const defaultClientId = resolveDefaultCatalogOAuthClientId({
+        ...(record.catalogId !== undefined ? { catalogId: record.catalogId } : {}),
+        resourceUrl: record.transport.url,
+        ...(options.env !== undefined ? { env: options.env } : {}),
+      });
       return yield* oauthClient.startFlow({
         connectorId: record.id,
         connectorName: record.name,
         resourceUrl: record.transport.url,
         ...(record.transport.oauth !== undefined ? { oauth: record.transport.oauth } : {}),
+        ...(defaultClientId !== undefined ? { defaultClientId } : {}),
         ...(input.callbackOrigin !== undefined ? { callbackOrigin: input.callbackOrigin } : {}),
       });
     },
   );
+
+  const waitOAuth: McpHubService["Service"]["waitOAuth"] = Effect.fn("McpHubService.waitOAuth")(
+    function* (input) {
+      const existing = (yield* Ref.get(recordsRef)).get(input.id);
+      if (!existing) {
+        return yield* new PluginError({
+          code: "not_found",
+          message: `MCP connector '${input.id}' was not found.`,
+        });
+      }
+      yield* oauthClient.waitForDeviceFlow(input.id, input.flowId);
+      const latest = (yield* Ref.get(recordsRef)).get(input.id);
+      if (!latest) {
+        return yield* new PluginError({
+          code: "not_found",
+          message: `MCP connector '${input.id}' was not found.`,
+        });
+      }
+      return yield* buildConnectorView(latest);
+    },
+  );
+
+  const cancelOAuth: McpHubService["Service"]["cancelOAuth"] = Effect.fn(
+    "McpHubService.cancelOAuth",
+  )(function* (input) {
+    yield* oauthClient.cancelDeviceFlow(input.id, input.flowId);
+  });
 
   const completeOAuth: McpHubService["Service"]["completeOAuth"] = Effect.fn(
     "McpHubService.completeOAuth",
@@ -1501,6 +1597,8 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
     setEnabled,
     refresh,
     startOAuth,
+    waitOAuth,
+    cancelOAuth,
     completeOAuth,
     disconnectOAuth,
     discoverLocal,
