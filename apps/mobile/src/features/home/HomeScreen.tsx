@@ -73,6 +73,25 @@ import { threadListEnvironmentsAtom } from "../../state/presentation";
 import type { PendingNewTask } from "../../state/use-pending-new-tasks";
 import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import {
+  botPrimaryThreadKeysAtom,
+  hiddenBotWorkspaceProjectKeysAtom,
+  useMobileActiveBots,
+  type MobileActiveBotItem,
+} from "../../state/bots";
+import { isMobileScratchProject } from "../work/mobileWorkModel";
+import {
+  buildGroupedThreadListItems,
+  groupedThreadListItemsAreEqual,
+  type GroupedThreadListItem,
+} from "../threads/groupedThreadList";
+import {
+  WorkBotRow,
+  WorkProjectFolderRow,
+  WorkSectionHeaderRow,
+  WorkShowMoreRow,
+} from "../threads/GroupedThreadListRows";
+import { useCollapsedProjectFolders } from "../threads/use-collapsed-project-folders";
+import {
   ThreadListV2PendingRow,
   ThreadListV2Row,
   ThreadListV2WorkingShelfHeader,
@@ -80,8 +99,8 @@ import {
 import { useThreadRowProviderInstanceResolver } from "../threads/thread-provider-instance";
 import { useOpenThreadPullRequests } from "../threads/use-open-thread-pull-requests";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
-import { threadListV2ListItemsAreEqual, type ThreadListV2ListItem } from "../threads/threadListV2";
 import { useThreadListV2ShelfPreferences } from "../threads/use-thread-list-v2-shelf-preferences";
+import { WorkspaceWorkNavStrip } from "./WorkspaceWorkNavStrip";
 import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";
 import {
   buildHomeProjectScopes,
@@ -134,6 +153,13 @@ interface HomeScreenProps {
   readonly onDeletePendingTask: (pendingTask: PendingNewTask) => void;
   readonly onNewThreadOnBranch: (thread: EnvironmentThreadShell) => void;
   readonly onNewThreadInProject: (project: EnvironmentProject) => void;
+  readonly onOpenProjectHome: (project: EnvironmentProject) => void;
+  readonly onBrowseProjectFiles: (project: EnvironmentProject) => void;
+  readonly onOpenProjectSettings: (project: EnvironmentProject) => void;
+  readonly onAddProject: () => void;
+  readonly onSelectBot: (entry: MobileActiveBotItem) => void;
+  readonly onOpenBots: () => void;
+  readonly canAddProject: boolean;
 }
 
 const ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT = 72;
@@ -266,7 +292,7 @@ export function HomeScreen(props: HomeScreenProps) {
     });
   });
   const swipeRowActivation = createSwipeRowActivation();
-  const activateVisibleRows = (rows: ReadonlyArray<ThreadListV2ListItem>) => {
+  const activateVisibleRows = (rows: ReadonlyArray<GroupedThreadListItem>) => {
     const state = listRef.current?.getState();
     if (state === undefined || !(state.end >= 0)) return;
     swipeRowActivation.activate(
@@ -303,17 +329,31 @@ export function HomeScreen(props: HomeScreenProps) {
   });
 
   const { projects, selectedEnvironmentId, projectGroupingMode } = props;
+  const hiddenBotWorkspaceProjectKeys = useAtomValue(hiddenBotWorkspaceProjectKeysAtom);
+  const botPrimaryThreadKeys = useAtomValue(botPrimaryThreadKeysAtom);
+  const { bots: activeBots, badgeTone: botBadgeTone } = useMobileActiveBots(selectedEnvironmentId);
+  const { collapsedKeys, expandedMoreKeys, toggleCollapsedKey, toggleExpandedMoreKey } =
+    useCollapsedProjectFolders();
+
+  const visibleFilterProjects = useMemo(
+    () =>
+      projects.filter(
+        (project) =>
+          !hiddenBotWorkspaceProjectKeys.has(scopedProjectKey(project.environmentId, project.id)),
+      ),
+    [projects, hiddenBotWorkspaceProjectKeys],
+  );
   const projectScopes = useMemo(
     () =>
       buildHomeProjectScopes(
         {
-          projects,
+          projects: visibleFilterProjects,
           environmentId: selectedEnvironmentId,
           projectGroupingMode,
         },
         m,
       ),
-    [projects, selectedEnvironmentId, projectGroupingMode, m],
+    [visibleFilterProjects, selectedEnvironmentId, projectGroupingMode, m],
   );
   const hasSearchQuery = props.searchQuery.trim().length > 0;
   const projectByKey = (() => {
@@ -330,6 +370,7 @@ export function HomeScreen(props: HomeScreenProps) {
     pickableProjectGroups(projectScopes),
     v2ProjectScopeKey,
   );
+  const isGroupedMode = !hasSearchQuery && v2ScopedProjectGroup === null;
   const threadSearch = useThreadSearch(searchEnvironmentIds, props.searchQuery);
   const threadSearchMatchByKey = useThreadListSearchMatches(props.threads, threadSearch);
   const v2ProjectTitleByProjectKey = new Map(
@@ -352,6 +393,7 @@ export function HomeScreen(props: HomeScreenProps) {
     workingShelfExpanded,
     toggleWorkingShelf,
   } = useThreadListV2ShelfPreferences();
+  const effectiveWorkingShelfEnabled = isGroupedMode ? false : workingShelfEnabled;
   const now = new Date(useNowMinuteMs()).toISOString();
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
   const {
@@ -364,7 +406,7 @@ export function HomeScreen(props: HomeScreenProps) {
   } = listEnvironments;
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
-  const { items: threadListV2Items, contentOnlyThreadKeys } = useThreadListV2({
+  const { items: flatThreadListV2Items, contentOnlyThreadKeys } = useThreadListV2({
     threads: props.threads,
     pendingTasks: props.pendingTasks,
     environmentId: props.selectedEnvironmentId,
@@ -377,10 +419,37 @@ export function HomeScreen(props: HomeScreenProps) {
     now,
     pendingOrder,
     shelfPreferencesLoaded,
-    workingShelfEnabled,
+    workingShelfEnabled: effectiveWorkingShelfEnabled,
     workingShelfExpanded,
     selectedThreadKey,
   });
+  const threadListV2Items = useMemo(
+    () =>
+      buildGroupedThreadListItems({
+        grouped: isGroupedMode,
+        flatListItems: flatThreadListV2Items,
+        projects: props.projects,
+        selectedEnvironmentId: props.selectedEnvironmentId,
+        hiddenBotWorkspaceProjectKeys,
+        botPrimaryThreadKeys,
+        activeBots,
+        collapsedKeys,
+        expandedMoreKeys,
+        selectedThreadKey,
+      }),
+    [
+      isGroupedMode,
+      flatThreadListV2Items,
+      props.projects,
+      props.selectedEnvironmentId,
+      hiddenBotWorkspaceProjectKeys,
+      botPrimaryThreadKeys,
+      activeBots,
+      collapsedKeys,
+      expandedMoreKeys,
+      selectedThreadKey,
+    ],
+  );
   // Called as `props.onSelectThread(...)`, the compiler would cache this handler on the whole
   // props object, which is new on every render of Home's parent.
   const { onSelectThread } = props;
@@ -402,7 +471,77 @@ export function HomeScreen(props: HomeScreenProps) {
     if (swipeEnabled) activateVisibleRows(threadListV2Items);
   }, [activateVisibleRows, swipeEnabled, threadListV2Items]);
 
-  const renderV2Item = ({ item }: { readonly item: ThreadListV2ListItem }) => {
+  const renderV2Item = ({ item }: { readonly item: GroupedThreadListItem }) => {
+    const pane = sidebarSurface ? "sidebar" : "screen";
+    if (item.type === "work-section-header") {
+      return (
+        <WorkSectionHeaderRow
+          section={item.section}
+          count={item.count}
+          collapsed={item.collapsed}
+          collapsible={item.collapsible}
+          pane={pane}
+          onToggle={item.collapsible ? () => toggleCollapsedKey(item.key) : undefined}
+          onAction={
+            item.section === "bots"
+              ? props.onOpenBots
+              : item.section === "projects"
+                ? props.canAddProject
+                  ? props.onAddProject
+                  : undefined
+                : props.onStartNewTask
+          }
+        />
+      );
+    }
+    if (item.type === "work-bot") {
+      const botThreadKey =
+        item.entry.bot.primaryThreadId !== null
+          ? scopedThreadKey(item.entry.environmentId, item.entry.bot.primaryThreadId)
+          : null;
+      return (
+        <WorkBotRow
+          entry={item.entry}
+          selected={botThreadKey !== null && botThreadKey === selectedThreadKey}
+          showTrailingDivider={item.showTrailingDivider}
+          pane={pane}
+          onPress={props.onSelectBot}
+        />
+      );
+    }
+    if (item.type === "work-project-folder") {
+      return (
+        <WorkProjectFolderRow
+          project={item.project}
+          threadCount={item.threadCount}
+          collapsed={item.collapsed}
+          pinned={item.pinned}
+          statusTone={item.statusTone}
+          environmentLabel={
+            Object.keys(props.savedConnectionsById).length > 1
+              ? (props.savedConnectionsById[item.project.environmentId]?.environmentLabel ?? null)
+              : null
+          }
+          pane={pane}
+          onToggleCollapse={() => toggleCollapsedKey(item.projectKey)}
+          onOpenProjectHome={props.onOpenProjectHome}
+          onNewChatInProject={props.onNewThreadInProject}
+          onBrowseFiles={props.onBrowseProjectFiles}
+          onOpenProjectSettings={props.onOpenProjectSettings}
+        />
+      );
+    }
+    if (item.type === "work-show-more") {
+      return (
+        <WorkShowMoreRow
+          expanded={item.expanded}
+          hiddenCount={item.hiddenCount}
+          indentedInFolder={item.indentedInFolder}
+          pane={pane}
+          onToggle={() => toggleExpandedMoreKey(item.targetKey)}
+        />
+      );
+    }
     if (item.type === "v2-pending") {
       const pendingScopeKey = scopedProjectKey(
         item.pendingTask.environmentId,
@@ -410,7 +549,7 @@ export function HomeScreen(props: HomeScreenProps) {
       );
       return (
         <ThreadListV2PendingRow
-          pane={sidebarSurface ? "sidebar" : "screen"}
+          pane={pane}
           pendingTask={item.pendingTask}
           selected={
             activeNewTask?.pendingKey === item.pendingTask.key ||
@@ -451,7 +590,8 @@ export function HomeScreen(props: HomeScreenProps) {
     const thread = item.item.thread;
     return (
       <ThreadListV2Row
-        pane={sidebarSurface ? "sidebar" : "screen"}
+        pane={pane}
+        indentedInFolder={item.indentedInFolder}
         selected={scopedThreadKey(thread.environmentId, thread.id) === selectedThreadKey}
         fullSwipeWidth={fullSwipeWidth}
         onNewThreadOnBranch={props.onNewThreadOnBranch}
@@ -464,7 +604,7 @@ export function HomeScreen(props: HomeScreenProps) {
         providerInstance={resolveProviderInstance(thread)}
         providers={providersByEnvironmentId.get(thread.environmentId)}
         environmentLabel={
-          Object.keys(props.savedConnectionsById).length > 1
+          !item.indentedInFolder && Object.keys(props.savedConnectionsById).length > 1
             ? (props.savedConnectionsById[thread.environmentId]?.environmentLabel ?? null)
             : null
         }
@@ -489,9 +629,11 @@ export function HomeScreen(props: HomeScreenProps) {
         titleRegenerationSupported={titleRegenerationEnvironmentIds.has(thread.environmentId)}
         pinningSupported={pinningEnvironmentIds.has(thread.environmentId)}
         reorderSupported={
-          item.item.pinned
+          !isGroupedMode &&
+          (item.item.pinned
             ? pinReorderEnvironmentIds.has(thread.environmentId)
-            : !workingShelfEnabled && activeReorderEnvironmentIds.has(thread.environmentId)
+            : !effectiveWorkingShelfEnabled &&
+              activeReorderEnvironmentIds.has(thread.environmentId))
         }
         canMoveUp={item.canMoveUp}
         canMoveDown={item.canMoveDown}
@@ -505,7 +647,7 @@ export function HomeScreen(props: HomeScreenProps) {
       />
     );
   };
-  const v2KeyExtractor = (item: ThreadListV2ListItem) => item.key;
+  const v2KeyExtractor = (item: GroupedThreadListItem) => item.key;
 
   // extraData changes invalidate every visible row; put the minute clock on items to limit updates.
   const v2ExtraData = {
@@ -517,11 +659,19 @@ export function HomeScreen(props: HomeScreenProps) {
     searchQuery: props.searchQuery,
     selectedThreadKey,
     threadSearchMatchByKey,
-    workingShelfEnabled,
+    workingShelfEnabled: effectiveWorkingShelfEnabled,
+    collapsedKeys,
+    expandedMoreKeys,
   };
 
+  const hasVisibleRealProjects = visibleFilterProjects.some(
+    (project) => project.archivedAt === null && !isMobileScratchProject(project),
+  );
   const hasAnyThreads =
-    props.threads.some((thread) => thread.archivedAt === null) || props.pendingTasks.length > 0;
+    props.threads.some((thread) => thread.archivedAt === null) ||
+    props.pendingTasks.length > 0 ||
+    hasVisibleRealProjects ||
+    activeBots.length > 0;
   // A hidden list gets no layout, so it never reports its rows as laid out.
   const hasRowsToLayOut = props.visible && hasAnyThreads && threadListV2Items.length > 0;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- holds the native launch splash, which is outside React, until the rows are gone or this list unmounts; a layout effect runs before the splash hides in this commit
@@ -588,6 +738,10 @@ export function HomeScreen(props: HomeScreenProps) {
   const v2ListHeader = (
     <>
       {listHeader}
+      <WorkspaceWorkNavStrip
+        botBadgeTone={botBadgeTone}
+        pane={sidebarSurface ? "sidebar" : "screen"}
+      />
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
           gutter={sidebarSurface ? 8 : 0}
@@ -687,7 +841,7 @@ export function HomeScreen(props: HomeScreenProps) {
                 renderItem={renderV2Item}
                 keyExtractor={v2KeyExtractor}
                 getItemType={(item) => item.type}
-                itemsAreEqual={threadListV2ListItemsAreEqual}
+                itemsAreEqual={groupedThreadListItemsAreEqual}
                 estimatedItemSize={ESTIMATED_THREAD_LIST_V2_ROW_HEIGHT}
                 drawDistance={THREAD_LIST_V2_DRAW_DISTANCE}
                 recycleItems

@@ -1,8 +1,13 @@
 import { useGT, useMessages } from "gt-react-native";
+import { StackActions, useNavigation } from "@react-navigation/native";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
+import { WorkspaceWorkNavStrip } from "../home/WorkspaceWorkNavStrip";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
-import { pickableProjectGroups } from "@t3tools/client-runtime/state/project-grouping";
+import {
+  deriveLogicalProjectKeyFromSettings,
+  pickableProjectGroups,
+} from "@t3tools/client-runtime/state/project-grouping";
 import {
   useAppearancePreferences,
   useAndroidFloatingTabs,
@@ -25,7 +30,17 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
+import {
+  botsEnvironment,
+  botPrimaryThreadKeysAtom,
+  hiddenBotWorkspaceProjectKeysAtom,
+  refreshEnvironmentBots,
+  useMobileActiveBots,
+  type MobileActiveBotItem,
+} from "../../state/bots";
 import { useProjects } from "../../state/entities";
+import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useThreadSearch } from "../../state/queries";
 import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
@@ -66,11 +81,23 @@ import {
   ThreadListV2Row,
   ThreadListV2WorkingShelfHeader,
 } from "./thread-list-v2-items";
+import {
+  buildGroupedThreadListItems,
+  groupedThreadListItemsAreEqual,
+  type GroupedThreadListItem,
+} from "./groupedThreadList";
+import {
+  WorkBotRow,
+  WorkProjectFolderRow,
+  WorkSectionHeaderRow,
+  WorkShowMoreRow,
+} from "./GroupedThreadListRows";
+import { useCollapsedProjectFolders } from "./use-collapsed-project-folders";
 import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance";
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import { ThreadPrDemandProvider } from "../../state/thread-pr-demand";
-import { threadListV2ListItemsAreEqual, type ThreadListV2ListItem } from "./threadListV2";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 
 interface ThreadNavigationSidebarProps {
@@ -111,7 +138,15 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
 
   const insets = useSafeAreaInsets();
   const { fabClearance, fabSize } = useAndroidControlSizing();
+  const navigation = useNavigation();
+  const { startNewTask } = useAdaptiveWorkspaceLayout();
+  const groupingSettings = useMobileProjectGroupingSettings();
   const projects = useProjects();
+  const hiddenBotWorkspaceProjectKeys = useAtomValue(hiddenBotWorkspaceProjectKeysAtom);
+  const botPrimaryThreadKeys = useAtomValue(botPrimaryThreadKeysAtom);
+  const markBotRead = useAtomCommand(botsEnvironment.markRead, { reportFailure: false });
+  const { collapsedKeys, expandedMoreKeys, toggleCollapsedKey, toggleExpandedMoreKey } =
+    useCollapsedProjectFolders();
   const threads = useAtomValue(steadyNavigationThreadShellsAtom);
   const selectedThreadKey = useSidebarRowThreadKey(props.selectedThreadKey);
   const { environments: workspaceEnvironments, state: catalogState } = useWorkspaceState();
@@ -153,17 +188,28 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
           )
         ? [options.selectedEnvironmentId]
         : [];
+  const { bots: activeBots, badgeTone: botBadgeTone } = useMobileActiveBots(
+    options.selectedEnvironmentId,
+  );
+  const visibleFilterProjects = useMemo(
+    () =>
+      projects.filter(
+        (project) =>
+          !hiddenBotWorkspaceProjectKeys.has(scopedProjectKey(project.environmentId, project.id)),
+      ),
+    [projects, hiddenBotWorkspaceProjectKeys],
+  );
   const projectScopes = useMemo(
     () =>
       buildHomeProjectScopes(
         {
-          projects,
+          projects: visibleFilterProjects,
           environmentId: options.selectedEnvironmentId,
           projectGroupingMode: options.projectGroupingMode,
         },
         messages,
       ),
-    [projects, options.selectedEnvironmentId, options.projectGroupingMode, messages],
+    [visibleFilterProjects, options.selectedEnvironmentId, options.projectGroupingMode, messages],
   );
   const projectFilterOptions = pickableProjectGroups(
     sortHomeProjectScopes({
@@ -211,6 +257,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     workingShelfExpanded,
     toggleWorkingShelf,
   } = useThreadListV2ShelfPreferences();
+  const isGroupedMode = props.searchQuery.trim().length === 0 && selectedProjectScope === null;
+  const effectiveWorkingShelfEnabled = isGroupedMode ? false : workingShelfEnabled;
   const now = new Date(useNowMinuteMs()).toISOString();
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
   const {
@@ -223,7 +271,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   } = listEnvironments;
   const resolveProviderInstance = useThreadRowProviderInstanceResolver(providersByEnvironmentId);
   const pendingOrder = usePendingThreadOrder();
-  const { items: listItems, contentOnlyThreadKeys } = useThreadListV2({
+  const { items: flatListItems, contentOnlyThreadKeys } = useThreadListV2({
     threads: launchingThreads,
     pendingTasks,
     environmentId: options.selectedEnvironmentId,
@@ -236,10 +284,37 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     now,
     pendingOrder,
     shelfPreferencesLoaded,
-    workingShelfEnabled,
+    workingShelfEnabled: effectiveWorkingShelfEnabled,
     workingShelfExpanded,
     selectedThreadKey,
   });
+  const listItems = useMemo(
+    () =>
+      buildGroupedThreadListItems({
+        grouped: isGroupedMode,
+        flatListItems,
+        projects,
+        selectedEnvironmentId: options.selectedEnvironmentId,
+        hiddenBotWorkspaceProjectKeys,
+        botPrimaryThreadKeys,
+        activeBots,
+        collapsedKeys,
+        expandedMoreKeys,
+        selectedThreadKey,
+      }),
+    [
+      isGroupedMode,
+      flatListItems,
+      projects,
+      options.selectedEnvironmentId,
+      hiddenBotWorkspaceProjectKeys,
+      botPrimaryThreadKeys,
+      activeBots,
+      collapsedKeys,
+      expandedMoreKeys,
+      selectedThreadKey,
+    ],
+  );
 
   const handleSwipeableWillOpen = (methods: SwipeableMethods) => {
     if (openSwipeableRef.current !== methods) {
@@ -291,11 +366,122 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     savedConnectionsById,
     listEnvironments,
     threadSearchMatchByKey,
-    workingShelfEnabled,
+    workingShelfEnabled: effectiveWorkingShelfEnabled,
+    collapsedKeys,
+    expandedMoreKeys,
   };
   useThreadJumpShortcuts(listItems, handleSelectThread);
-  const renderListItem = ({ item }: { readonly item: ThreadListV2ListItem }) => {
+  const handleSelectBot = (entry: MobileActiveBotItem) => {
+    if (entry.triage.isUnread) {
+      void markBotRead({
+        environmentId: entry.environmentId,
+        input: { id: entry.bot.id },
+      }).then(() => refreshEnvironmentBots(entry.environmentId));
+    }
+    if (entry.bot.primaryThreadId !== null) {
+      selectDetail({
+        name: "Thread",
+        params: {
+          environmentId: String(entry.environmentId),
+          threadId: String(entry.bot.primaryThreadId),
+        },
+      });
+      return;
+    }
+    navigation.navigate("Bots", {
+      environmentId: String(entry.environmentId),
+      botId: String(entry.bot.id),
+    });
+  };
+  const handleOpenProjectHome = (project: EnvironmentProject) => {
+    navigation.navigate("ProjectHome", {
+      environmentId: String(project.environmentId),
+      projectId: String(project.id),
+    });
+  };
+  const handleBrowseProjectFiles = (project: EnvironmentProject) => {
+    navigation.navigate("NewTaskFiles", {
+      environmentId: String(project.environmentId),
+      cwd: project.workspaceRoot,
+      projectName: project.title,
+    });
+  };
+  const handleOpenProjectSettings = (project: EnvironmentProject) => {
+    navigation.navigate("SettingsProjectOverview", {
+      projectKey: deriveLogicalProjectKeyFromSettings(project, {
+        sidebarProjectGroupingMode: groupingSettings.sidebarProjectGroupingMode,
+        sidebarProjectGroupingOverrides: {},
+      }),
+    });
+  };
+  const renderListItem = ({ item }: { readonly item: GroupedThreadListItem }) => {
     switch (item.type) {
+      case "work-section-header":
+        return (
+          <WorkSectionHeaderRow
+            section={item.section}
+            count={item.count}
+            collapsed={item.collapsed}
+            collapsible={item.collapsible}
+            pane="sidebar"
+            onToggle={item.collapsible ? () => toggleCollapsedKey(item.key) : undefined}
+            onAction={
+              item.section === "bots"
+                ? () => navigation.navigate("Bots")
+                : item.section === "projects"
+                  ? catalogState.hasReadyEnvironment
+                    ? () => navigation.dispatch(StackActions.push("AddProject"))
+                    : undefined
+                  : startNewTask
+            }
+          />
+        );
+      case "work-bot": {
+        const botThreadKey =
+          item.entry.bot.primaryThreadId !== null
+            ? scopedThreadKey(item.entry.environmentId, item.entry.bot.primaryThreadId)
+            : null;
+        return (
+          <WorkBotRow
+            entry={item.entry}
+            selected={!activeNewTask && botThreadKey !== null && botThreadKey === selectedThreadKey}
+            showTrailingDivider={item.showTrailingDivider}
+            pane="sidebar"
+            onPress={handleSelectBot}
+          />
+        );
+      }
+      case "work-project-folder":
+        return (
+          <WorkProjectFolderRow
+            project={item.project}
+            threadCount={item.threadCount}
+            collapsed={item.collapsed}
+            pinned={item.pinned}
+            statusTone={item.statusTone}
+            environmentLabel={
+              Object.keys(savedConnectionsById).length > 1
+                ? (savedConnectionsById[item.project.environmentId]?.environmentLabel ?? null)
+                : null
+            }
+            pane="sidebar"
+            onToggleCollapse={() => toggleCollapsedKey(item.projectKey)}
+            onOpenProjectHome={handleOpenProjectHome}
+            onNewChatInProject={props.onNewThreadInProject}
+            onBrowseFiles={handleBrowseProjectFiles}
+            onOpenProjectSettings={handleOpenProjectSettings}
+          />
+        );
+      case "work-show-more":
+        return (
+          <WorkShowMoreRow
+            expanded={item.expanded}
+            hiddenCount={item.hiddenCount}
+            indentedInFolder={item.indentedInFolder}
+            pane="sidebar"
+            onToggle={() => toggleExpandedMoreKey(item.targetKey)}
+          />
+        );
       case "v2-pending": {
         const pendingScopeKey = scopedProjectKey(
           item.pendingTask.environmentId,
@@ -336,6 +522,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
         return (
           <ThreadListV2Row
             onNewThreadOnBranch={props.onNewThreadOnBranch}
+            indentedInFolder={item.indentedInFolder}
             thread={thread}
             hasQueuedMessages={item.hasQueuedMessages}
             pinned={item.item.pinned}
@@ -344,7 +531,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             providerInstance={resolveProviderInstance(thread)}
             providers={providersByEnvironmentId.get(thread.environmentId)}
             environmentLabel={
-              Object.keys(savedConnectionsById).length > 1
+              !item.indentedInFolder && Object.keys(savedConnectionsById).length > 1
                 ? (savedConnectionsById[thread.environmentId]?.environmentLabel ?? null)
                 : null
             }
@@ -378,9 +565,11 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             titleRegenerationSupported={titleRegenerationEnvironmentIds.has(thread.environmentId)}
             pinningSupported={pinningEnvironmentIds.has(thread.environmentId)}
             reorderSupported={
-              item.item.pinned
+              !isGroupedMode &&
+              (item.item.pinned
                 ? pinReorderEnvironmentIds.has(thread.environmentId)
-                : !workingShelfEnabled && activeReorderEnvironmentIds.has(thread.environmentId)
+                : !effectiveWorkingShelfEnabled &&
+                  activeReorderEnvironmentIds.has(thread.environmentId))
             }
             canMoveUp={item.canMoveUp}
             canMoveDown={item.canMoveDown}
@@ -493,9 +682,12 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 estimatedItemSize={64}
                 extraData={listExtraData}
                 getItemType={(item) => item.type}
-                itemsAreEqual={threadListV2ListItemsAreEqual}
+                itemsAreEqual={groupedThreadListItemsAreEqual}
                 keyExtractor={(item) => item.key}
                 renderItem={renderListItem}
+                ListHeaderComponent={
+                  <WorkspaceWorkNavStrip botBadgeTone={botBadgeTone} pane="sidebar" />
+                }
                 automaticallyAdjustsScrollIndicatorInsets
                 // The column lays the list under its bar, glass or solid; UIKit insets it past both.
                 contentInsetAdjustmentBehavior="automatic"
@@ -550,9 +742,12 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 estimatedItemSize={64}
                 extraData={listExtraData}
                 getItemType={(item) => item.type}
-                itemsAreEqual={threadListV2ListItemsAreEqual}
+                itemsAreEqual={groupedThreadListItemsAreEqual}
                 keyExtractor={(item) => item.key}
                 renderItem={renderListItem}
+                ListHeaderComponent={
+                  <WorkspaceWorkNavStrip botBadgeTone={botBadgeTone} pane="sidebar" />
+                }
                 contentContainerStyle={{
                   paddingBottom: floatingTabsEnabled
                     ? FLOATING_TABS.bottom + FLOATING_TABS.edge + fabSize

@@ -1,6 +1,7 @@
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { DraftEnvironmentControl } from "./DraftEnvironmentControl";
+import { MobileDraftHeroOfficeIdeas } from "./MobileDraftHeroOfficeIdeas";
 import { NativeScrollEdgeEffectsContext } from "../../native/NativeScrollViewMarker";
 import { DraftThreadHeader } from "./DraftThreadHeader";
 import { useComposerAttachmentActions } from "../../state/use-composer-attachment-actions";
@@ -771,60 +772,74 @@ export function NewTaskDraftScreen(props: {
   const headingBreak = headingBefore.trimEnd().lastIndexOf(" ");
   const headingFirstLine = headingBreak < 0 ? headingBefore : headingBefore.slice(0, headingBreak);
   const headingLead = headingBreak < 0 ? "" : headingBefore.slice(headingBreak + 1);
-  const hero = flow.isScratchDraft ? (
-    <View className="items-center gap-2 px-6" testID="new-task-hero">
-      <Text className="text-center text-2xl font-t3-medium tracking-tight text-foreground">
-        <T>What should we work on?</T>
-      </Text>
-      <View className="flex-row flex-wrap items-center justify-center gap-x-1">
-        <ComposerInlineControl
-          accessibilityHint={gt("Opens the project picker")}
-          accessibilityLabel={gt("No project")}
-          chevronDirection="right"
-          disabled={isComposerInteractionLocked}
-          icon="folder"
-          label={gt("No project")}
-          onPress={chooseProject}
-        />
-        {environmentControl}
-      </View>
-      {shareUnavailableNotice}
-    </View>
-  ) : (
-    <View className="items-center gap-6 px-6" testID="new-task-hero">
-      <View className="w-full items-center gap-1.5">
-        <Text className="text-center text-2xl font-t3-medium tracking-tight text-foreground">
-          {headingFirstLine}
-        </Text>
-        <View className="max-w-full flex-row items-center justify-center">
-          <Text className="text-2xl font-t3-medium tracking-tight text-foreground">
-            {headingLead}
-          </Text>
-          <Pressable
-            accessibilityHint={gt("Opens the project picker")}
-            accessibilityLabel={selectedProjectLabel ?? selectedProject.title}
-            accessibilityRole="button"
-            disabled={isComposerInteractionLocked}
-            onPress={chooseProject}
-            className="min-w-0 max-w-[250px] border-b border-foreground-muted active:opacity-65"
-          >
-            <Text
-              className="text-2xl font-t3-medium tracking-tight text-foreground"
-              numberOfLines={1}
-            >
-              {selectedProjectLabel ?? selectedProject.title}
-            </Text>
-          </Pressable>
-          <Text className="text-2xl font-t3-medium tracking-tight text-foreground">
-            {headingAfter}
-          </Text>
-        </View>
-      </View>
-
-      {environmentControl}
-      {shareUnavailableNotice}
-    </View>
+  const officeIdeas = (
+    <MobileDraftHeroOfficeIdeas
+      draftKey={flow.draftKey}
+      disabled={isComposerInteractionLocked}
+      onSelectPrompt={(prompt) => {
+        flow.setPrompt(prompt);
+        promptInputRef.current?.focus();
+      }}
+      onOpenScheduled={() => navigation.navigate("SettingsScheduledTasks")}
+    />
   );
+  const hero = (showIdeas: boolean) =>
+    flow.isScratchDraft ? (
+      <View className="w-full items-center gap-2 px-6" testID="new-task-hero">
+        <Text className="text-center text-2xl font-t3-medium tracking-tight text-foreground">
+          <T>What should we work on?</T>
+        </Text>
+        <View className="flex-row flex-wrap items-center justify-center gap-x-1">
+          <ComposerInlineControl
+            accessibilityHint={gt("Opens the project picker")}
+            accessibilityLabel={gt("No project")}
+            chevronDirection="right"
+            disabled={isComposerInteractionLocked}
+            icon="folder"
+            label={gt("No project")}
+            onPress={chooseProject}
+          />
+          {environmentControl}
+        </View>
+        {shareUnavailableNotice}
+        {showIdeas ? officeIdeas : null}
+      </View>
+    ) : (
+      <View className="w-full items-center gap-5 px-6" testID="new-task-hero">
+        <View className="w-full items-center gap-1.5">
+          <Text className="text-center text-2xl font-t3-medium tracking-tight text-foreground">
+            {headingFirstLine}
+          </Text>
+          <View className="max-w-full flex-row items-center justify-center">
+            <Text className="text-2xl font-t3-medium tracking-tight text-foreground">
+              {headingLead}
+            </Text>
+            <Pressable
+              accessibilityHint={gt("Opens the project picker")}
+              accessibilityLabel={selectedProjectLabel ?? selectedProject.title}
+              accessibilityRole="button"
+              disabled={isComposerInteractionLocked}
+              onPress={chooseProject}
+              className="min-w-0 max-w-[250px] border-b border-foreground-muted active:opacity-65"
+            >
+              <Text
+                className="text-2xl font-t3-medium tracking-tight text-foreground"
+                numberOfLines={1}
+              >
+                {selectedProjectLabel ?? selectedProject.title}
+              </Text>
+            </Pressable>
+            <Text className="text-2xl font-t3-medium tracking-tight text-foreground">
+              {headingAfter}
+            </Text>
+          </View>
+        </View>
+
+        {environmentControl}
+        {shareUnavailableNotice}
+        {showIdeas ? officeIdeas : null}
+      </View>
+    );
   // The nested hero scroll view does not receive UIKit's automatic navigation inset in split columns.
   const heroViewport = (headerInset: number, bottomInset: number, viewportHeight: number) =>
     viewportHeight < SHORT_DRAFT_VIEWPORT_HEIGHT ? null : (
@@ -855,7 +870,7 @@ export function NewTaskDraftScreen(props: {
             testID="new-task-hero-scroll"
           >
             <View style={{ flexGrow: 1 }} />
-            {hero}
+            {hero(viewportHeight >= 480)}
             <View style={{ flexGrow: 2 }} />
           </ScrollView>
         </View>

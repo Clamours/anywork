@@ -3,16 +3,23 @@ import { useGT } from "gt-react-native";
 import { View } from "react-native";
 
 import { EmptyState } from "../../components/ui/EmptyState";
+import type { FilePreviewSource } from "../../components/ui/FilePreviewModal";
 import type { useAttachmentDocument } from "../../lib/attachmentDocument";
 import { HtmlRenderWebView } from "../threads/HtmlRenderWebView";
 import { AudioFilePreview } from "./AudioFilePreview";
 import { DelimitedFilePreview } from "./DelimitedFilePreview";
 import { FileMarkdownPreview } from "./FileMarkdownPreview";
 import { FilePreviewLoading, FilePreviewNotice } from "./FilePreviewFeedback";
+import { MobileOfficeFilePreview } from "./MobileOfficeFilePreview";
+import { mobileOfficeDocumentKind } from "./mobileOfficePreview.logic";
 import { SourceFileSurface } from "./SourceFileSurface";
 import { WorkspaceFileWebPreview } from "./WorkspaceFileWebPreview";
 
-export function nativeViewerKind(kind: ReturnType<typeof useAttachmentDocument>["kind"]) {
+export function nativeViewerKind(
+  kind: ReturnType<typeof useAttachmentDocument>["kind"],
+  name?: string,
+) {
+  if (name && mobileOfficeDocumentKind(name) !== null) return null;
   if (kind === "image") return "image" as const;
   if (kind === "pdf") return "pdf" as const;
   if (kind === "video" || kind === "unsupported") return "document" as const;
@@ -38,6 +45,7 @@ export function AttachmentDocumentBody(props: {
   readonly onSendHtmlRenderMessage?: ((text: string) => Promise<void>) | undefined;
   readonly nativeViewer: "pending" | "open" | "unavailable" | null;
   readonly nativeError: string | null;
+  readonly nativePreviewSource?: FilePreviewSource | null | undefined;
   readonly onOpenNative: () => void;
 }) {
   const { document } = props;
@@ -88,6 +96,16 @@ export function AttachmentDocumentBody(props: {
     );
   }
   if (!document.uri) return null;
+  if (mobileOfficeDocumentKind(props.name) !== null) {
+    return (
+      <MobileOfficeFilePreview
+        uri={document.uri}
+        name={props.name}
+        nativePreviewSource={props.nativePreviewSource}
+        onRetry={document.retry}
+      />
+    );
+  }
   if (document.kind === "audio") {
     return <AudioFilePreview key={document.revision} uri={document.uri} onRetry={document.retry} />;
   }

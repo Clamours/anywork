@@ -21,6 +21,7 @@ import { Platform, View } from "react-native";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { isBotsFeatureEnabled } from "../../env";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
@@ -126,7 +127,7 @@ function ConfiguredSettingsRouteScreen() {
         {
           id: "account",
           icon: "person.crop.circle",
-          label: gt("T3 Account"),
+          label: gt("AnyWork Account"),
           value: accountLabel,
           disabled: !isLoaded,
           onPress: () => navigation.navigate("SettingsAuth"),
@@ -268,12 +269,16 @@ function useSettingsIndexSections(): SettingsListSection[] {
           label: gt("Projects"),
           onPress: () => navigation.navigate("Spaces"),
         },
-        {
-          id: "Bots",
-          icon: "brain",
-          label: gt("Bots"),
-          onPress: () => navigation.navigate("Bots"),
-        },
+        ...(isBotsFeatureEnabled
+          ? [
+              {
+                id: "Bots",
+                icon: "brain" as const,
+                label: gt("Bots"),
+                onPress: () => navigation.navigate("Bots"),
+              },
+            ]
+          : []),
         {
           id: "Outputs",
           icon: "doc.text",

@@ -12,16 +12,12 @@ import { isHostPath } from "@t3tools/shared/path";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { useGT, useMessages } from "gt-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Linking,
-  Platform,
-  Pressable,
-  ScrollView as HorizontalScrollView,
-  View,
-} from "react-native";
+import { Platform, Pressable, ScrollView as HorizontalScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useResolveClassNames } from "uniwind";
 
+import { DeliverableFileBadge } from "../../components/DeliverableFileBadge";
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
 import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
@@ -37,6 +33,8 @@ import {
   ScreenScrollViewSurface,
 } from "../../components/ui/ScreenScrollView";
 import { cn } from "../../lib/cn";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import { relativeTime } from "../../lib/time";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { projectEnvironment } from "../../state/projects";
@@ -160,6 +158,10 @@ export function OutputsRouteScreen() {
   );
 
   const threadsByKey = useMemo(() => buildOutputThreadMetaMap(threads), [threads]);
+  const projectByKey = useMemo(
+    () => new Map(projects.map((project) => [`${project.environmentId}:${project.id}`, project])),
+    [projects],
+  );
 
   const allSpaces = useMemo<ReadonlyArray<ScannedSpaceTarget>>(
     () =>
@@ -369,12 +371,26 @@ export function OutputsRouteScreen() {
                         tintColorClassName="accent-foreground-muted"
                         type="monochrome"
                       />
-                      <SymbolView
-                        name="folder"
-                        size={15}
-                        tintColorClassName="accent-foreground-muted"
-                        type="monochrome"
-                      />
+                      {(() => {
+                        const matchedProject = projectByKey.get(projectGroup.projectKey);
+                        return matchedProject ? (
+                          <ProjectFavicon
+                            environmentId={matchedProject.environmentId}
+                            faviconPath={matchedProject.faviconPath}
+                            projectIcon={matchedProject.projectIcon}
+                            size={16}
+                            projectTitle={matchedProject.title}
+                            workspaceRoot={matchedProject.workspaceRoot}
+                          />
+                        ) : (
+                          <SymbolView
+                            name="folder"
+                            size={15}
+                            tintColorClassName="accent-foreground-muted"
+                            type="monochrome"
+                          />
+                        );
+                      })()}
                       <Text
                         textRole="footnote"
                         className="min-w-0 flex-1 font-t3-medium text-foreground"
@@ -492,7 +508,7 @@ export function OutputsRouteScreen() {
                                         return;
                                       }
                                       if (isHttpDocumentUrl(item.documentUrl)) {
-                                        void Linking.openURL(item.documentUrl);
+                                        void tryOpenExternalUrl(item.documentUrl, "file-preview");
                                         return;
                                       }
                                       const fallbackThreadId =
@@ -501,11 +517,15 @@ export function OutputsRouteScreen() {
                                         openThread(item.environmentId, fallbackThreadId);
                                       }
                                     };
+                                    const updatedLabel = item.updatedAt
+                                      ? relativeTime(item.updatedAt, undefined, messages)
+                                      : null;
                                     const metaParts = [
-                                      item.parentDir || null,
+                                      item.description?.trim() || item.parentDir || null,
                                       item.sizeBytes && item.sizeBytes > 0
                                         ? formatAttachmentSize(item.sizeBytes, messages)
                                         : null,
+                                      updatedLabel,
                                     ].filter(Boolean);
 
                                     return (
@@ -526,11 +546,11 @@ export function OutputsRouteScreen() {
                                         )}
                                       >
                                         <View className="min-h-14 flex-row items-center gap-3 px-4 py-3">
-                                          <View className="h-8 min-w-10 items-center justify-center rounded-lg bg-subtle px-1.5">
-                                            <Text className="font-mono text-2xs font-semibold text-foreground-muted">
-                                              {item.extension || "FILE"}
-                                            </Text>
-                                          </View>
+                                          <DeliverableFileBadge
+                                            hostKind={item.hostApp}
+                                            path={item.path || item.name}
+                                            size="md"
+                                          />
                                           <View className="min-w-0 flex-1 gap-0.5">
                                             <Text
                                               textRole="body"

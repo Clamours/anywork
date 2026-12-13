@@ -63,7 +63,7 @@ describe("environment release checks", () => {
         .join("")}</feed>`,
     );
 
-  it("keeps nightly and preview hosts on their channel without using the anonymous API quota", async () => {
+  it("keeps preview hosts on their channel without using the anonymous API quota", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) =>
@@ -71,17 +71,12 @@ describe("environment release checks", () => {
           ? feed(
               "desktop-preview",
               "v1.0.0-preview.20260924.3",
-              "v1.0.0-nightly.20260924.2",
               "v1.0.0",
-              "v1.0.0-nightly.20260923.1",
+              "v1.0.0-preview.20260923.1",
             )
           : new Response(null, { status: 403 }),
       ),
     );
-    expect(await findEnvironmentUpdate("1.0.0-nightly.20260923.1", signal)).toBe(
-      "1.0.0-nightly.20260924.2",
-    );
-    expect(await findEnvironmentUpdate("1.0.0-nightly.20260924.2", signal)).toBeNull();
     expect(await findEnvironmentUpdate("1.0.0-preview.20260923.1", signal)).toBe(
       "1.0.0-preview.20260924.3",
     );
@@ -89,11 +84,11 @@ describe("environment release checks", () => {
   });
 
   it("finds a published preview beyond the ten-entry feed and first API page", async () => {
-    const nightlies = Array.from({ length: 10 }, (_, i) => `v1.0.0-nightly.20260930.${i}`);
+    const releases = Array.from({ length: 10 }, (_, i) => `v2.0.${i}`);
     vi.stubGlobal(
       "fetch",
       vi.fn(async (url: string) => {
-        if (url === "https://github.com/Clamours/anywork/releases.atom") return feed(...nightlies);
+        if (url === "https://github.com/Clamours/anywork/releases.atom") return feed(...releases);
         if (url === "https://api.github.com/repos/Clamours/anywork/releases?per_page=100&page=1") {
           return Response.json(Array.from({ length: 100 }, () => ({ tag_name: "v2.0.0" })));
         }
@@ -122,8 +117,8 @@ describe("environment release checks", () => {
         url.endsWith(".atom") ? feed("v1.0.0") : Response.json([{ tag_name: "v1.0.0" }]),
       ),
     );
-    await expect(findEnvironmentUpdate("1.0.0-nightly.20260923.1", signal)).rejects.toThrow(
-      "No nightly release",
+    await expect(findEnvironmentUpdate("1.0.0-preview.20260923.1", signal)).rejects.toThrow(
+      "No preview release",
     );
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error: "invalid" })));
     await expect(findEnvironmentUpdate("1.0.0", signal)).rejects.toThrow();

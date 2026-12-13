@@ -48,7 +48,7 @@ function confirmDeregister(environment: RelayClientEnvironmentRecord, onConfirm:
   const title = m(msg("Deregister server?"));
   const message = m(
     msg(
-      "“{environment}” will be removed from this account. {product} access will be revoked, any managed tunnel will be removed, and a host space will become available. Local connections on your devices are not changed.",
+      "“{environment}” will be removed from this account. {product} access will be revoked and any managed tunnel will be removed. Local connections on your devices are not changed.",
       { environment: environment.label, product: "AnyWork Connect" },
     ),
   );
@@ -154,7 +154,7 @@ export function T3ConnectProfilePage() {
 
   return (
     <ScrollView
-      className="flex-1 bg-clerk-page"
+      className="flex-1 bg-sheet-solid"
       contentContainerClassName="pb-8"
       contentInsetAdjustmentBehavior="automatic"
       refreshControl={
@@ -164,16 +164,16 @@ export function T3ConnectProfilePage() {
         />
       }
     >
-      <ClerkSectionHeader>{gt("Registered servers")}</ClerkSectionHeader>
+      <SectionHeader>{gt("Registered servers")}</SectionHeader>
 
       {environmentsState.error ? (
         <>
-          <ClerkRow
+          <EnvironmentRow
             title={gt("Could not load {product} environments", { product: "AnyWork Connect" })}
             subtitle={environmentsState.error}
           />
           {errorTraceId ? (
-            <ClerkButtonRow
+            <ButtonRow
               label={gt("Copy trace ID")}
               onPress={() => {
                 copyTextWithHaptic(errorTraceId, { target: "connection-trace-id" });
@@ -183,23 +183,20 @@ export function T3ConnectProfilePage() {
         </>
       ) : isInitialLoad ? (
         <View className="flex-row items-center gap-3 px-6 py-4">
-          <AppActivityIndicator colorClassName={"accent-clerk-foreground-muted"} size="small" />
-          <Text className="text-base text-clerk-foreground-muted">
+          <AppActivityIndicator colorClassName="accent-foreground-muted" size="small" />
+          <Text className="text-base text-foreground-muted">
             <T>Loading environments</T>
           </Text>
         </View>
       ) : environments.length > 0 ? (
         environments.map((environment) => (
-          <ClerkRow
+          <EnvironmentRow
             key={environment.environmentId}
             title={environment.label}
             subtitle={`${linkedAtLabel(environment.linkedAt, m)} · ${endpointLabel(environment, m)}`}
             accessory={
               deregisteringEnvironmentId === environment.environmentId ? (
-                <AppActivityIndicator
-                  colorClassName={"accent-clerk-foreground-muted"}
-                  size="small"
-                />
+                <AppActivityIndicator colorClassName="accent-foreground-muted" size="small" />
               ) : (
                 <Menu
                   actions={environmentMenuActions}
@@ -220,7 +217,7 @@ export function T3ConnectProfilePage() {
                       <SymbolView
                         name="ellipsis"
                         size={18}
-                        tintColorClassName={"accent-clerk-foreground-muted"}
+                        tintColorClassName="accent-foreground-muted"
                         type="monochrome"
                       />
                     </View>
@@ -231,7 +228,7 @@ export function T3ConnectProfilePage() {
           />
         ))
       ) : (
-        <ClerkRow
+        <EnvironmentRow
           title={gt("No servers registered")}
           subtitle={gt("Link a server from its local Settings to reach it through {product}.", {
             product: "AnyWork Connect",
@@ -239,22 +236,22 @@ export function T3ConnectProfilePage() {
         />
       )}
 
-      <Text className="px-6 pt-6 text-xs leading-normal text-clerk-foreground-muted">
+      <Text className="px-6 pt-6 text-xs leading-normal text-foreground-muted">
         <T>Connections on this device are managed in Settings.</T>
       </Text>
     </ScrollView>
   );
 }
 
-function ClerkSectionHeader(props: { readonly children: string }) {
+function SectionHeader(props: { readonly children: string }) {
   return (
-    <Text className="min-h-4 border-b border-clerk-border px-6 pt-8 pb-4 text-xs font-medium tracking-[0.3px] text-clerk-foreground-muted uppercase">
+    <Text className="min-h-4 border-b border-border px-6 pt-8 pb-4 text-xs font-medium tracking-[0.3px] text-foreground-muted uppercase">
       {props.children}
     </Text>
   );
 }
 
-function ClerkRow(props: {
+function EnvironmentRow(props: {
   readonly title: string;
   readonly subtitle: string;
   readonly accessory?: ReactNode;
@@ -262,13 +259,13 @@ function ClerkRow(props: {
   return (
     <View
       collapsable={false}
-      className="flex-row items-center gap-3 border-b border-clerk-border px-6 py-4"
+      className="flex-row items-center gap-3 border-b border-border px-6 py-4"
     >
       <View className="min-w-0 flex-1 gap-0.5">
-        <Text className="min-h-[22px] text-base text-clerk-foreground" numberOfLines={1}>
+        <Text className="min-h-[22px] text-base text-foreground" numberOfLines={1}>
           {props.title}
         </Text>
-        <Text className="min-h-5 text-sm text-clerk-foreground-muted" numberOfLines={2}>
+        <Text className="min-h-5 text-sm text-foreground-muted" numberOfLines={2}>
           {props.subtitle}
         </Text>
       </View>
@@ -277,14 +274,14 @@ function ClerkRow(props: {
   );
 }
 
-function ClerkButtonRow(props: { readonly label: string; readonly onPress: () => void }) {
+function ButtonRow(props: { readonly label: string; readonly onPress: () => void }) {
   return (
     <Pressable
       accessibilityRole="button"
       onPress={props.onPress}
-      className="border-b border-clerk-border px-6 py-4 active:opacity-60"
+      className="border-b border-border px-6 py-4 active:opacity-60"
     >
-      <Text className="text-base font-semibold text-clerk-foreground">{props.label}</Text>
+      <Text className="text-base font-semibold text-foreground">{props.label}</Text>
     </Pressable>
   );
 }

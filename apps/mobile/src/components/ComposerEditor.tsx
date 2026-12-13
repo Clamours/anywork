@@ -55,6 +55,7 @@ export type ComposerEditorProps = NativeComposerEditorProps & {
   readonly environmentId?: EnvironmentId;
   readonly onOpenMention?: (path: string) => void;
   readonly onOpenAttachment?: (attachment: ComposerDocumentAttachment) => void;
+  readonly citationCommentsEnabled?: boolean;
   readonly chipsInert?: boolean;
   readonly onInertChipPress?: () => void;
 };
@@ -65,6 +66,7 @@ export function ComposerEditor({
   environmentId,
   onOpenMention,
   onOpenAttachment,
+  citationCommentsEnabled = true,
   chipsInert,
   onInertChipPress,
   ...props
@@ -212,7 +214,11 @@ export function ComposerEditor({
           setSelected(null);
         };
   const commentSelectedCitation =
-    props.readOnly || props.editable === false || !selected || !selectedCitation
+    !citationCommentsEnabled ||
+    props.readOnly ||
+    props.editable === false ||
+    !selected ||
+    !selectedCitation
       ? undefined
       : (comment: string) => {
           if (props.value.slice(selected.start, selected.end) !== selected.source) return;

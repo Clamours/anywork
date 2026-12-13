@@ -36,7 +36,10 @@ import {
   ThreadId,
   type ProjectScript,
 } from "@t3tools/contracts";
-import { serializeAssistantCitation } from "@t3tools/shared/assistantCitations";
+import {
+  serializeAssistantCitation,
+  withAssistantCitationComment,
+} from "@t3tools/shared/assistantCitations";
 import {
   projectScriptCwd,
   projectScriptRuntimeEnv,
@@ -127,6 +130,10 @@ import {
   threadRouteOpensDraft,
 } from "./thread-route-hydration";
 import { ThreadHeader } from "./ThreadHeader";
+import {
+  deriveThreadDeliverablesSummary,
+  ThreadDeliverablesSheet,
+} from "./ThreadDeliverablesSheet";
 import { resumeThread } from "./resume-thread";
 import {
   useAndroidWorkspaceBack,
@@ -1026,6 +1033,14 @@ function ThreadRouteContent(
       : null;
   const botEntry = useBotForThread(activeThreadRef);
   const [botInspectorOpen, setBotInspectorOpen] = useState(false);
+  const [deliverablesOpen, setDeliverablesOpen] = useState(false);
+  const deliverablesSummary = deriveThreadDeliverablesSummary({
+    feed: composer.selectedThreadFeed,
+    threadContentChanges: composer.threadContentChanges,
+    officeDocuments:
+      selectedThread?.officeDocuments ?? selectedThreadDetail?.thread.officeDocuments,
+    workspaceRoot: selectedThreadCwd ?? selectedThreadProject?.workspaceRoot ?? null,
+  });
   const allProjects = useProjects();
   const inspectorHeader = props.inspectorPresentation ? (
     <ThreadInspectorHeader
@@ -1080,6 +1095,11 @@ function ThreadRouteContent(
                 hasThreadCwd={selectedThreadCwd !== null && botEntry === null}
                 inspectorMode={inspectorMode}
                 onOpenFilesInspector={handleOpenFilesInspector}
+                deliverableCount={deliverablesSummary.totalCount}
+                deliverablesOpen={deliverablesOpen}
+                onOpenDeliverables={
+                  deliverablesSummary.totalCount > 0 ? () => setDeliverablesOpen(true) : undefined
+                }
                 onOpenBotInspector={botEntry ? () => setBotInspectorOpen(true) : undefined}
                 onReturnToThread={props.onReturnToThread}
               />
@@ -1170,9 +1190,11 @@ function ThreadRouteContent(
               ? (citation: AssistantCitation) => {
                   void startSideChat(
                     { environmentId: selectedThread.environmentId, threadId: selectedThread.id },
-                    { draftPrompt: `${serializeAssistantCitation(citation)} ` },
                     {
-                      runtimeMode: composer.runtimeMode,
+                      draftPrompt: `${serializeAssistantCitation(withAssistantCitationComment(citation, ""))} `,
+                    },
+                    {
+                      runtimeMode: composer.runtimeMode ?? selectedThread.runtimeMode,
                       modelSelection: composer.modelSelection ?? undefined,
                     },
                   );
@@ -1189,6 +1211,19 @@ function ThreadRouteContent(
           onDismissUserInput={requests.onDismissUserInput}
         />
       </>
+      {deliverablesOpen ? (
+        <ThreadDeliverablesSheet
+          key={`deliverables:${selectedThread.environmentId}:${selectedThread.id}`}
+          environmentId={selectedThread.environmentId}
+          threadId={selectedThread.id}
+          workspaceRoot={selectedThreadCwd ?? selectedThreadProject?.workspaceRoot ?? null}
+          summary={deliverablesSummary}
+          onOpenFilesInspector={
+            selectedThreadCwd !== null && botEntry === null ? handleOpenFilesInspector : undefined
+          }
+          onClose={() => setDeliverablesOpen(false)}
+        />
+      ) : null}
       {botEntry !== null && botInspectorOpen ? (
         <MobileBotInspectorSheet
           key={`${botEntry.environmentId}:${botEntry.bot.id}`}

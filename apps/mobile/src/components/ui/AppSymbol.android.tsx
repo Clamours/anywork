@@ -63,6 +63,9 @@ import IconEyeOff from "@tabler/icons-react-native/IconEyeOff";
 import IconEye from "@tabler/icons-react-native/IconEye";
 import IconFileText from "@tabler/icons-react-native/IconFileText";
 import IconFileDiff from "@tabler/icons-react-native/IconFileDiff";
+import IconFileSpreadsheet from "@tabler/icons-react-native/IconFileSpreadsheet";
+import IconHistory from "@tabler/icons-react-native/IconHistory";
+import IconPresentation from "@tabler/icons-react-native/IconPresentation";
 import IconFilter from "@tabler/icons-react-native/IconFilter";
 import IconFilterFilled from "@tabler/icons-react-native/IconFilterFilled";
 import IconFlask from "@tabler/icons-react-native/IconFlask";
@@ -193,6 +196,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "calendar.badge.clock": IconCalendarClock,
   alarm: IconAlarm,
   clock: IconClock,
+  "clock.arrow.circlepath": IconHistory,
   timer: IconClock,
   "face.smiling": IconMoodPlus,
   tag: IconTag,
@@ -208,6 +212,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   doc: IconFileText,
   "doc.on.doc": IconCopy,
   "doc.text": IconFileText,
+  "doc.richtext": IconFileText,
   "file.diff": IconFileDiff,
   ellipsis: IconDots,
   moon: IconMoon,
@@ -253,6 +258,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   pin: IconPin,
   "pin.slash": IconPinnedOff,
   play: IconPlayerPlay,
+  "play.rectangle": IconPresentation,
   pause: IconPlayerPause,
   plus: IconPlus,
   minus: IconMinus,
@@ -276,6 +282,7 @@ const ANDROID_ICON_BY_SF_SYMBOL = {
   "star.fill": IconStarFilled,
   "sun.max": IconSun,
   "stop.fill": IconPlayerStopFilled,
+  tablecells: IconFileSpreadsheet,
   target: IconTarget,
   terminal: IconTerminal2,
   "text.alignleft": IconAlignLeft,

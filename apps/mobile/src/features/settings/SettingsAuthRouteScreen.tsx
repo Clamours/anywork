@@ -93,7 +93,7 @@ function ConfiguredSettingsAuthRouteScreen() {
   if (!isLoaded) {
     return (
       <View className="flex-1 items-center justify-center bg-sheet">
-        <AppActivityIndicator colorClassName={"accent-clerk-foreground-muted"} size="small" />
+        <AppActivityIndicator colorClassName="accent-foreground-muted" size="small" />
       </View>
     );
   }
@@ -107,7 +107,7 @@ function ConfiguredSettingsAuthRouteScreen() {
               {user?.name || user?.email || "AnyWork Connect"}
             </Text>
             {user?.email ? (
-              <Text className="mt-0.5 text-sm text-clerk-foreground-muted" numberOfLines={1}>
+              <Text className="mt-0.5 text-sm text-foreground-muted" numberOfLines={1}>
                 {user.email}
               </Text>
             ) : null}
@@ -144,7 +144,7 @@ function ConfiguredSettingsAuthRouteScreen() {
               <T>Create an AnyWork account</T>
             )}
           </Text>
-          <Text className="text-sm text-clerk-foreground-muted">
+          <Text className="text-sm text-foreground-muted">
             {mode === "sign-in" ? (
               <T>Access your linked machines from any device.</T>
             ) : (
@@ -162,10 +162,7 @@ function ConfiguredSettingsAuthRouteScreen() {
               className="h-11 flex-row items-center justify-center gap-2 rounded-lg border border-border bg-card active:opacity-70 disabled:opacity-50"
             >
               {pending === "google" ? (
-                <AppActivityIndicator
-                  colorClassName={"accent-clerk-foreground-muted"}
-                  size="small"
-                />
+                <AppActivityIndicator colorClassName="accent-foreground-muted" size="small" />
               ) : null}
               <Text className="text-sm font-medium text-foreground">
                 <T>Continue with Google</T>
@@ -173,7 +170,7 @@ function ConfiguredSettingsAuthRouteScreen() {
             </Pressable>
             <View className="flex-row items-center gap-3">
               <View className="h-px flex-1 bg-border" />
-              <Text className="text-xs text-clerk-foreground-muted">
+              <Text className="text-xs text-foreground-muted">
                 <T>or</T>
               </Text>
               <View className="h-px flex-1 bg-border" />
@@ -247,7 +244,7 @@ function ConfiguredSettingsAuthRouteScreen() {
           className="mt-1 h-11 flex-row items-center justify-center gap-2 rounded-lg bg-foreground active:opacity-80 disabled:opacity-50"
         >
           {pending === "email" ? (
-            <AppActivityIndicator colorClassName={"accent-clerk-foreground-muted"} size="small" />
+            <AppActivityIndicator colorClassName="accent-foreground-muted" size="small" />
           ) : null}
           <Text className="text-sm font-semibold text-background">
             {mode === "sign-in" ? <T>Sign in</T> : <T>Create account</T>}
@@ -263,7 +260,7 @@ function ConfiguredSettingsAuthRouteScreen() {
           }}
           className="items-center py-2 active:opacity-70"
         >
-          <Text className="text-sm text-clerk-foreground-muted">
+          <Text className="text-sm text-foreground-muted">
             {mode === "sign-in" ? (
               <T>New to AnyWork Connect? Create account</T>
             ) : (

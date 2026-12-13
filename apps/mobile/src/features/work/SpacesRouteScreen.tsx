@@ -7,6 +7,7 @@ import { Platform, Pressable, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useResolveClassNames } from "uniwind";
 
+import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { AppBar } from "../../components/ui/AppBar";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
@@ -21,7 +22,9 @@ import {
   ScreenScrollViewSurface,
 } from "../../components/ui/ScreenScrollView";
 import { cn } from "../../lib/cn";
+import { scopedProjectKey } from "../../lib/scopedEntities";
 import { uuidv4 } from "../../lib/uuid";
+import { botPrimaryThreadKeysAtom, hiddenBotWorkspaceProjectKeysAtom } from "../../state/bots";
 import { useProjects } from "../../state/entities";
 import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
@@ -36,6 +39,8 @@ export function SpacesRouteScreen() {
   const insets = useSafeAreaInsets();
   const rippleStyle = useResolveClassNames("bg-subtle-strong");
   const projects = useProjects();
+  const hiddenBotWorkspaceProjectKeys = useAtomValue(hiddenBotWorkspaceProjectKeysAtom);
+  const botPrimaryThreadKeys = useAtomValue(botPrimaryThreadKeysAtom);
   const groupingSettings = useMobileProjectGroupingSettings();
   const threads = useAtomValue(steadyNavigationThreadShellsAtom);
   const { environments, state: catalogState } = useWorkspaceState();
@@ -49,6 +54,7 @@ export function SpacesRouteScreen() {
   const threadCountByProject = new Map<string, number>();
   for (const thread of threads) {
     if (thread.archivedAt) continue;
+    if (botPrimaryThreadKeys.has(`${thread.environmentId}:${thread.id}`)) continue;
     const key = `${thread.environmentId}:${thread.projectId}`;
     threadCountByProject.set(key, (threadCountByProject.get(key) ?? 0) + 1);
   }
@@ -68,12 +74,15 @@ export function SpacesRouteScreen() {
       sensitivity: "base",
     });
   };
+  const isVisibleNonBotProject = (project: (typeof projects)[number]) =>
+    !isMobileScratchProject(project) &&
+    !hiddenBotWorkspaceProjectKeys.has(scopedProjectKey(project.environmentId, project.id));
   const visibleSpaces = projects
-    .filter((project) => !project.archivedAt && !isMobileScratchProject(project))
+    .filter((project) => !project.archivedAt && isVisibleNonBotProject(project))
     .filter(matchesQuery)
     .sort(compareProjects);
   const archivedSpaces = projects
-    .filter((project) => Boolean(project.archivedAt) && !isMobileScratchProject(project))
+    .filter((project) => Boolean(project.archivedAt) && isVisibleNonBotProject(project))
     .filter(matchesQuery)
     .sort(compareProjects);
   const archivedExpanded = showArchived || (query.length > 0 && archivedSpaces.length > 0);
@@ -168,10 +177,9 @@ export function SpacesRouteScreen() {
                         accessibilityRole="button"
                         accessibilityLabel={[space.title, chatCountLabel, pathMeta].join(", ")}
                         onPress={() =>
-                          navigation.navigate("NewTaskFiles", {
+                          navigation.navigate("ProjectHome", {
                             environmentId: String(space.environmentId),
-                            cwd: space.workspaceRoot,
-                            projectName: space.title,
+                            projectId: String(space.id),
                           })
                         }
                         android_ripple={{ color: rippleStyle.backgroundColor }}
@@ -180,11 +188,13 @@ export function SpacesRouteScreen() {
                       >
                         <View className="min-h-14 flex-row items-center gap-3 px-4 py-3">
                           <View className="size-9 items-center justify-center rounded-xl bg-subtle">
-                            <SymbolView
-                              name="folder"
-                              size={18}
-                              tintColorClassName="accent-icon"
-                              type="monochrome"
+                            <ProjectFavicon
+                              environmentId={space.environmentId}
+                              faviconPath={space.faviconPath}
+                              projectIcon={space.projectIcon}
+                              size={20}
+                              projectTitle={space.title}
+                              workspaceRoot={space.workspaceRoot}
                             />
                           </View>
                           <View className="min-w-0 flex-1 gap-0.5">

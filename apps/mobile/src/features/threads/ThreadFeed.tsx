@@ -7,9 +7,13 @@ import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { deriveRunDeliverables, type RunDeliverableItem } from "@t3tools/shared/deliverables";
 import {
   extractAllOfficeOperationSteps,
+  isHttpDocumentUrl,
   normalizeLocalDocumentPath,
+  resolveWorkspaceRelativePathFromLocalPath,
   type RunOfficeDocumentOperation,
 } from "@t3tools/shared/officeToolSummary";
+import { DeliverableFileBadge } from "../../components/DeliverableFileBadge";
+import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import {
   formatOfficeOperationStep,
   formatOfficeTargetLabel,
@@ -2695,10 +2699,19 @@ function renderFeedEntry(
       );
     }
 
-    if (renderedText.trim().length === 0 && attachments.length === 0) {
+    const hasDeliverables =
+      (message.officeChanges?.length ?? 0) > 0 ||
+      (message.presentedFiles?.length ?? 0) > 0 ||
+      (message.turnContentFiles?.length ?? 0) > 0;
+    if (renderedText.trim().length === 0 && attachments.length === 0 && !hasDeliverables) {
       return null;
     }
 
+    const showTurnDeliverables =
+      hasDeliverables &&
+      (showAssistantMeta ||
+        (message.presentedFiles?.length ?? 0) > 0 ||
+        (message.officeChanges?.length ?? 0) > 0);
     const enterAnimated = isFreshTimestamp(message.createdAt);
     if (props.botPresentation !== null) {
       const botBubbleAvailableWidth = Math.max(160, props.markdownContentWidth - 58);
@@ -2741,25 +2754,27 @@ function renderFeedEntry(
               onPressPreview={props.onPressPreview}
               onPlaybackStart={props.onPlaybackStart}
             />
-            {showAssistantMeta ? (
+            {showTurnDeliverables ? (
               <AssistantTurnDeliverablesSection
                 environmentId={props.environmentId}
+                threadId={props.threadId}
+                workspaceRoot={props.workspaceRoot}
                 officeChanges={message.officeChanges}
                 presentedFiles={message.presentedFiles}
-                onOpenWorkspaceFile={(relativePath) =>
-                  props.markdownLinkHandlers.onLinkPress?.(relativePath)
-                }
+                turnContentFiles={showAssistantMeta ? message.turnContentFiles : undefined}
               />
             ) : null}
             {showAssistantMeta ? (
               <View className="mt-1 flex-row items-center gap-1">
-                <CopyTextButton
-                  accessibilityLabel={m(msg("Copy message"))}
-                  text={renderedText}
-                  tintColor={iconSubtleColor}
-                  buttonSize={props.replyActionSize.button}
-                  iconSize={props.replyActionSize.icon}
-                />
+                {renderedText.trim().length > 0 ? (
+                  <CopyTextButton
+                    accessibilityLabel={m(msg("Copy message"))}
+                    text={renderedText}
+                    tintColor={iconSubtleColor}
+                    buttonSize={props.replyActionSize.button}
+                    iconSize={props.replyActionSize.icon}
+                  />
+                ) : null}
                 <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
                   {timestampLabel}
                 </Text>
@@ -2803,25 +2818,27 @@ function renderFeedEntry(
           onPressPreview={props.onPressPreview}
           onPlaybackStart={props.onPlaybackStart}
         />
-        {showAssistantMeta ? (
+        {showTurnDeliverables ? (
           <AssistantTurnDeliverablesSection
             environmentId={props.environmentId}
+            threadId={props.threadId}
+            workspaceRoot={props.workspaceRoot}
             officeChanges={message.officeChanges}
             presentedFiles={message.presentedFiles}
-            onOpenWorkspaceFile={(relativePath) =>
-              props.markdownLinkHandlers.onLinkPress?.(relativePath)
-            }
+            turnContentFiles={showAssistantMeta ? message.turnContentFiles : undefined}
           />
         ) : null}
         {showAssistantMeta ? (
           <View className="mt-1 flex-row items-center gap-1">
-            <CopyTextButton
-              accessibilityLabel={m(msg("Copy message"))}
-              text={renderedText}
-              tintColor={iconSubtleColor}
-              buttonSize={props.replyActionSize.button}
-              iconSize={props.replyActionSize.icon}
-            />
+            {renderedText.trim().length > 0 ? (
+              <CopyTextButton
+                accessibilityLabel={m(msg("Copy message"))}
+                text={renderedText}
+                tintColor={iconSubtleColor}
+                buttonSize={props.replyActionSize.button}
+                iconSize={props.replyActionSize.icon}
+              />
+            ) : null}
             {message.projectedItem ? (
               <AssistantForkButton
                 environmentId={props.environmentId}
@@ -2956,17 +2973,21 @@ function MobileOfficeOperationSteps(props: {
 
 function AssistantTurnDeliverablesSection(props: {
   readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly workspaceRoot?: string | null | undefined;
   readonly officeChanges:
     | ReadonlyArray<import("@t3tools/shared/officeToolSummary").RunOfficeDocumentChange>
     | undefined;
   readonly presentedFiles:
     | ReadonlyArray<import("@t3tools/shared/deliverables").PresentedDeliverableFile>
     | undefined;
-  readonly onOpenWorkspaceFile: (relativePath: string) => void;
+  readonly turnContentFiles?: ReadonlyArray<{ readonly path: string }> | undefined;
 }) {
   const { deliverables } = deriveRunDeliverables({
     officeChanges: props.officeChanges,
     presentedFiles: props.presentedFiles,
+    files: props.turnContentFiles,
+    workspaceRoot: props.workspaceRoot ?? undefined,
   });
 
   if (deliverables.length === 0) return null;
@@ -2974,8 +2995,9 @@ function AssistantTurnDeliverablesSection(props: {
   return (
     <AssistantDeliverablesCard
       environmentId={props.environmentId}
+      threadId={props.threadId}
+      workspaceRoot={props.workspaceRoot}
       deliverables={deliverables}
-      onOpenWorkspaceFile={props.onOpenWorkspaceFile}
     />
   );
 }
@@ -3011,14 +3033,32 @@ function mobileParentDirectoryOf(relativePath: string | undefined): string | nul
 
 function AssistantDeliverablesCard(props: {
   readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly workspaceRoot?: string | null | undefined;
   readonly deliverables: ReadonlyArray<RunDeliverableItem>;
-  readonly onOpenWorkspaceFile: (relativePath: string) => void;
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const navigation = useNavigation();
   const [expandedKeys, setExpandedKeys] = useState<Readonly<Record<string, boolean>>>({});
 
   if (props.deliverables.length === 0) return null;
+
+  const openDeliverable = (openablePath: string | null, httpUrl: string | null) => {
+    if (openablePath) {
+      void Haptics.selectionAsync();
+      navigation.navigate("ThreadFile", {
+        environmentId: String(props.environmentId),
+        threadId: String(props.threadId),
+        path: fileRoutePathSegments(openablePath),
+      });
+      return;
+    }
+    if (httpUrl) {
+      void Haptics.selectionAsync();
+      void tryOpenExternalUrl(httpUrl, "file-preview");
+    }
+  };
 
   return (
     <View className="mt-2.5 overflow-hidden rounded-xl border border-border bg-card">
@@ -3030,8 +3070,17 @@ function AssistantDeliverablesCard(props: {
           item.sizeBytes && item.sizeBytes > 0
             ? formatAttachmentSize(item.sizeBytes, messages)
             : null;
-        const openablePath =
-          item.workspaceRelativePath ?? normalizeLocalDocumentPath(item.documentUrl);
+        const localPath = normalizeLocalDocumentPath(item.documentUrl);
+        const workspaceRelPath =
+          item.workspaceRelativePath ??
+          resolveWorkspaceRelativePathFromLocalPath(localPath, props.workspaceRoot ?? undefined);
+        const openablePath = workspaceRelPath ?? localPath ?? null;
+        const httpUrl =
+          openablePath === null && item.documentUrl && isHttpDocumentUrl(item.documentUrl)
+            ? item.documentUrl
+            : null;
+        const canOpen = openablePath !== null || httpUrl !== null;
+        const copyTarget = openablePath ?? httpUrl;
         const subtitle =
           item.source === "office"
             ? [
@@ -3040,6 +3089,22 @@ function AssistantDeliverablesCard(props: {
                 gt("{count, plural, one {{count} edit} other {{count} edits}}", {
                   count: item.editCount ?? 1,
                 }),
+                item.formulaErrorCount && item.formulaErrorCount > 0
+                  ? gt(
+                      "{count, plural, one {{count} formula error} other {{count} formula errors}}",
+                      {
+                        count: item.formulaErrorCount,
+                      },
+                    )
+                  : null,
+                item.layoutWarningCount && item.layoutWarningCount > 0
+                  ? gt(
+                      "{count, plural, one {{count} layout warning} other {{count} layout warnings}}",
+                      {
+                        count: item.layoutWarningCount,
+                      },
+                    )
+                  : null,
               ]
                 .filter(Boolean)
                 .join(" · ")
@@ -3057,6 +3122,36 @@ function AssistantDeliverablesCard(props: {
             [item.key]: !current[item.key],
           }));
 
+        const menuActions = [
+          ...(canOpen
+            ? [
+                {
+                  id: "open",
+                  title: gt("Open"),
+                  image: "arrow.up.right",
+                },
+              ]
+            : []),
+          ...(copyTarget
+            ? [
+                {
+                  id: "copy-path",
+                  title: httpUrl ? gt("Copy link") : gt("Copy path"),
+                  image: "doc.on.doc",
+                },
+              ]
+            : []),
+          ...(hasSteps
+            ? [
+                {
+                  id: "toggle-history",
+                  title: expanded ? gt("Hide edit history") : gt("View edit history"),
+                  image: "clock.arrow.circlepath",
+                },
+              ]
+            : []),
+        ];
+
         return (
           <View
             key={item.key}
@@ -3067,26 +3162,24 @@ function AssistantDeliverablesCard(props: {
                 accessibilityRole="button"
                 accessibilityState={hasSteps ? { expanded } : undefined}
                 accessibilityLabel={
-                  openablePath
+                  canOpen
                     ? gt("Open {title}", { title: item.title })
                     : `${item.title} · ${subtitle}`
                 }
                 onPress={() => {
-                  if (openablePath) {
-                    props.onOpenWorkspaceFile(openablePath);
+                  if (canOpen) {
+                    openDeliverable(openablePath, httpUrl);
                   } else if (hasSteps) {
                     toggleSteps();
                   }
                 }}
-                className="min-h-9 flex-1 flex-row items-center gap-3 active:opacity-75"
+                className="min-h-10 flex-1 flex-row items-center gap-3 active:opacity-75"
               >
-                <View className="size-9 shrink-0 items-center justify-center rounded-lg bg-subtle">
-                  <SymbolView
-                    name="doc.text"
-                    size={16}
-                    tintColorClassName="accent-foreground-secondary"
-                  />
-                </View>
+                <DeliverableFileBadge
+                  hostKind={item.hostKind}
+                  path={openablePath ?? item.title}
+                  size="md"
+                />
                 <View className="min-w-0 flex-1">
                   <Text numberOfLines={1} className="font-t3-medium text-sm text-foreground">
                     {item.title}
@@ -3100,12 +3193,12 @@ function AssistantDeliverablesCard(props: {
                 </View>
               </Pressable>
 
-              <View className="flex-row items-center gap-1.5">
-                {openablePath ? (
+              <View className="flex-row items-center gap-1">
+                {canOpen ? (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={gt("Open {title}", { title: item.title })}
-                    onPress={() => props.onOpenWorkspaceFile(openablePath)}
+                    onPress={() => openDeliverable(openablePath, httpUrl)}
                     className="rounded-lg border border-border bg-card-alt px-2.5 py-1 active:opacity-70"
                   >
                     <Text className="font-t3-medium text-xs text-foreground">
@@ -3129,6 +3222,33 @@ function AssistantDeliverablesCard(props: {
                       tintColorClassName="accent-foreground-muted"
                     />
                   </Pressable>
+                ) : null}
+                {menuActions.length > 0 ? (
+                  <Menu
+                    actions={menuActions}
+                    onPressAction={({ nativeEvent }) => {
+                      if (nativeEvent.event === "open") {
+                        openDeliverable(openablePath, httpUrl);
+                      } else if (nativeEvent.event === "copy-path" && copyTarget) {
+                        void copyTextWithHaptic(copyTarget);
+                      } else if (nativeEvent.event === "toggle-history") {
+                        toggleSteps();
+                      }
+                    }}
+                  >
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={gt("More actions for {title}", { title: item.title })}
+                      hitSlop={6}
+                      className="min-h-8 min-w-8 items-center justify-center rounded-lg active:opacity-70"
+                    >
+                      <SymbolView
+                        name="ellipsis"
+                        size={14}
+                        tintColorClassName="accent-foreground-muted"
+                      />
+                    </Pressable>
+                  </Menu>
                 ) : null}
               </View>
             </View>
@@ -4328,13 +4448,27 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   );
   const failedRunIds = failedFeedRunIds(props.feed, props.latestRun);
   const terminalAssistantMessageIds = (() => {
-    const terminalIdsByTurn = new Map<RunId, string>();
+    const nonEmptyByTurn = new Map<RunId, string>();
+    const anyByTurn = new Map<RunId, string>();
     for (const entry of props.feed) {
       if (entry.type === "message" && entry.message.role === "assistant" && entry.message.runId) {
-        terminalIdsByTurn.set(entry.message.runId, entry.message.id);
+        anyByTurn.set(entry.message.runId, entry.message.id);
+        if (
+          entry.message.text.trim().length > 0 ||
+          (entry.message.attachments?.length ?? 0) > 0 ||
+          (entry.message.presentedFiles?.length ?? 0) > 0 ||
+          (entry.message.officeChanges?.length ?? 0) > 0 ||
+          (entry.message.turnContentFiles?.length ?? 0) > 0
+        ) {
+          nonEmptyByTurn.set(entry.message.runId, entry.message.id);
+        }
       }
     }
-    return new Set(terminalIdsByTurn.values());
+    const ids = new Set<string>();
+    for (const [turnId, id] of anyByTurn) {
+      ids.add(nonEmptyByTurn.get(turnId) ?? id);
+    }
+    return ids;
   })();
   // An interrupted run unfolds; a run that is no longer latest folds back.
   const [previousLatestRun, setPreviousLatestRun] = useState(props.latestRun);

@@ -64,7 +64,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
     attachment: localAttachment,
   });
   const [nativeOpen, setNativeOpen] = useState(false);
-  const nativeKind = nativeViewerKind(document.kind);
+  const nativeKind = nativeViewerKind(document.kind, params.name);
   const [nativeViewer, setNativeViewer] = useState<"pending" | "open" | "unavailable" | null>(
     nativeKind ? "pending" : null,
   );
@@ -286,6 +286,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
         }
         nativeViewer={nativeViewer}
         nativeError={nativeError}
+        nativePreviewSource={nativeSource}
         onOpenNative={() => {
           setNativeViewer((current) => (current === null ? null : "open"));
           setNativeOpen(true);

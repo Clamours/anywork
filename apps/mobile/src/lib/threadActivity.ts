@@ -3,6 +3,7 @@ import type {
   ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { linkRequestTargetName } from "@t3tools/client-runtime/link-request";
+import { answersBeforeSignOffs } from "@t3tools/client-runtime/turn-fold-replies";
 import { turnItemIsWorkspacePreparation } from "@t3tools/client-runtime/state/turn-item-presentation";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
 import {
@@ -44,12 +45,13 @@ import {
 import {
   extractPresentedDeliverablesFromToolOutput,
   isPresentFilesToolName,
+  isRichDocumentDeliverablePath,
+  presentedDeliverablesEqual,
   type PresentedDeliverableFile,
 } from "@t3tools/shared/deliverables";
 import { resolveT3McpToolPresentation } from "@t3tools/shared/t3McpToolPresentationCopy";
 import type {
   ChatAttachment,
-  MessageId,
   OrchestrationV2Actor,
   OrchestrationV2CreationSource,
   OrchestrationV2ExecutionNode,
@@ -57,6 +59,7 @@ import type {
   OrchestrationV2ProjectedTurnItem,
   OrchestrationV2RunAttempt,
   OrchestrationV2RunStatus,
+  OrchestrationV2ThreadContentChangeEntry,
   OrchestrationV2TurnItem,
   OrchestrationV2UserMessageInputIntent,
   RunAttemptId,
@@ -65,13 +68,20 @@ import type {
   ThreadOfficeDocument,
   TurnItemId,
 } from "@t3tools/contracts";
-import { idleCompactionOf, isCompactionCommandMessage, RunId, ThreadId } from "@t3tools/contracts";
+import {
+  idleCompactionOf,
+  isCompactionCommandMessage,
+  MessageId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import {
   deriveRunOfficeChangesByRunId,
   extractAllOfficeOperationSteps,
   isOfficeMutationSummary,
   officeOperationFromToolName,
   resolveOfficeToolSummary,
+  runOfficeDocumentChangesEqual,
   suppressedProviderOfficeTurnItemIds,
   type CompactOfficeOperationStep,
   type CompactOfficeToolSummary,
@@ -181,6 +191,12 @@ export interface ThreadFeedMessage {
   readonly projectedItem?: OrchestrationV2ProjectedTurnItem;
   readonly officeChanges?: ReadonlyArray<RunOfficeDocumentChange>;
   readonly presentedFiles?: ReadonlyArray<PresentedDeliverableFile>;
+  readonly turnContentFiles?: ReadonlyArray<{
+    readonly path: string;
+    readonly displayPath?: string | undefined;
+    readonly additions?: number | undefined;
+    readonly deletions?: number | undefined;
+  }>;
 }
 
 export interface LocalThreadMessage {
@@ -1097,7 +1113,10 @@ function isEmptyMessage(entry: RawThreadFeedEntry): boolean {
   return (
     entry.type === "message" &&
     entry.message.text.trim().length === 0 &&
-    entry.message.attachments.length === 0
+    entry.message.attachments.length === 0 &&
+    (entry.message.presentedFiles?.length ?? 0) === 0 &&
+    (entry.message.officeChanges?.length ?? 0) === 0 &&
+    (entry.message.turnContentFiles?.length ?? 0) === 0
   );
 }
 
@@ -1342,6 +1361,7 @@ function deriveThreadFeedRunFolds(
   runlessWorkActive: boolean,
   feedFailedRunIds: ReadonlySet<RunId>,
   resolve: MessageResolver,
+  answersBeforeSignOff: ReadonlySet<string>,
 ): ReadonlyMap<string, ThreadFeedRunFold> {
   const terminalAssistantMessageIdByRun = new Map<RunId, string>();
   const retainedAnswerIds = finalAnswerIds(feed);
@@ -1445,6 +1465,7 @@ function deriveThreadFeedRunFolds(
           (entry) =>
             entry.id !== terminalAssistantId &&
             !(entry.type === "message" && retainedAnswerIds.has(entry.message.id)) &&
+            !(entry.type === "message" && answersBeforeSignOff.has(entry.message.id)) &&
             entry.id !== visibleCompactionId &&
             !staysOutOfFold(entry),
         )
@@ -1751,6 +1772,7 @@ function zenAnswerMessageIds(
   start: number,
   answering: boolean,
   answeringRunId: RunId | null,
+  answersBeforeSignOff: ReadonlySet<string>,
 ): ReadonlySet<MessageId> {
   const replies: Array<{ readonly message: ThreadFeedMessage; readonly index: number }> = [];
   const lastReplyByResponse = new Map<string, MessageId>();
@@ -1790,7 +1812,7 @@ function zenAnswerMessageIds(
       .filter(
         ({ message, index }) =>
           keptAnswers.has(message.id) ||
-          (terminal.has(message.id) &&
+          ((terminal.has(message.id) || answersBeforeSignOff.has(message.id)) &&
             index < answeringFrom &&
             (answeringRunId === null || message.runId !== answeringRunId)),
       )
@@ -1879,8 +1901,31 @@ export function deriveThreadFeedPresentation(
   const activeRunId = unsettledRunId(latestRun);
   const zen = toolCallVisibility === "zen";
   const answering = isWorking && latestRun?.turnEnded !== true;
+  const answersBeforeSignOff = answersBeforeSignOffs(
+    feed,
+    (entry) => {
+      if (
+        entry.type === "activity-group" &&
+        entry.activities.every((activity) => activity.projectedItem.item.type === "reasoning")
+      )
+        return "reasoning";
+      if (entry.type !== "message" || entry.message.role !== "assistant") return null;
+      return {
+        id: entry.message.id,
+        message: entry.message,
+        item: entry.message.projectedItem?.item,
+      };
+    },
+    start,
+  );
   const zenAnswerIds = zen
-    ? zenAnswerMessageIds(feed, start, answering, answering ? activeRunId : null)
+    ? zenAnswerMessageIds(
+        feed,
+        start,
+        answering,
+        answering ? activeRunId : null,
+        answersBeforeSignOff,
+      )
     : null;
   for (let index = start; index < feed.length; index += 1) {
     let entry = feed[index]!;
@@ -1945,6 +1990,7 @@ export function deriveThreadFeedPresentation(
         isWorking && runlessWorkActive,
         failedRunIds,
         resolve,
+        answersBeforeSignOff,
       );
   const collapsedEntryIds = new Set<string>();
   for (const fold of foldsByAnchorId.values()) {
@@ -2536,16 +2582,21 @@ function liveToolActivitySummary(
   return compactWorkEntryText(activity.detail ?? activity.summary);
 }
 
+type TurnContentFileSummary = NonNullable<ThreadFeedMessage["turnContentFiles"]>[number];
+
 interface ThreadFeedBuild {
   readonly rows: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
   readonly locale: string | undefined;
   readonly attempts: ReadonlyArray<OrchestrationV2RunAttempt> | undefined;
   readonly nodes: ReadonlyArray<OrchestrationV2ExecutionNode> | undefined;
   readonly officeDocuments: ReadonlyArray<ThreadOfficeDocument> | undefined;
+  readonly threadContentChanges: ReadonlyArray<OrchestrationV2ThreadContentChangeEntry> | undefined;
   readonly foldedAnswerRunIdByMessageId: ReadonlyMap<string, RunId | null>;
   readonly delegatedChildrenByRun: ReadonlyMap<RunId, ReadonlySet<string>>;
   readonly lastAssistantMessageIdByRunId: ReadonlyMap<RunId, MessageId>;
   readonly suppressedOfficeItemIds: ReadonlySet<string>;
+  readonly presentedFilesByRunId: ReadonlyMap<RunId, ReadonlyArray<PresentedDeliverableFile>>;
+  readonly officeChangesByRunId: ReadonlyMap<string, ReadonlyArray<RunOfficeDocumentChange>>;
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   /** Grouping is empty before `row`: the rows before it produced `feed.slice(0, feedLength)`. */
   readonly restarts: ReadonlyArray<{ readonly row: number; readonly feedLength: number }>;
@@ -2615,6 +2666,86 @@ function officeDocumentsEqual(
   });
 }
 
+function presentedFilesMapsEqual(
+  left: ReadonlyMap<RunId, ReadonlyArray<PresentedDeliverableFile>>,
+  right: ReadonlyMap<RunId, ReadonlyArray<PresentedDeliverableFile>>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [runId, files] of left) {
+    if (!presentedDeliverablesEqual(files, right.get(runId))) return false;
+  }
+  return true;
+}
+
+function officeChangesMapsEqual(
+  left: ReadonlyMap<string, ReadonlyArray<RunOfficeDocumentChange>>,
+  right: ReadonlyMap<string, ReadonlyArray<RunOfficeDocumentChange>>,
+): boolean {
+  if (left.size !== right.size) return false;
+  for (const [runId, changes] of left) {
+    if (!runOfficeDocumentChangesEqual(changes, right.get(runId))) return false;
+  }
+  return true;
+}
+
+function threadContentChangesEqual(
+  left: ReadonlyArray<OrchestrationV2ThreadContentChangeEntry> | undefined,
+  right: ReadonlyArray<OrchestrationV2ThreadContentChangeEntry> | undefined,
+): boolean {
+  if (left === right) return true;
+  if (left === undefined || right === undefined || left.length !== right.length) return false;
+  return left.every((entry, index) => {
+    const other = right[index]!;
+    return (
+      entry.id === other.id &&
+      entry.updatedAt === other.updatedAt &&
+      entry.scope === other.scope &&
+      entry.workspaceRelativePath === other.workspaceRelativePath &&
+      entry.localPath === other.localPath &&
+      entry.additions === other.additions &&
+      entry.deletions === other.deletions &&
+      entry.latestRunId === other.latestRunId &&
+      entry.runIds.length === other.runIds.length
+    );
+  });
+}
+
+function buildTurnContentFilesByRunId(
+  entries: ReadonlyArray<OrchestrationV2ThreadContentChangeEntry> | undefined,
+): ReadonlyMap<RunId, ReadonlyArray<TurnContentFileSummary>> {
+  const byRunId = new Map<RunId, Array<TurnContentFileSummary>>();
+  if (!entries || entries.length === 0) return byRunId;
+  for (const entry of entries) {
+    if (entry.source === "checkpoint") continue;
+    const path =
+      entry.scope === "workspace" && entry.workspaceRelativePath
+        ? entry.workspaceRelativePath
+        : entry.localPath;
+    if (!path) continue;
+    const runIds =
+      entry.runIds.length > 0
+        ? entry.runIds
+        : entry.latestRunId !== null
+          ? [entry.latestRunId]
+          : [];
+    for (const runId of runIds) {
+      let bucket = byRunId.get(runId);
+      if (!bucket) {
+        bucket = [];
+        byRunId.set(runId, bucket);
+      }
+      if (!bucket.some((existing) => existing.path === path)) {
+        bucket.push({
+          path,
+          ...(entry.additions !== undefined ? { additions: entry.additions } : {}),
+          ...(entry.deletions !== undefined ? { deletions: entry.deletions } : {}),
+        });
+      }
+    }
+  }
+  return byRunId;
+}
+
 export function buildThreadFeed(
   visibleTurnItems: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
   options?: {
@@ -2622,6 +2753,7 @@ export function buildThreadFeed(
     readonly attempts?: ReadonlyArray<OrchestrationV2RunAttempt>;
     readonly nodes?: ReadonlyArray<OrchestrationV2ExecutionNode>;
     readonly officeDocuments?: ReadonlyArray<ThreadOfficeDocument>;
+    readonly threadContentChanges?: ReadonlyArray<OrchestrationV2ThreadContentChangeEntry>;
     readonly cache?: ThreadFeedCache;
     readonly resolve?: MessageResolver;
     /** Keys the caches; text comes from `resolve`. */
@@ -2656,25 +2788,31 @@ export function buildThreadFeed(
   // An answer that started a later run stays a normal message at that run's position.
   const foldedAnswerRunIdByMessageId = new Map<string, RunId | null>();
   const delegatedChildrenByRun = new Map<RunId, Set<string>>();
-  const lastAssistantMessageIdByRunId = new Map<RunId, MessageId>();
+  const lastNonEmptyAssistantMessageIdByRunId = new Map<RunId, MessageId>();
+  const lastAnyAssistantMessageIdByRunId = new Map<RunId, MessageId>();
+  const lastRunTimestampByRunId = new Map<RunId, string>();
+  const lastRunSourceThreadIdByRunId = new Map<RunId, ThreadId>();
   const officeToolChangeItems: Array<OfficeToolChangeItemInput> = [];
   const officeDedupInputs: Array<OfficeDedupTurnItemInput> = [];
   const presentedFilesByRunId = new Map<RunId, Array<PresentedDeliverableFile>>();
   const seenPresentedKeysByRunId = new Map<RunId, Set<string>>();
   for (const row of visibleTurnItems) {
     const item = row.item;
+    if (item.runId !== null) {
+      lastRunTimestampByRunId.set(item.runId, DateTime.formatIso(item.updatedAt ?? item.startedAt));
+      lastRunSourceThreadIdByRunId.set(item.runId, row.sourceThreadId);
+    }
     if (item.type === "user_input_request" && item.questionAnswer) {
       foldedAnswerRunIdByMessageId.set(`async-answer:${item.questionAnswer.requestId}`, item.runId);
     } else if (item.type === "subagent" && item.origin === "app_owned" && item.runId !== null) {
       const children = delegatedChildrenByRun.get(item.runId) ?? new Set<string>();
       children.add(item.subagentId);
       delegatedChildrenByRun.set(item.runId, children);
-    } else if (
-      item.type === "assistant_message" &&
-      item.runId !== null &&
-      item.text.trim().length > 0
-    ) {
-      lastAssistantMessageIdByRunId.set(item.runId, item.messageId);
+    } else if (item.type === "assistant_message" && item.runId !== null) {
+      lastAnyAssistantMessageIdByRunId.set(item.runId, item.messageId);
+      if (item.text.trim().length > 0 || (item.attachments?.length ?? 0) > 0) {
+        lastNonEmptyAssistantMessageIdByRunId.set(item.runId, item.messageId);
+      }
     } else if (
       item.type === "dynamic_tool" &&
       item.toolName &&
@@ -2726,11 +2864,16 @@ export function buildThreadFeed(
       }
     }
   }
+  const lastAssistantMessageIdByRunId = new Map<RunId, MessageId>(lastAnyAssistantMessageIdByRunId);
+  for (const [runId, messageId] of lastNonEmptyAssistantMessageIdByRunId) {
+    lastAssistantMessageIdByRunId.set(runId, messageId);
+  }
   const suppressedOfficeItemIds = suppressedProviderOfficeTurnItemIds(officeDedupInputs);
   const officeChangesByRunId = deriveRunOfficeChangesByRunId(
     officeToolChangeItems,
     options?.officeDocuments,
   );
+  const turnContentFilesByRunId = buildTurnContentFilesByRunId(options?.threadContentChanges);
 
   const cache = options?.cache;
   const previous = cache?.feedBuild ?? null;
@@ -2742,10 +2885,13 @@ export function buildThreadFeed(
     previous.attempts === options?.attempts &&
     previous.nodes === options?.nodes &&
     officeDocumentsEqual(previous.officeDocuments, options?.officeDocuments) &&
+    threadContentChangesEqual(previous.threadContentChanges, options?.threadContentChanges) &&
     mapsEqual(previous.foldedAnswerRunIdByMessageId, foldedAnswerRunIdByMessageId) &&
     mapsEqual(previous.lastAssistantMessageIdByRunId, lastAssistantMessageIdByRunId) &&
     setMapsEqual(previous.delegatedChildrenByRun, delegatedChildrenByRun) &&
-    setsEqual(previous.suppressedOfficeItemIds, suppressedOfficeItemIds)
+    setsEqual(previous.suppressedOfficeItemIds, suppressedOfficeItemIds) &&
+    presentedFilesMapsEqual(previous.presentedFilesByRunId, presentedFilesByRunId) &&
+    officeChangesMapsEqual(previous.officeChangesByRunId, officeChangesByRunId)
   ) {
     const firstChanged = firstChangedIndex(previous.rows, visibleTurnItems);
     restartIndex = previous.restarts.length - 1;
@@ -2957,31 +3103,130 @@ export function buildThreadFeed(
     if (insertionIndex === -1) entries.push(entry);
     else entries.splice(insertionIndex, 0, entry);
   }
-  const grouped = groupAdjacentActivities(
-    entries.map((entry) => {
-      if (entry.type !== "message" || entry.message.role !== "assistant") return entry;
+  const attachedDeliverableRunIds = new Set<RunId>();
+  const enrichedEntries: RawThreadFeedEntry[] = [];
+  const enrichedEntryRows: number[] = [];
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]!;
+    const rowIdx = entryRows[i]!;
+    if (entry.type === "message" && entry.message.role === "assistant") {
       const runId = entry.message.runId;
       const isLastAssistantForRun =
         runId !== null && lastAssistantMessageIdByRunId.get(runId) === entry.message.id;
       const officeChanges = isLastAssistantForRun ? officeChangesByRunId.get(runId) : undefined;
       const presentedFiles = isLastAssistantForRun ? presentedFilesByRunId.get(runId) : undefined;
-      if (!officeChanges && !presentedFiles) return entry;
-      return {
-        ...entry,
-        message: {
-          ...entry.message,
-          ...(officeChanges && officeChanges.length > 0 ? { officeChanges } : {}),
-          ...(presentedFiles && presentedFiles.length > 0 ? { presentedFiles } : {}),
-        },
-      };
-    }),
+      const turnContentFiles = isLastAssistantForRun
+        ? turnContentFilesByRunId.get(runId)
+        : undefined;
+      if (isLastAssistantForRun && runId !== null) {
+        attachedDeliverableRunIds.add(runId);
+      }
+      if (officeChanges || presentedFiles || turnContentFiles) {
+        enrichedEntries.push({
+          ...entry,
+          message: {
+            ...entry.message,
+            ...(officeChanges && officeChanges.length > 0 ? { officeChanges } : {}),
+            ...(presentedFiles && presentedFiles.length > 0 ? { presentedFiles } : {}),
+            ...(turnContentFiles && turnContentFiles.length > 0 ? { turnContentFiles } : {}),
+          },
+        });
+        enrichedEntryRows.push(rowIdx);
+        continue;
+      }
+    }
+    enrichedEntries.push(entry);
+    enrichedEntryRows.push(rowIdx);
+  }
+  // If a run presented files or mutated Office/rich documents without emitting an assistant message,
+  // synthesize a terminal assistant entry after that run's last item so deliverable cards still appear.
+  const deliverableOnlyRunIds = new Set<RunId>();
+  for (const [runId, files] of presentedFilesByRunId) {
+    if (files.length > 0 && !lastAssistantMessageIdByRunId.has(runId)) {
+      deliverableOnlyRunIds.add(runId);
+    }
+  }
+  for (const [rawRunId, changes] of officeChangesByRunId) {
+    const officeRunId = RunId.make(rawRunId);
+    if (changes.length > 0 && !lastAssistantMessageIdByRunId.has(officeRunId)) {
+      deliverableOnlyRunIds.add(officeRunId);
+    }
+  }
+  for (const [runId, files] of turnContentFilesByRunId) {
+    if (
+      files.some((file) => isRichDocumentDeliverablePath(file.path)) &&
+      !lastAssistantMessageIdByRunId.has(runId)
+    ) {
+      deliverableOnlyRunIds.add(runId);
+    }
+  }
+  if (deliverableOnlyRunIds.size > 0) {
+    const finalEntries: RawThreadFeedEntry[] = [];
+    const finalEntryRows: number[] = [];
+    const lastEntryIndexByRunId = new Map<RunId, number>();
+    for (let i = 0; i < enrichedEntries.length; i += 1) {
+      const candidate = enrichedEntries[i]!;
+      const runId = candidate.type === "message" ? candidate.message.runId : candidate.runId;
+      if (runId !== null && deliverableOnlyRunIds.has(runId)) {
+        lastEntryIndexByRunId.set(runId, i);
+      }
+    }
+    for (let i = 0; i < enrichedEntries.length; i += 1) {
+      const entry = enrichedEntries[i]!;
+      const rowIdx = enrichedEntryRows[i]!;
+      finalEntries.push(entry);
+      finalEntryRows.push(rowIdx);
+      const runId = entry.type === "message" ? entry.message.runId : entry.runId;
+      if (
+        runId !== null &&
+        deliverableOnlyRunIds.has(runId) &&
+        !attachedDeliverableRunIds.has(runId) &&
+        lastEntryIndexByRunId.get(runId) === i
+      ) {
+        attachedDeliverableRunIds.add(runId);
+        const officeChanges = officeChangesByRunId.get(runId);
+        const presentedFiles = presentedFilesByRunId.get(runId);
+        const turnContentFiles = turnContentFilesByRunId.get(runId);
+        const createdAt = lastRunTimestampByRunId.get(runId) ?? entry.createdAt;
+        const messageId = MessageId.make(`deliverables:${runId}`);
+        finalEntries.push({
+          type: "message",
+          id: messageId,
+          createdAt,
+          message: {
+            id: messageId,
+            role: "assistant",
+            text: "",
+            attachments: [],
+            runId,
+            streaming: false,
+            visibility: "local",
+            sourceThreadId:
+              lastRunSourceThreadIdByRunId.get(runId) ?? ThreadId.make("deliverables"),
+            createdAt,
+            updatedAt: createdAt,
+            ...(officeChanges && officeChanges.length > 0 ? { officeChanges } : {}),
+            ...(presentedFiles && presentedFiles.length > 0 ? { presentedFiles } : {}),
+            ...(turnContentFiles && turnContentFiles.length > 0 ? { turnContentFiles } : {}),
+          },
+        });
+        finalEntryRows.push(rowIdx);
+      }
+    }
+    enrichedEntries.length = 0;
+    enrichedEntries.push(...finalEntries);
+    enrichedEntryRows.length = 0;
+    enrichedEntryRows.push(...finalEntryRows);
+  }
+  const grouped = groupAdjacentActivities(
+    enrichedEntries,
     delegatedChildrenByRun,
     // Anchored messages shift entries away from their rows; such a build is not reused.
     anchoredMessages.length > 0
       ? undefined
       : (entryIndex, groupedLength) =>
           restarts.push({
-            row: entryRows[entryIndex]! + 1,
+            row: enrichedEntryRows[entryIndex]! + 1,
             feedLength: prefix.length + groupedLength,
           }),
   );
@@ -2996,10 +3241,13 @@ export function buildThreadFeed(
             attempts: options?.attempts,
             nodes: options?.nodes,
             officeDocuments: options?.officeDocuments,
+            threadContentChanges: options?.threadContentChanges,
             foldedAnswerRunIdByMessageId,
             delegatedChildrenByRun,
             lastAssistantMessageIdByRunId,
             suppressedOfficeItemIds,
+            presentedFilesByRunId,
+            officeChangesByRunId,
             feed,
             restarts,
           };

@@ -15,6 +15,7 @@ import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { EnvironmentId, type ProjectReadFileResult, ThreadId } from "@t3tools/contracts";
 import { videoMimeType } from "@t3tools/shared/video";
 import {
+  hostPreviewMimeTypeFromExtension,
   isWorkspaceBrowserPreviewPath,
   isWorkspaceImagePreviewPath,
   mediaMimeTypeFromExtension,
@@ -249,6 +250,7 @@ function FileContent(props: {
   readonly onRetryPreview: () => void;
   readonly videoSource: MediaVideoPreviewSource | null;
   readonly mediaSource?: MediaActionsSource;
+  readonly officeNativeSource?: FilePreviewSource | null;
   readonly resolveVideoUri: () => Promise<string | null>;
   readonly fileContents: string | null;
   readonly fileError: string | null;
@@ -292,6 +294,7 @@ function FileContent(props: {
       <MobileOfficeFilePreview
         uri={props.previewUri}
         name={basename(props.relativePath)}
+        nativePreviewSource={props.officeNativeSource}
         onRetry={props.onRetryPreview}
       />
     );
@@ -933,6 +936,35 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             onPress: () => copyTextWithHaptic(fileData.contents),
           } as const)
         : null,
+      isOfficeFile && previewUri !== null
+        ? ({
+            id: "open-office-native",
+            title: Platform.OS === "ios" ? gt("Quick Look") : gt("Open in app"),
+            icon: Platform.OS === "ios" ? "eye" : "arrow.up.right",
+            inline: false,
+            onPress: () =>
+              setFullScreenPreview(
+                environmentId !== null && assetPreview.resource !== null
+                  ? {
+                      kind: "document",
+                      environmentId,
+                      resource: assetPreview.resource,
+                      name: basename(relativePath),
+                      mimeType:
+                        hostPreviewMimeTypeFromExtension(relativePath) ??
+                        "application/octet-stream",
+                    }
+                  : {
+                      kind: "document",
+                      uri: previewUri,
+                      name: basename(relativePath),
+                      mimeType:
+                        hostPreviewMimeTypeFromExtension(relativePath) ??
+                        "application/octet-stream",
+                    },
+              ),
+          } as const)
+        : null,
       isPdfFile({ name: relativePath }) && previewUri !== null
         ? ({
             id: "open-pdf",
@@ -1100,6 +1132,26 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
           onRetryPreview={handleRetryPreview}
           videoSource={videoSource}
           mediaSource={mediaSource}
+          officeNativeSource={
+            isOfficeFile && previewUri !== null
+              ? environmentId !== null && assetPreview.resource !== null
+                ? {
+                    kind: "document",
+                    environmentId,
+                    resource: assetPreview.resource,
+                    name: basename(relativePath),
+                    mimeType:
+                      hostPreviewMimeTypeFromExtension(relativePath) ?? "application/octet-stream",
+                  }
+                : {
+                    kind: "document",
+                    uri: previewUri,
+                    name: basename(relativePath),
+                    mimeType:
+                      hostPreviewMimeTypeFromExtension(relativePath) ?? "application/octet-stream",
+                  }
+              : null
+          }
           resolveVideoUri={assetPreview.refresh}
           fileContents={fileData?.contents ?? null}
           fileError={fileQuery.error}

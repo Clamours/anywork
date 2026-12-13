@@ -1,4 +1,4 @@
-import { useGT } from "gt-react-native";
+import { useGT, useMessages } from "gt-react-native";
 
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction, AppBarMenu } from "../../components/ui/AppBar.types";
@@ -8,7 +8,7 @@ import {
 } from "../layout/AdaptiveWorkspaceLayout";
 import type { ThreadInspectorMode } from "./thread-inspector-navigation";
 import { useWorkspaceBackNavigation } from "../layout/workspace/useAndroidWorkspaceNavigation";
-import type { ThreadGitControlsProps } from "./ThreadGitControls";
+import { threadTerminalMenu, type ThreadGitControlsProps } from "./ThreadGitControls";
 
 export function ThreadHeader(props: {
   readonly title: string;
@@ -19,12 +19,17 @@ export function ThreadHeader(props: {
   readonly hasThreadCwd: boolean;
   readonly inspectorMode: ThreadInspectorMode | null;
   readonly onOpenFilesInspector: () => void;
+  readonly deliverableCount?: number | undefined;
+  readonly deliverablesOpen?: boolean | undefined;
+  readonly onOpenDeliverables?: (() => void) | undefined;
   readonly onOpenBotInspector?: (() => void) | undefined;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const goBack = useWorkspaceBackNavigation();
   const { toggleAuxiliaryPane, startNewTask } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
+  const terminalMenu = threadTerminalMenu(props.gitControls, m);
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = [
     ...(props.onOpenBotInspector
@@ -34,6 +39,19 @@ export function ThreadHeader(props: {
             icon: "slider.horizontal.3" as const,
             separateBackground: false,
             onPress: props.onOpenBotInspector,
+          },
+        ]
+      : []),
+    ...(props.onOpenDeliverables && (props.deliverableCount ?? 0) > 0
+      ? [
+          {
+            accessibilityLabel: gt("Deliverables ({count})", {
+              count: props.deliverableCount ?? 0,
+            }),
+            icon: "doc.richtext" as const,
+            selected: props.deliverablesOpen === true,
+            separateBackground: false,
+            onPress: props.onOpenDeliverables,
           },
         ]
       : []),
@@ -50,8 +68,8 @@ export function ThreadHeader(props: {
         ]
       : []),
   ];
-  // AnyWork omits Git diff/branch and terminal menus from the mobile thread header.
-  const menus: AppBarMenu[] = [];
+  // AnyWork omits the Git diff/branch menu from the mobile thread header.
+  const menus: AppBarMenu[] = terminalMenu === null ? [] : [terminalMenu];
 
   return (
     <AppBar

@@ -51,19 +51,6 @@ const DEVELOPMENT_ASSETS = {
   androidNotificationColor: "#00639B",
 } as const;
 
-const PREVIEW_ASSETS = {
-  appIcon: fromRepoRoot(BRAND_ASSET_PATHS.nightlyIosIconPng),
-  iosIcon: fromRepoRoot(BRAND_ASSET_PATHS.nightlyIconComposerProject),
-  splashIcon: fromRepoRoot(BRAND_ASSET_PATHS.nightlyIosIconPng),
-  androidAdaptiveForeground,
-  androidAdaptiveBackgroundColor: "#111533",
-  androidAdaptiveBackgroundImage: "./assets/android-icon-background-nightly.png",
-  androidSplashIcon: "./assets/android-splash-icon-nightly.png",
-  androidMonochromeIcon: "./assets/android-icon-mark.png",
-  androidNotificationIcon: "./assets/android-notification-icon.png",
-  androidNotificationColor: "#7565C7",
-} as const;
-
 const RELEASE_ASSETS = {
   appIcon: fromRepoRoot(BRAND_ASSET_PATHS.productionIosIconPng),
   iosIcon: fromRepoRoot(BRAND_ASSET_PATHS.productionIconComposerProject),
@@ -83,7 +70,6 @@ const VARIANT_CONFIG = {
     scheme: "anywork-dev",
     iosBundleIdentifier: "im.anywork.mobile.dev",
     androidPackage: "im.anywork.mobile.dev",
-    relyingParty: "clerk.anywork.im",
     assets: DEVELOPMENT_ASSETS,
   },
   preview: {
@@ -91,15 +77,13 @@ const VARIANT_CONFIG = {
     scheme: "anywork-preview",
     iosBundleIdentifier: "im.anywork.mobile.preview",
     androidPackage: "im.anywork.mobile.preview",
-    relyingParty: "clerk.anywork.im",
-    assets: PREVIEW_ASSETS,
+    assets: DEVELOPMENT_ASSETS,
   },
   production: {
     appName: "AnyWork",
     scheme: "anywork",
     iosBundleIdentifier: "im.anywork.mobile",
     androidPackage: "im.anywork.mobile",
-    relyingParty: "clerk.anywork.im",
     assets: RELEASE_ASSETS,
   },
 } as const;
@@ -247,7 +231,7 @@ const config: ExpoConfig = {
   userInterfaceStyle: "automatic",
   updates: {
     enabled: repoEnv.ANYWORK_MOBILE_UPDATES_ENABLED !== "0",
-    url: "https://u.expo.dev/d763fcb8-d37c-41ea-a773-b54a0ab4a454",
+    url: "https://u.expo.dev/aff9290a-9294-4bde-a34c-afafa02ba34a",
     checkAutomatically: "ON_LOAD",
     fallbackToCacheTimeout: 0,
   },
@@ -257,12 +241,8 @@ const config: ExpoConfig = {
     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",
     bundleIdentifier: iosBundleIdentifier,
     // Avoid Personal Team fallback: it cannot sign App Groups, Apple sign-in or push entitlements.
-    appleTeamId: repoEnv.ANYWORK_APPLE_TEAM_ID?.trim() || "YOUR_APPLE_TEAM_ID",
-    associatedDomains: [
-      `applinks:${variant.relyingParty}`,
-      `webcredentials:${variant.relyingParty}`,
-      `applinks:${HOSTED_APP_HOST}`,
-    ],
+    appleTeamId: repoEnv.ANYWORK_APPLE_TEAM_ID?.trim() || "2JX33U8T8T",
+    associatedDomains: [`applinks:${HOSTED_APP_HOST}`],
     entitlements: {
       "keychain-access-groups": [`$(AppIdentifierPrefix)${variant.iosBundleIdentifier}`],
     },
@@ -467,30 +447,27 @@ const config: ExpoConfig = {
     secretsFeatureEnabled: ["1", "true"].includes(
       process.env.ANYWORK_FEATURE_SECRETS?.trim().toLowerCase() ?? "",
     ),
+    botsFeatureEnabled: (() => {
+      const normalized = process.env.ANYWORK_FEATURE_BOTS?.trim().toLowerCase() ?? "";
+      if (normalized === "1" || normalized === "true") return true;
+      if (normalized === "0" || normalized === "false") return false;
+      return APP_VARIANT === "development";
+    })(),
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
     relay: {
       url: repoEnv.ANYWORK_RELAY_URL?.trim() || null,
     },
-    clerk: {
-      publishableKey: repoEnv.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY ?? null,
-      jwtTemplate: repoEnv.EXPO_PUBLIC_CLERK_JWT_TEMPLATE ?? null,
-    },
-    // Clerk reads these exact names at prebuild. Omit unset values: manifest null becomes truthy {}.
-    EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID: repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID,
-    EXPO_PUBLIC_CLERK_GOOGLE_IOS_CLIENT_ID: repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_IOS_CLIENT_ID,
-    EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID: repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID,
-    EXPO_PUBLIC_CLERK_GOOGLE_IOS_URL_SCHEME: repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_IOS_URL_SCHEME,
     observability: {
       tracesUrl: repoEnv.EXPO_PUBLIC_OTLP_TRACES_URL ?? "https://api.axiom.co/v1/traces",
       tracesDataset: repoEnv.EXPO_PUBLIC_OTLP_TRACES_DATASET ?? null,
       tracesToken: repoEnv.EXPO_PUBLIC_OTLP_TRACES_TOKEN ?? null,
     },
     eas: {
-      projectId: "d763fcb8-d37c-41ea-a773-b54a0ab4a454",
+      projectId: "aff9290a-9294-4bde-a34c-afafa02ba34a",
       observe: { endpointUrl: observeEndpointUrl },
     },
   },
-  owner: "anywork",
+  owner: "clamours",
   experiments: {
     // Metro only runs babel-plugin-react-compiler when this is set; see src/reactCompilerCoverage.test.ts.
     reactCompiler: true,

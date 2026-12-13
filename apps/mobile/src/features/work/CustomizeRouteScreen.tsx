@@ -1,29 +1,70 @@
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { StackActions, type StaticScreenProps, useNavigation } from "@react-navigation/native";
 import {
+  applySkillGroups,
+  buildInstallSkillPrompt,
   filterCustomizeSkills,
+  formatExclusiveSkillGroupKey,
+  formatSharedSkillGroupKey,
   humanizeSkillDisplayName,
+  INSTALL_SKILL_SLUG,
   normalizeCustomizeTab,
   reconcileCustomizeSkills,
+  resolveManagedSkillSourceKind,
+  resolveSkillLaunchModelSelection,
+  SKILL_GROUP_AUTO_COLLAPSE_THRESHOLD,
   type CustomizeTab,
+  type SkillScopeFilter,
 } from "@t3tools/client-runtime/customize-skills";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  dedupeRegistryAgainstCatalog,
+  expandUrlTemplate,
+  formatCommandPreview,
+  formatCompactStarCount,
+  hasUnresolvedTemplateVariable,
+  initialFieldValues,
+  matchInstalledCatalogConnector,
+  matchInstalledRegistryConnector,
+  OFFICIAL_REGISTRY_MIN_QUERY_CHARS,
+  primaryRegistryDocsUrl,
+  slugifyConnectorId,
+  splitFieldValues,
+  stripBearerPrefix,
+  suggestRegistryConnectorId,
+  unicodeCharLength,
+} from "@t3tools/client-runtime/mcp-registry";
 import { resolveProviderInstanceDisplayName } from "@t3tools/client-runtime/state/provider-instance-display";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
 import {
   DEFAULT_SERVER_SETTINGS,
   type DiscoveredLocalMcpConnector,
   type EnvironmentId,
+  type ManagedSkillScope,
   type ManagedSkillSummary,
+  type McpConnectorAuthMode,
   type McpConnectorCatalogEntry,
   type McpConnectorId,
+  type McpConnectorUpsertInput,
   type McpConnectorView,
   type McpLocalConfigSource,
+  type McpRegistryInstallOption,
+  type McpRegistrySearchWarning,
+  type McpRegistryServerEntry,
+  type McpRegistrySource,
+  type McpRegistryTransportFilter,
+  type McpRegistryTrustTier,
   type PluginId,
   type PluginPackageView,
+  type ProviderInstanceId,
 } from "@t3tools/contracts";
-import { useGT } from "gt-react-native";
-import { useState, type ReactNode } from "react";
+import * as Clipboard from "expo-clipboard";
+import { useGT, useLocale } from "gt-react-native";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView as HorizontalScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useResolveClassNames } from "uniwind";
@@ -59,11 +100,21 @@ import { pluginsEnvironment } from "../../state/plugins";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { createNewTaskDraft, setComposerDraftText } from "../../state/use-composer-drafts";
+import {
+  createNewTaskDraft,
+  setComposerDraftText,
+  updateComposerDraftSettings,
+  useStickyComposerModelSelection,
+} from "../../state/use-composer-drafts";
 import { useWorkspaceState } from "../../state/workspace";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
+import { ConnectorTileIcon } from "./ConnectorTileIcon";
 import { isMobileScratchProject } from "./mobileWorkModel";
 import { SkillTileIcon } from "./SkillTileIcon";
+
+const MOBILE_COLLAPSED_BUILTIN_COUNT = 8;
+const MOBILE_REGISTRY_PAGE_LIMIT = 24;
+const MOBILE_COMMUNITY_SUGGESTIONS = ["filesystem", "postgres", "playwright", "firecrawl"] as const;
 
 export type CustomizeRouteParams = {
   readonly tab?: string;
@@ -240,6 +291,7 @@ function CustomizeEnvironmentBody(props: {
     onNavigateToItem,
   } = props;
   const gt = useGT();
+  const locale = useLocale();
   const projects = useProjects();
   const serverConfig = useEnvironmentServerConfig(environmentId);
   const selectDetail = useSelectWorkspaceDetail();
@@ -253,6 +305,20 @@ function CustomizeEnvironmentBody(props: {
   const [oauthCallbackConnector, setOauthCallbackConnector] = useState<McpConnectorView | null>(
     null,
   );
+  const [oauthDeviceFlow, setOauthDeviceFlow] = useState<{
+    readonly connector: McpConnectorView;
+    readonly flowId: string;
+    readonly authorizationUrl: string;
+    readonly verificationUri: string;
+    readonly userCode: string;
+    readonly waiting: boolean;
+    readonly errorMessage?: string;
+  } | null>(null);
+  const [copiedDeviceCode, setCopiedDeviceCode] = useState(false);
+  const activeDeviceFlowRef = useRef<{
+    readonly connectorId: McpConnectorId;
+    readonly flowId: string;
+  } | null>(null);
   const [oauthCallbackUrl, setOauthCallbackUrl] = useState("");
   const [localImportOpen, setLocalImportOpen] = useState(false);
   const [scanningLocal, setScanningLocal] = useState(false);
@@ -262,6 +328,10 @@ function CustomizeEnvironmentBody(props: {
   const [selectedLocalKeys, setSelectedLocalKeys] = useState<ReadonlyArray<string>>([]);
   const [localImportEnabled, setLocalImportEnabled] = useState(true);
   const [localImportOverwrite, setLocalImportOverwrite] = useState(false);
+  const [installSkillSheetOpen, setInstallSkillSheetOpen] = useState(false);
+  const [installSkillSource, setInstallSkillSource] = useState("");
+  const [installSkillScope, setInstallSkillScope] = useState<ManagedSkillScope>("personal");
+  const [installSkillProjectId, setInstallSkillProjectId] = useState<string>("");
 
   const envProjects = projects
     .filter(
@@ -289,7 +359,13 @@ function CustomizeEnvironmentBody(props: {
     pluginsEnvironment.listPackages({ environmentId, input: { spaceRoots } }),
   );
   const skillsQuery = useEnvironmentQuery(
-    pluginsEnvironment.listSkills({ environmentId, input: { spaceRoots } }),
+    pluginsEnvironment.listSkills({
+      environmentId,
+      input: {
+        spaceRoots,
+        ...(locale ? { locale } : {}),
+      },
+    }),
   );
 
   const canManageConnectors =
@@ -323,6 +399,14 @@ function CustomizeEnvironmentBody(props: {
     pluginsEnvironment.startConnectorOAuth,
     "start MCP connector OAuth",
   );
+  const waitOAuth = useAtomCommand(pluginsEnvironment.waitConnectorOAuth, {
+    label: "wait for MCP connector OAuth",
+    reportFailure: false,
+  });
+  const cancelOAuth = useAtomCommand(
+    pluginsEnvironment.cancelConnectorOAuth,
+    "cancel MCP connector OAuth",
+  );
   const completeOAuth = useAtomCommand(
     pluginsEnvironment.completeConnectorOAuth,
     "complete MCP connector OAuth",
@@ -335,10 +419,44 @@ function CustomizeEnvironmentBody(props: {
     pluginsEnvironment.discoverLocalConnectors,
     "scan local CLI MCP configs",
   );
+  const atomRegistry = useContext(RegistryContext);
   const importLocalConnectors = useAtomCommand(
     pluginsEnvironment.importLocalConnectors,
     "import local CLI MCP servers",
   );
+  const searchRegistryConnectors = useAtomCommand(pluginsEnvironment.searchRegistryConnectors, {
+    label: "search MCP marketplace",
+    reportFailure: false,
+  });
+
+  const [marketplaceSource, setMarketplaceSource] = useState<McpRegistrySource>("github");
+  const [transportFilter, setTransportFilter] = useState<McpRegistryTransportFilter>("all");
+  const [showAllBuiltin, setShowAllBuiltin] = useState(false);
+  const [registryEntries, setRegistryEntries] = useState<ReadonlyArray<McpRegistryServerEntry>>([]);
+  const [registryNextCursor, setRegistryNextCursor] = useState<string | undefined>(undefined);
+  const [registryTotalCount, setRegistryTotalCount] = useState<number | undefined>(undefined);
+  const [registryWarning, setRegistryWarning] = useState<McpRegistrySearchWarning | undefined>(
+    undefined,
+  );
+  const [registryStale, setRegistryStale] = useState(false);
+  const [registryError, setRegistryError] = useState(false);
+  const [registryLoading, setRegistryLoading] = useState(false);
+  const [registryLoadingMore, setRegistryLoadingMore] = useState(false);
+  const [registryHasFetched, setRegistryHasFetched] = useState(false);
+  const registryRequestIdRef = useRef(0);
+
+  const [pendingRegistryEntry, setPendingRegistryEntry] = useState<McpRegistryServerEntry | null>(
+    null,
+  );
+  const [pendingOptionIndex, setPendingOptionIndex] = useState(0);
+  const [pendingConnName, setPendingConnName] = useState("");
+  const [pendingConnId, setPendingConnId] = useState("");
+  const [pendingAuthMode, setPendingAuthMode] = useState<McpConnectorAuthMode>("oauth");
+  const [pendingBearerToken, setPendingBearerToken] = useState("");
+  const [pendingUrlVars, setPendingUrlVars] = useState<Record<string, string>>({});
+  const [pendingHeaderValues, setPendingHeaderValues] = useState<Record<string, string>>({});
+  const [pendingEnvValues, setPendingEnvValues] = useState<Record<string, string>>({});
+  const [savingRegistryEntry, setSavingRegistryEntry] = useState(false);
 
   const setPackageEnabled = useAtomCommand(
     pluginsEnvironment.setPackageEnabled,
@@ -355,27 +473,386 @@ function CustomizeEnvironmentBody(props: {
 
   const setSkillEnabled = useAtomCommand(pluginsEnvironment.setSkillEnabled, "toggle skill");
   const deleteSkill = useAtomCommand(pluginsEnvironment.deleteSkill, "delete skill");
+  const [skillGroupExpandedOverrides, setSkillGroupExpandedOverrides] = useState<
+    Readonly<Record<string, boolean>>
+  >({});
 
   const connectors = connectorsQuery.data?.connectors ?? [];
   const catalog = connectorsQuery.data?.catalog ?? [];
   const packages = packagesQuery.data?.packages ?? [];
   const managedSkills = skillsQuery.data?.skills ?? [];
+  const skillGroups = skillsQuery.data?.skillGroups ?? null;
+  const skillGroupsPending = skillsQuery.data?.skillGroupsPending === true;
+  const refreshSkills = skillsQuery.refresh;
 
-  const configuredIds = new Set<string>(connectors.map((c) => c.id));
-  const query = searchQuery.trim().toLowerCase();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes once background server-side skill grouping finishes while Skills is visible
+  useEffect(() => {
+    if (section !== "skills" || !skillGroupsPending || skillsQuery.isPending) return;
+    const timer = setInterval(() => {
+      refreshSkills();
+    }, 2_500);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [section, skillGroupsPending, skillsQuery.isPending, refreshSkills]);
+
+  const trimmedSearchQuery = searchQuery.trim();
+  const query = trimmedSearchQuery.toLowerCase();
+  const searchCharCount = unicodeCharLength(trimmedSearchQuery);
+  const officialNeedsMoreChars =
+    marketplaceSource === "official" &&
+    searchCharCount > 0 &&
+    searchCharCount < OFFICIAL_REGISTRY_MIN_QUERY_CHARS;
+  const officialAwaitingQuery = marketplaceSource === "official" && searchCharCount === 0;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- manages debounced timer for remote MCP registry query and clears it on unmount
+  useEffect(() => {
+    if (section !== "connectors") return;
+    if (marketplaceSource === "official" && searchCharCount < OFFICIAL_REGISTRY_MIN_QUERY_CHARS) {
+      return;
+    }
+    const requestId = ++registryRequestIdRef.current;
+    const delayMs = trimmedSearchQuery.length === 0 ? 0 : 300;
+    const timer = setTimeout(() => {
+      setRegistryLoading(true);
+      setRegistryError(false);
+      void runAtomCommand(
+        atomRegistry,
+        pluginsEnvironment.searchRegistryConnectors,
+        {
+          environmentId,
+          input: {
+            source: marketplaceSource,
+            ...(trimmedSearchQuery.length > 0 ? { query: trimmedSearchQuery } : {}),
+            transport: transportFilter,
+            limit: MOBILE_REGISTRY_PAGE_LIMIT,
+          },
+        },
+        { label: "search MCP marketplace", reportFailure: false },
+      ).then((result) => {
+        if (registryRequestIdRef.current !== requestId) return;
+        setRegistryLoading(false);
+        setRegistryHasFetched(true);
+        if (result._tag === "Success") {
+          setRegistryEntries(result.value.entries);
+          setRegistryNextCursor(result.value.nextCursor);
+          setRegistryTotalCount(result.value.totalCount);
+          setRegistryWarning(result.value.warning);
+          setRegistryStale(result.value.stale === true);
+          setRegistryError(false);
+        } else {
+          setRegistryEntries([]);
+          setRegistryNextCursor(undefined);
+          setRegistryTotalCount(undefined);
+          setRegistryWarning(undefined);
+          setRegistryStale(false);
+          setRegistryError(true);
+        }
+      });
+    }, delayMs);
+
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [
+    atomRegistry,
+    environmentId,
+    section,
+    marketplaceSource,
+    transportFilter,
+    trimmedSearchQuery,
+    searchCharCount,
+  ]);
+
+  const handleSelectMarketplaceSource = (next: McpRegistrySource) => {
+    if (next === marketplaceSource) return;
+    registryRequestIdRef.current++;
+    setMarketplaceSource(next);
+    setRegistryEntries([]);
+    setRegistryNextCursor(undefined);
+    setRegistryTotalCount(undefined);
+    setRegistryWarning(undefined);
+    setRegistryStale(false);
+    setRegistryError(false);
+    setRegistryLoading(false);
+    setRegistryHasFetched(false);
+  };
+
+  const handleSelectTransportFilter = (next: McpRegistryTransportFilter) => {
+    if (next === transportFilter) return;
+    registryRequestIdRef.current++;
+    setTransportFilter(next);
+    setRegistryEntries([]);
+    setRegistryNextCursor(undefined);
+    setRegistryWarning(undefined);
+    setRegistryError(false);
+    setRegistryLoading(false);
+    setRegistryHasFetched(false);
+  };
+
+  const handleRefreshMarketplace = async () => {
+    if (registryLoading) return;
+    if (marketplaceSource === "official" && searchCharCount < OFFICIAL_REGISTRY_MIN_QUERY_CHARS) {
+      return;
+    }
+    const requestId = ++registryRequestIdRef.current;
+    setRegistryLoading(true);
+    setRegistryError(false);
+    const result = await searchRegistryConnectors({
+      environmentId,
+      input: {
+        source: marketplaceSource,
+        ...(trimmedSearchQuery.length > 0 ? { query: trimmedSearchQuery } : {}),
+        transport: transportFilter,
+        limit: MOBILE_REGISTRY_PAGE_LIMIT,
+        forceRefresh: true,
+      },
+    });
+    if (registryRequestIdRef.current !== requestId) return;
+    setRegistryLoading(false);
+    setRegistryHasFetched(true);
+    if (result._tag === "Success") {
+      setRegistryEntries(result.value.entries);
+      setRegistryNextCursor(result.value.nextCursor);
+      setRegistryTotalCount(result.value.totalCount);
+      setRegistryWarning(result.value.warning);
+      setRegistryStale(result.value.stale === true);
+      setRegistryError(false);
+    } else {
+      setRegistryEntries([]);
+      setRegistryNextCursor(undefined);
+      setRegistryTotalCount(undefined);
+      setRegistryWarning(undefined);
+      setRegistryStale(false);
+      setRegistryError(true);
+    }
+  };
+
+  const handleLoadMoreRegistry = async () => {
+    if (!registryNextCursor || registryLoadingMore || registryLoading) return;
+    const requestId = registryRequestIdRef.current;
+    setRegistryLoadingMore(true);
+    const result = await searchRegistryConnectors({
+      environmentId,
+      input: {
+        source: marketplaceSource,
+        ...(trimmedSearchQuery.length > 0 ? { query: trimmedSearchQuery } : {}),
+        transport: transportFilter,
+        cursor: registryNextCursor,
+        limit: MOBILE_REGISTRY_PAGE_LIMIT,
+      },
+    });
+    if (registryRequestIdRef.current !== requestId) return;
+    setRegistryLoadingMore(false);
+    if (result._tag === "Success") {
+      setRegistryEntries((current) => {
+        const seen = new Set(current.map((entry) => entry.serverName));
+        const appended = result.value.entries.filter((entry) => !seen.has(entry.serverName));
+        return [...current, ...appended];
+      });
+      setRegistryNextCursor(result.value.nextCursor);
+      if (result.value.totalCount !== undefined) {
+        setRegistryTotalCount(result.value.totalCount);
+      }
+      setRegistryWarning(result.value.warning);
+      setRegistryStale(result.value.stale === true);
+    } else {
+      setErrorMessage(gt("Could not load more MCP servers."));
+    }
+  };
 
   const filteredConnectors = connectors.filter((c) => {
     if (!query) return true;
-    return `${c.name} ${c.id} ${c.description ?? ""} ${c.pluginId ?? ""}`
+    return `${c.name} ${c.id} ${c.description ?? ""} ${c.pluginId ?? ""} ${c.registryServerName ?? ""}`
       .toLowerCase()
       .includes(query);
   });
-  const filteredCatalog = catalog.filter((entry) => {
-    if (!query) return true;
-    return `${entry.name} ${entry.id} ${entry.description} ${entry.category}`
-      .toLowerCase()
-      .includes(query);
-  });
+  const filteredCatalog =
+    marketplaceSource === "github" && transportFilter !== "local"
+      ? catalog.filter((entry) => {
+          if (!query) return true;
+          return `${entry.name} ${entry.id} ${entry.description} ${entry.category}`
+            .toLowerCase()
+            .includes(query);
+        })
+      : [];
+  const shouldExpandAllBuiltin = showAllBuiltin || query.length > 0 || registryError;
+  const visibleBuiltinCatalog = shouldExpandAllBuiltin
+    ? filteredCatalog
+    : filteredCatalog.slice(0, MOBILE_COLLAPSED_BUILTIN_COUNT);
+  const dedupedRegistryEntries =
+    marketplaceSource === "github"
+      ? dedupeRegistryAgainstCatalog(registryEntries, visibleBuiltinCatalog)
+      : registryEntries;
+
+  const applyPendingRegistryOption = (entry: McpRegistryServerEntry, optionIndex: number) => {
+    const option = entry.installOptions[optionIndex] ?? entry.installOptions[0];
+    if (!option) return;
+    setPendingOptionIndex(optionIndex);
+    if (option.kind === "http") {
+      setPendingAuthMode(option.suggestedAuthMode);
+      setPendingBearerToken("");
+      setPendingUrlVars(initialFieldValues(option.urlVariables));
+      setPendingHeaderValues(initialFieldValues(option.headers));
+      setPendingEnvValues({});
+    } else {
+      setPendingAuthMode("none");
+      setPendingBearerToken("");
+      setPendingUrlVars({});
+      setPendingHeaderValues({});
+      setPendingEnvValues(initialFieldValues(option.envVars));
+    }
+  };
+
+  const openRegistryInstallSheet = (entry: McpRegistryServerEntry) => {
+    setErrorMessage(null);
+    setNoticeMessage(null);
+    setPendingRegistryEntry(entry);
+    setPendingConnName(entry.title);
+    setPendingConnId(suggestRegistryConnectorId(entry));
+    applyPendingRegistryOption(entry, 0);
+  };
+
+  const installOptionLabel = (option: McpRegistryInstallOption): string => {
+    if (option.kind === "http") {
+      return option.transportType === "sse" ? gt("Remote SSE") : gt("Remote HTTP");
+    }
+    switch (option.registryType) {
+      case "npm":
+        return "npx (npm)";
+      case "pypi":
+        return "uvx (PyPI)";
+      case "oci":
+        return gt("Docker (OCI)");
+    }
+  };
+
+  const trustTierLabel = (tier: McpRegistryTrustTier): string => {
+    switch (tier) {
+      case "github_curated":
+        return gt("GitHub");
+      case "domain_verified":
+        return gt("Domain verified");
+      case "community_namespace":
+        return gt("Community");
+    }
+  };
+
+  const pendingOption =
+    pendingRegistryEntry !== null
+      ? (pendingRegistryEntry.installOptions[pendingOptionIndex] ??
+        pendingRegistryEntry.installOptions[0] ??
+        null)
+      : null;
+  const pendingHttpOption = pendingOption?.kind === "http" ? pendingOption : null;
+  const pendingStdioOption = pendingOption?.kind === "stdio" ? pendingOption : null;
+  const pendingExpandedUrl = pendingHttpOption
+    ? expandUrlTemplate(pendingHttpOption.urlTemplate, pendingUrlVars)
+    : { url: "", missingVariables: [] as ReadonlyArray<string> };
+  const pendingSplitHeaders = pendingHttpOption
+    ? splitFieldValues(pendingHttpOption.headers, pendingHeaderValues)
+    : { plain: {}, secrets: {}, missingRequired: [] as ReadonlyArray<string> };
+  const pendingSplitEnv = pendingStdioOption
+    ? splitFieldValues(pendingStdioOption.envVars, pendingEnvValues)
+    : { plain: {}, secrets: {}, missingRequired: [] as ReadonlyArray<string> };
+  const pendingMissingBearer =
+    pendingHttpOption !== null &&
+    pendingAuthMode === "bearer" &&
+    pendingHttpOption.bearerRequired === true &&
+    stripBearerPrefix(pendingBearerToken).length === 0;
+  const canConfirmRegistryInstall =
+    pendingRegistryEntry !== null &&
+    pendingOption !== null &&
+    !savingRegistryEntry &&
+    (pendingHttpOption !== null
+      ? pendingExpandedUrl.missingVariables.length === 0 &&
+        !hasUnresolvedTemplateVariable(pendingExpandedUrl.url) &&
+        !pendingMissingBearer &&
+        pendingSplitHeaders.missingRequired.length === 0
+      : pendingSplitEnv.missingRequired.length === 0);
+
+  const handleConfirmRegistryInstall = async () => {
+    if (!canManageConnectors || !pendingRegistryEntry || !pendingOption || savingRegistryEntry) {
+      return;
+    }
+    const resolvedId = slugifyConnectorId(
+      pendingConnId || pendingConnName || suggestRegistryConnectorId(pendingRegistryEntry),
+      48,
+    ) as McpConnectorId;
+    if (!resolvedId) {
+      setErrorMessage(gt("Enter a connector name or ID."));
+      return;
+    }
+
+    let transport: McpConnectorUpsertInput["transport"];
+    if (pendingOption.kind === "http") {
+      const cleanedBearer = stripBearerPrefix(pendingBearerToken);
+      const hasSecretHeaders = Object.keys(pendingSplitHeaders.secrets).length > 0;
+      transport = {
+        kind: "http",
+        url: pendingExpandedUrl.url,
+        authMode: pendingAuthMode,
+        headers: pendingSplitHeaders.plain,
+        ...(hasSecretHeaders ? { secretHeaders: pendingSplitHeaders.secrets } : {}),
+        ...(pendingAuthMode === "bearer" && cleanedBearer.length > 0
+          ? { bearerToken: { kind: "literal", value: cleanedBearer } }
+          : {}),
+      };
+    } else {
+      const hasSecretEnv = Object.keys(pendingSplitEnv.secrets).length > 0;
+      transport = {
+        kind: "stdio",
+        command: pendingOption.command,
+        args: [...pendingOption.args],
+        env: pendingSplitEnv.plain,
+        ...(hasSecretEnv ? { secretEnv: pendingSplitEnv.secrets } : {}),
+      };
+    }
+
+    const docsUrl = primaryRegistryDocsUrl(pendingRegistryEntry);
+    setSavingRegistryEntry(true);
+    const result = await upsertConnector({
+      environmentId,
+      input: {
+        id: resolvedId,
+        name: pendingConnName.trim() || pendingRegistryEntry.title,
+        ...(pendingRegistryEntry.description
+          ? { description: pendingRegistryEntry.description }
+          : {}),
+        ...(pendingRegistryEntry.iconUrl ? { iconUrl: pendingRegistryEntry.iconUrl } : {}),
+        ...(pendingRegistryEntry.darkIconUrl
+          ? { darkIconUrl: pendingRegistryEntry.darkIconUrl }
+          : {}),
+        ...(docsUrl ? { docsUrl } : {}),
+        source: "registry",
+        registrySource: pendingRegistryEntry.source,
+        registryServerName: pendingRegistryEntry.serverName,
+        registryVersion: pendingRegistryEntry.version,
+        enabled: true,
+        transport,
+      },
+    });
+    setSavingRegistryEntry(false);
+    if (result._tag === "Success") {
+      setPendingRegistryEntry(null);
+      refreshAll();
+      if (result.value.status === "auth_required") {
+        await handleStartOAuth(result.value);
+      } else {
+        setNoticeMessage(gt("Added {name}.", { name: result.value.name }));
+      }
+    } else {
+      reportFailure(result.cause);
+    }
+  };
+
+  const sharedAssistantFilterValue = "__shared_assistants__";
+  const [skillScopeFilter, setSkillScopeFilter] = useState<SkillScopeFilter>("all");
+  const [skillProviderFilter, setSkillProviderFilter] = useState<string>(
+    sharedAssistantFilterValue,
+  );
+  const stickyModelSelection = useStickyComposerModelSelection();
+  const envProviders = serverConfig?.providers ?? [];
 
   const reconciledSkills = reconcileCustomizeSkills({
     managedSkills,
@@ -384,15 +861,41 @@ function CustomizeEnvironmentBody(props: {
       {
         environmentId,
         environmentLabel,
-        providers: serverConfig?.providers ?? [],
+        providers: envProviders,
       },
     ],
     resolveProviderDisplayName: resolveProviderInstanceDisplayName,
   });
 
+  const skillScopeOptions = (
+    [
+      { value: "all", label: gt("All"), count: reconciledSkills.scopeCounts.all },
+      { value: "anywork", label: gt("AnyWork"), count: reconciledSkills.scopeCounts.anywork },
+      { value: "user", label: gt("My skills"), count: reconciledSkills.scopeCounts.user },
+    ] as const
+  ).filter((option) => option.value === "all" || option.count > 0);
+  const effectiveSkillScopeFilter: SkillScopeFilter = skillScopeOptions.some(
+    (option) => option.value === skillScopeFilter,
+  )
+    ? skillScopeFilter
+    : "all";
+  const skillProviderNames = reconciledSkills.providerDisplayNames;
+  const effectiveSkillProviderFilter =
+    skillProviderFilter !== sharedAssistantFilterValue &&
+    skillProviderNames.includes(skillProviderFilter)
+      ? skillProviderFilter
+      : null;
+  const showSkillAssistantFilter =
+    skillProviderNames.length > 0 &&
+    (skillProviderNames.length > 1 || reconciledSkills.providerExclusive.length > 0);
+  const skillAssistantOptions = [
+    { value: sharedAssistantFilterValue, label: gt("Shared") },
+    ...skillProviderNames.map((name) => ({ value: name, label: name })),
+  ];
+
   const filteredSkills = filterCustomizeSkills(reconciledSkills, {
-    scope: "all",
-    providerDisplayName: null,
+    scope: effectiveSkillScopeFilter,
+    providerDisplayName: effectiveSkillProviderFilter,
     query: searchQuery,
   });
 
@@ -466,10 +969,18 @@ function CustomizeEnvironmentBody(props: {
       input: { id: connector.id },
     });
     setBusyId(null);
-    if (result._tag === "Success") {
+    if (result._tag !== "Success") {
+      reportFailure(result.cause);
+      return;
+    }
+
+    const started = result.value;
+    if (started.kind === "authorization_code") {
+      activeDeviceFlowRef.current = null;
+      setOauthDeviceFlow(null);
       setOauthCallbackConnector(connector);
       setOauthCallbackUrl("");
-      const opened = await tryOpenExternalUrl(result.value.authorizationUrl, "provider-auth");
+      const opened = await tryOpenExternalUrl(started.authorizationUrl, "provider-auth");
       if (opened) {
         setNoticeMessage(
           gt(
@@ -482,7 +993,78 @@ function CustomizeEnvironmentBody(props: {
       } else {
         setErrorMessage(gt("Could not open the sign-in link on this device."));
       }
-    } else {
+      return;
+    }
+
+    const flowToken = { connectorId: connector.id, flowId: started.flowId };
+    activeDeviceFlowRef.current = flowToken;
+    setOauthCallbackConnector(null);
+    setCopiedDeviceCode(false);
+    setOauthDeviceFlow({
+      connector,
+      flowId: started.flowId,
+      authorizationUrl: started.authorizationUrl,
+      verificationUri: started.verificationUri,
+      userCode: started.userCode,
+      waiting: true,
+    });
+    const copied = await Clipboard.setStringAsync(started.userCode)
+      .then(() => true)
+      .catch(() => false);
+    if (copied) {
+      setCopiedDeviceCode(true);
+    }
+
+    const waited = await waitOAuth({
+      environmentId,
+      input: { id: connector.id, flowId: started.flowId },
+    });
+    if (
+      activeDeviceFlowRef.current?.connectorId !== flowToken.connectorId ||
+      activeDeviceFlowRef.current?.flowId !== flowToken.flowId
+    ) {
+      return;
+    }
+    activeDeviceFlowRef.current = null;
+    if (waited._tag === "Success") {
+      setOauthDeviceFlow((current) => (current?.flowId === started.flowId ? null : current));
+      refreshAll();
+      if (waited.value.status === "connected") {
+        setNoticeMessage(gt("Connected {name}.", { name: waited.value.name }));
+      } else {
+        setErrorMessage(
+          waited.value.errorMessage ??
+            gt("Signed in to {name}, but connection failed.", { name: waited.value.name }),
+        );
+      }
+      return;
+    }
+    if (isAtomCommandInterrupted(waited)) return;
+    const failure = squashAtomCommandFailure(waited);
+    const message =
+      errorDisplayMessage(failure) ??
+      (failure instanceof Error ? failure.message : String(failure));
+    setOauthDeviceFlow((current) =>
+      current?.flowId === started.flowId
+        ? { ...current, waiting: false, errorMessage: message }
+        : current,
+    );
+    setErrorMessage(message);
+  };
+
+  const handleCancelDeviceOAuth = async () => {
+    if (!canManageConnectors || !oauthDeviceFlow) return;
+    const { connector, flowId } = oauthDeviceFlow;
+    activeDeviceFlowRef.current = null;
+    setBusyId(`oauth-cancel:${connector.id}`);
+    const result = await cancelOAuth({
+      environmentId,
+      input: { id: connector.id, flowId },
+    });
+    setBusyId(null);
+    setOauthDeviceFlow(null);
+    setCopiedDeviceCode(false);
+    if (result._tag === "Failure") {
       reportFailure(result.cause);
     }
   };
@@ -619,6 +1201,8 @@ function CustomizeEnvironmentBody(props: {
         description: entry.description,
         catalogId: entry.id,
         source: "catalog",
+        ...(entry.iconUrl ? { iconUrl: entry.iconUrl } : {}),
+        ...(entry.darkIconUrl ? { darkIconUrl: entry.darkIconUrl } : {}),
         ...(entry.docsUrl ? { docsUrl: entry.docsUrl } : {}),
         enabled: true,
         transport: {
@@ -664,6 +1248,12 @@ function CustomizeEnvironmentBody(props: {
               });
               setBusyId(null);
               if (result._tag === "Success") {
+                if (activeDeviceFlowRef.current?.connectorId === connector.id) {
+                  activeDeviceFlowRef.current = null;
+                }
+                setOauthDeviceFlow((current) =>
+                  current?.connector.id === connector.id ? null : current,
+                );
                 refreshAll();
               } else {
                 reportFailure(result.cause);
@@ -760,6 +1350,7 @@ function CustomizeEnvironmentBody(props: {
       input: {
         scope: skill.scope,
         slug: skill.slug,
+        ...(skill.origin ? { origin: skill.origin } : {}),
         ...(skill.spaceRoot ? { spaceRoot: skill.spaceRoot } : {}),
         ...(skill.pluginId ? { pluginId: skill.pluginId } : {}),
         enabled,
@@ -774,10 +1365,15 @@ function CustomizeEnvironmentBody(props: {
   };
 
   const handleDeleteSkill = (skill: ManagedSkillSummary) => {
-    if (!canWriteSkills || skill.pluginId) return;
+    const sourceKind = resolveManagedSkillSourceKind(skill);
+    if (!canWriteSkills || (sourceKind !== "managed" && sourceKind !== "shared")) return;
     Dialog.alert(
-      gt("Delete /{slug}?", { slug: skill.slug }),
-      gt("This deletes the SKILL.md file and its assistant projections."),
+      gt("Delete ${slug}?", { slug: skill.slug }),
+      sourceKind === "shared"
+        ? gt(
+            "This deletes the skill directory from ~/.agents/skills and any linked assistant entry pointing to it.",
+          )
+        : gt("This deletes the SKILL.md file and its assistant projections."),
       [
         { text: gt("Cancel"), style: "cancel" },
         {
@@ -807,20 +1403,113 @@ function CustomizeEnvironmentBody(props: {
     );
   };
 
-  const handleLaunchSkillSlug = (slug: string, spaceRoot?: string) => {
+  const openInstallSkillSheet = () => {
+    setInstallSkillSource("");
+    setInstallSkillScope("personal");
+    setInstallSkillProjectId(envProjects[0] ? String(envProjects[0].id) : "");
+    setInstallSkillSheetOpen(true);
+  };
+
+  const installSkillTargetProject =
+    envProjects.find((project) => String(project.id) === installSkillProjectId) ?? envProjects[0];
+
+  const handleStartInstallSkillChat = () => {
     const targetProject =
-      (spaceRoot
-        ? envProjects.find((project) => project.workspaceRoot === spaceRoot)
+      installSkillScope === "space" ? installSkillTargetProject : envProjects[0];
+    if (!targetProject) {
+      setInstallSkillSheetOpen(false);
+      setNoticeMessage(gt("Add a project first to install skills in chat."));
+      return;
+    }
+    const launchSelection = resolveSkillLaunchModelSelection({
+      providers: envProviders,
+      exclusiveProviderInstanceId: null,
+      currentProviderInstanceId: stickyModelSelection?.instanceId ?? null,
+      ...(stickyModelSelection
+        ? { preferredByProvider: { [stickyModelSelection.instanceId]: stickyModelSelection } }
+        : {}),
+    });
+    const prompt = buildInstallSkillPrompt({
+      source: installSkillSource,
+      scope: installSkillScope,
+      ...(installSkillScope === "space"
+        ? {
+            spaceRoot: targetProject.workspaceRoot,
+            spaceName: targetProject.title,
+          }
+        : {}),
+    });
+    const draftKey = createNewTaskDraft({
+      environmentId: targetProject.environmentId,
+      projectId: targetProject.id,
+    });
+    if (launchSelection.modelSelection) {
+      updateComposerDraftSettings(draftKey, { modelSelection: launchSelection.modelSelection });
+    }
+    setComposerDraftText(draftKey, prompt);
+    setInstallSkillSheetOpen(false);
+    setInstallSkillSource("");
+    selectDetail({
+      name: "Thread",
+      params: {
+        draft: {
+          requestId: uuidv4(),
+          draftId: draftKey,
+          environmentId: String(targetProject.environmentId),
+          projectId: String(targetProject.id),
+          title: targetProject.title,
+        },
+      },
+    });
+  };
+
+  const handleLaunchSkillSlug = (
+    slug: string,
+    options?: {
+      readonly spaceRoot?: string;
+      readonly exclusiveProviderInstanceId?: ProviderInstanceId | null;
+      readonly exclusiveProviderDisplayName?: string;
+      readonly supportedProviderInstanceIds?: ReadonlyArray<ProviderInstanceId>;
+    },
+  ) => {
+    const targetProject =
+      (options?.spaceRoot
+        ? envProjects.find((project) => project.workspaceRoot === options.spaceRoot)
         : undefined) ?? envProjects[0];
     if (!targetProject) {
-      setNoticeMessage(gt("Add a project first to run /{slug} in chat.", { slug }));
+      setNoticeMessage(gt("Add a project first to run ${slug} in chat.", { slug }));
+      return;
+    }
+    const launchSelection = resolveSkillLaunchModelSelection({
+      providers: envProviders,
+      exclusiveProviderInstanceId: options?.exclusiveProviderInstanceId ?? null,
+      ...(options?.supportedProviderInstanceIds
+        ? { supportedProviderInstanceIds: options.supportedProviderInstanceIds }
+        : {}),
+      currentProviderInstanceId: stickyModelSelection?.instanceId ?? null,
+      ...(stickyModelSelection
+        ? { preferredByProvider: { [stickyModelSelection.instanceId]: stickyModelSelection } }
+        : {}),
+    });
+    if (launchSelection.unavailableExclusiveProvider) {
+      setErrorMessage(
+        gt(
+          "{provider} is currently unavailable. Enable and sign in to it before using this skill.",
+          {
+            provider: options?.exclusiveProviderDisplayName ?? gt("This assistant"),
+          },
+        ),
+      );
       return;
     }
     const draftKey = createNewTaskDraft({
       environmentId: targetProject.environmentId,
       projectId: targetProject.id,
     });
-    setComposerDraftText(draftKey, `/${slug} `);
+    if (launchSelection.modelSelection) {
+      updateComposerDraftSettings(draftKey, { modelSelection: launchSelection.modelSelection });
+    }
+    setComposerDraftText(draftKey, `$${slug} `);
     selectDetail({
       name: "Thread",
       params: {
@@ -853,12 +1542,12 @@ function CustomizeEnvironmentBody(props: {
   };
 
   const sourceLabels = {
-    app: gt("Built-in"),
+    app: gt("Exclusive"),
     repo: gt("Project"),
     project: gt("Project"),
-    personal: gt("Personal"),
-    system: gt("Built-in"),
-    other: gt("Custom"),
+    personal: gt("Global"),
+    system: gt("Exclusive"),
+    other: gt("Local"),
   } as const;
 
   const loading =
@@ -866,7 +1555,181 @@ function CustomizeEnvironmentBody(props: {
     (section === "skills" &&
       skillsQuery.isPending &&
       !skillsQuery.data &&
-      reconciledSkills.discovered.length === 0);
+      reconciledSkills.userDiscovered.length === 0 &&
+      reconciledSkills.providerExclusive.length === 0);
+
+  const hasSkillSearchQuery = trimmedSearchQuery.length > 0;
+  const minVisibleSkillGroupSize = hasSkillSearchQuery ? 1 : 2;
+
+  const isSkillGroupExpanded = (groupKey: string, itemCount: number): boolean => {
+    if (hasSkillSearchQuery) return true;
+    const override = skillGroupExpandedOverrides[groupKey];
+    if (override !== undefined) return override;
+    return itemCount <= SKILL_GROUP_AUTO_COLLAPSE_THRESHOLD;
+  };
+
+  const toggleSkillGroupExpanded = (groupKey: string, itemCount: number): void => {
+    setSkillGroupExpandedOverrides((prev) => {
+      const current = prev[groupKey] ?? itemCount <= SKILL_GROUP_AUTO_COLLAPSE_THRESHOLD;
+      return { ...prev, [groupKey]: !current };
+    });
+  };
+
+  const renderSkillGroupHeader = (
+    groupKey: string,
+    name: string,
+    itemCount: number,
+    showTopBorder: boolean,
+  ) => {
+    const expanded = isSkillGroupExpanded(groupKey, itemCount);
+    return (
+      <Pressable
+        key={`${groupKey}:header`}
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        onPress={() => toggleSkillGroupExpanded(groupKey, itemCount)}
+        className={cn(
+          "flex-row items-center justify-between gap-2 bg-subtle px-4 py-2.5 active:opacity-75",
+          showTopBorder && "border-t border-border-subtle",
+        )}
+      >
+        <View className="min-w-0 flex-1 flex-row items-center gap-2">
+          <SymbolView
+            name={expanded ? "chevron.down" : "chevron.right"}
+            size={12}
+            tintColorClassName="accent-icon-subtle"
+          />
+          <Text
+            textRole="footnote"
+            className="flex-1 font-t3-medium text-foreground"
+            numberOfLines={1}
+          >
+            {name}
+          </Text>
+        </View>
+        <Text textRole="caption" className="text-foreground-muted">
+          {String(itemCount)}
+        </Text>
+      </Pressable>
+    );
+  };
+
+  const exclusiveSkillSections = filteredSkills.providerExclusiveGroups.map((group) => {
+    const groupLaunch = resolveSkillLaunchModelSelection({
+      providers: envProviders,
+      exclusiveProviderInstanceId: group.provider.providerInstanceId,
+    });
+    const groupedExclusive = applySkillGroups(
+      group.skills,
+      (entry) =>
+        formatExclusiveSkillGroupKey(group.provider.providerInstanceId, entry.normalizedName),
+      skillGroups,
+      { minGroupSize: minVisibleSkillGroupSize },
+    );
+    const renderExclusiveRow = (entry: (typeof group.skills)[number], showBorder: boolean) => {
+      const description =
+        entry.skill.shortDescription?.trim() || entry.skill.description?.trim() || "";
+      return (
+        <View
+          key={entry.id}
+          className={cn("bg-grouped-card", showBorder && "border-t border-border-subtle")}
+        >
+          <View className="flex-row items-start gap-3 px-4 py-3.5">
+            <SkillTileIcon skill={entry.skill} environmentId={environmentId} />
+            <View className="min-w-0 flex-1 gap-1">
+              <Text textRole="body" className="font-t3-medium text-foreground" numberOfLines={1}>
+                {humanizeSkillDisplayName(entry.skill)}
+              </Text>
+              <Text className="font-mono text-2xs text-foreground-muted" numberOfLines={1}>
+                ${entry.skill.name}
+              </Text>
+              {description ? (
+                <Text textRole="footnote" className="text-foreground-muted" numberOfLines={2}>
+                  {description}
+                </Text>
+              ) : null}
+              <View className="flex-row flex-wrap items-center gap-1.5 pt-0.5">
+                <View className="rounded-md bg-subtle px-1.5 py-0.5">
+                  <Text textRole="caption" className="font-t3-medium text-foreground-muted">
+                    {gt("{provider} only", {
+                      provider: group.provider.providerDisplayName,
+                    })}
+                  </Text>
+                </View>
+              </View>
+            </View>
+            {groupLaunch.unavailableExclusiveProvider ? (
+              <Chip label={gt("Unavailable")} />
+            ) : (
+              <Chip
+                label={gt("Use in {provider}", {
+                  provider: group.provider.providerDisplayName,
+                })}
+                icon="square.and.pencil"
+                onPress={() =>
+                  handleLaunchSkillSlug(entry.skill.name, {
+                    exclusiveProviderInstanceId: group.provider.providerInstanceId,
+                    exclusiveProviderDisplayName: group.provider.providerDisplayName,
+                  })
+                }
+              />
+            )}
+          </View>
+        </View>
+      );
+    };
+    return (
+      <ListSection
+        key={group.key}
+        title={gt("{provider} · Exclusive ({count})", {
+          provider: group.provider.providerDisplayName,
+          count: group.skills.length,
+        })}
+      >
+        {groupedExclusive.groups.length === 0 ? (
+          group.skills.map((entry, index) => renderExclusiveRow(entry, index > 0))
+        ) : (
+          <>
+            {groupedExclusive.ungrouped.map((entry, index) => renderExclusiveRow(entry, index > 0))}
+            {groupedExclusive.groups.map((subgroup, groupIndex) => {
+              const toggleKey = `exclusive:${group.key}:${subgroup.name}`;
+              const expanded = isSkillGroupExpanded(toggleKey, subgroup.items.length);
+              const showHeaderBorder = groupedExclusive.ungrouped.length > 0 || groupIndex > 0;
+              return (
+                <View key={toggleKey}>
+                  {renderSkillGroupHeader(
+                    toggleKey,
+                    subgroup.name,
+                    subgroup.items.length,
+                    showHeaderBorder,
+                  )}
+                  {expanded ? subgroup.items.map((entry) => renderExclusiveRow(entry, true)) : null}
+                </View>
+              );
+            })}
+          </>
+        )}
+      </ListSection>
+    );
+  });
+
+  const groupedMySkills = applySkillGroups(
+    [
+      ...filteredSkills.userManaged.map((entry) => ({
+        kind: "managed" as const,
+        entry,
+        groupKey: formatSharedSkillGroupKey(entry.skill.slug),
+      })),
+      ...filteredSkills.userDiscovered.map((entry) => ({
+        kind: "discovered" as const,
+        entry,
+        groupKey: formatSharedSkillGroupKey(entry.normalizedName),
+      })),
+    ],
+    (item) => item.groupKey,
+    skillGroups,
+    { minGroupSize: minVisibleSkillGroupSize },
+  );
 
   return (
     <ScrollView
@@ -972,14 +1835,11 @@ function CustomizeEnvironmentBody(props: {
                     className={cn("bg-grouped-card", index > 0 && "border-t border-border-subtle")}
                   >
                     <View className="flex-row items-start gap-3 px-4 py-3.5">
-                      <View className="size-9 items-center justify-center rounded-xl bg-subtle">
-                        <SymbolView
-                          name={isHttp ? "globe" : "terminal"}
-                          size={18}
-                          tintColorClassName="accent-icon"
-                          type="monochrome"
-                        />
-                      </View>
+                      <ConnectorTileIcon
+                        iconUrl={connector.iconUrl}
+                        darkIconUrl={connector.darkIconUrl}
+                        transportKind={isHttp ? "http" : "stdio"}
+                      />
                       <View className="min-w-0 flex-1 gap-1">
                         <View className="flex-row items-center gap-2">
                           <View
@@ -1107,288 +1967,818 @@ function CustomizeEnvironmentBody(props: {
             </ListSection>
           )}
 
-          {filteredCatalog.length > 0 ? (
-            <ListSection title={gt("Official Remote MCP Catalog")}>
-              {filteredCatalog.map((entry, index) => {
-                const installed = configuredIds.has(entry.id);
-                const isBusy = busyId === `catalog:${entry.id}`;
-                return (
-                  <View
-                    key={entry.id}
-                    className={cn(
-                      "flex-row items-center gap-3 bg-grouped-card px-4 py-3",
-                      index > 0 && "border-t border-border-subtle",
-                    )}
-                  >
-                    <View className="size-9 items-center justify-center rounded-xl bg-subtle">
-                      <SymbolView
-                        name="cable.connector"
-                        size={17}
-                        tintColorClassName="accent-icon"
-                        type="monochrome"
+          <View className="gap-3">
+            <View className="flex-row items-center justify-between gap-2 px-1">
+              <Text textRole="headline" className="font-t3-medium text-foreground">
+                {gt("MCP Marketplace")}
+              </Text>
+              <Chip
+                label={gt("Refresh")}
+                icon="arrow.clockwise"
+                disabled={
+                  registryLoading ||
+                  (marketplaceSource === "official" &&
+                    searchCharCount < OFFICIAL_REGISTRY_MIN_QUERY_CHARS)
+                }
+                onPress={() => void handleRefreshMarketplace()}
+              />
+            </View>
+
+            <SegmentedControl
+              size="compact"
+              options={[
+                { value: "github" as const, label: gt("Featured") },
+                { value: "official" as const, label: gt("Community") },
+              ]}
+              selected={marketplaceSource}
+              onSelect={handleSelectMarketplaceSource}
+            />
+
+            <SegmentedControl
+              size="compact"
+              options={[
+                { value: "all" as const, label: gt("All") },
+                { value: "remote" as const, label: gt("Remote") },
+                { value: "local" as const, label: gt("Local") },
+              ]}
+              selected={transportFilter}
+              onSelect={handleSelectTransportFilter}
+            />
+
+            {marketplaceSource === "github" && registryStale && registryWarning ? (
+              <Notice
+                message={
+                  registryWarning === "rate_limited"
+                    ? gt(
+                        "GitHub MCP Registry rate limit reached. Showing cached results and built-in official connectors.",
+                      )
+                    : gt(
+                        "GitHub MCP Registry is temporarily unreachable. Showing cached results and built-in official connectors.",
+                      )
+                }
+              />
+            ) : null}
+
+            {marketplaceSource === "github" && registryError ? (
+              <Notice
+                message={gt(
+                  "Could not load online GitHub MCP Registry. Built-in official remote connectors remain available offline.",
+                )}
+              />
+            ) : null}
+
+            {marketplaceSource === "github" && visibleBuiltinCatalog.length > 0 ? (
+              <ListSection
+                title={gt("Built-in official ({count})", { count: filteredCatalog.length })}
+                trailing={
+                  query.length === 0 &&
+                  !registryError &&
+                  filteredCatalog.length > MOBILE_COLLAPSED_BUILTIN_COUNT ? (
+                    <Chip
+                      label={
+                        showAllBuiltin
+                          ? gt("Show fewer")
+                          : gt("Show all {count}", { count: filteredCatalog.length })
+                      }
+                      onPress={() => setShowAllBuiltin((current) => !current)}
+                    />
+                  ) : undefined
+                }
+              >
+                {visibleBuiltinCatalog.map((entry, index) => {
+                  const installed = matchInstalledCatalogConnector(entry, connectors) !== undefined;
+                  const isBusy = busyId === `catalog:${entry.id}`;
+                  return (
+                    <View
+                      key={entry.id}
+                      className={cn(
+                        "flex-row items-center gap-3 bg-grouped-card px-4 py-3",
+                        index > 0 && "border-t border-border-subtle",
+                      )}
+                    >
+                      <ConnectorTileIcon
+                        iconUrl={entry.iconUrl}
+                        darkIconUrl={entry.darkIconUrl}
+                        transportKind="http"
                       />
+                      <View className="min-w-0 flex-1 gap-0.5">
+                        <Text
+                          textRole="body"
+                          className="font-t3-medium text-foreground"
+                          numberOfLines={1}
+                        >
+                          {entry.name}
+                        </Text>
+                        <Text
+                          textRole="footnote"
+                          className="text-foreground-muted"
+                          numberOfLines={2}
+                        >
+                          {entry.description}
+                        </Text>
+                      </View>
+                      {installed ? (
+                        <Chip label={gt("Added")} />
+                      ) : (
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          label={gt("Add")}
+                          loading={isBusy}
+                          disabled={!canManageConnectors || isBusy}
+                          onPress={() => void handleAddCatalogConnector(entry)}
+                        />
+                      )}
                     </View>
-                    <View className="min-w-0 flex-1 gap-0.5">
-                      <Text
-                        textRole="body"
-                        className="font-t3-medium text-foreground"
-                        numberOfLines={1}
-                      >
-                        {entry.name}
-                      </Text>
-                      <Text textRole="footnote" className="text-foreground-muted" numberOfLines={2}>
-                        {entry.description}
-                      </Text>
-                    </View>
-                    {installed ? (
-                      <Chip label={gt("Added")} />
-                    ) : (
+                  );
+                })}
+              </ListSection>
+            ) : null}
+
+            {officialAwaitingQuery ? (
+              <View className="gap-3">
+                <EmptyState
+                  variant="plain"
+                  title={gt("Search the Official MCP Registry")}
+                  detail={gt(
+                    "Type at least 3 characters in the search bar above to query community MCP servers (latest versions only).",
+                  )}
+                />
+                <View className="flex-row flex-wrap justify-center gap-2">
+                  {MOBILE_COMMUNITY_SUGGESTIONS.map((term) => (
+                    <Chip
+                      key={term}
+                      label={term}
+                      onPress={() => onNavigateToItem("connectors", term)}
+                    />
+                  ))}
+                </View>
+              </View>
+            ) : officialNeedsMoreChars ? (
+              <EmptyState
+                variant="plain"
+                title={gt("Keep typing to search")}
+                detail={gt("Enter at least 3 characters to search the Official MCP Registry.")}
+              />
+            ) : marketplaceSource === "official" && registryError ? (
+              <ErrorBanner message={gt("Could not query the Official MCP Registry.")} />
+            ) : marketplaceSource === "github" && registryError ? null : (
+              <ListSection
+                title={
+                  marketplaceSource === "github"
+                    ? registryTotalCount !== undefined
+                      ? gt("GitHub MCP Registry ({count})", { count: registryTotalCount })
+                      : gt("GitHub MCP Registry")
+                    : gt("Official MCP Registry results")
+                }
+                trailing={registryLoading ? <AppActivityIndicator size="small" /> : undefined}
+              >
+                {dedupedRegistryEntries.length > 0 ? (
+                  <>
+                    {dedupedRegistryEntries.map((entry, index) => {
+                      const installed =
+                        matchInstalledRegistryConnector(entry, connectors) !== undefined;
+                      const primaryKind = entry.hasRemote ? "http" : "stdio";
+                      const transportLabel =
+                        entry.hasRemote && entry.hasLocal
+                          ? gt("Remote · Local")
+                          : entry.hasRemote
+                            ? gt("Remote")
+                            : gt("Local");
+                      return (
+                        <View
+                          key={`${entry.source}:${entry.serverName}`}
+                          className={cn(
+                            "flex-row items-center gap-3 bg-grouped-card px-4 py-3",
+                            index > 0 && "border-t border-border-subtle",
+                          )}
+                        >
+                          <ConnectorTileIcon
+                            iconUrl={entry.iconUrl}
+                            darkIconUrl={entry.darkIconUrl}
+                            transportKind={primaryKind}
+                          />
+                          <View className="min-w-0 flex-1 gap-0.5">
+                            <View className="flex-row items-center gap-1.5">
+                              <Text
+                                textRole="body"
+                                className="flex-1 font-t3-medium text-foreground"
+                                numberOfLines={1}
+                              >
+                                {entry.title}
+                              </Text>
+                              {entry.stargazerCount !== undefined && entry.stargazerCount > 0 ? (
+                                <Text textRole="caption" className="text-foreground-muted">
+                                  {gt("{count} stars", {
+                                    count: formatCompactStarCount(entry.stargazerCount),
+                                  })}
+                                </Text>
+                              ) : null}
+                            </View>
+                            <Text
+                              textRole="footnote"
+                              className="text-foreground-muted"
+                              numberOfLines={2}
+                            >
+                              {entry.description || entry.serverName}
+                            </Text>
+                            <Text
+                              textRole="caption"
+                              className="font-mono text-2xs text-foreground-muted"
+                              numberOfLines={1}
+                            >
+                              {`${trustTierLabel(entry.trustTier)} · ${transportLabel} · ${entry.serverName}`}
+                            </Text>
+                          </View>
+                          {installed ? (
+                            <Chip label={gt("Added")} />
+                          ) : (
+                            <Button
+                              size="compact"
+                              tone="secondary"
+                              label={gt("Add")}
+                              disabled={!canManageConnectors}
+                              onPress={() => openRegistryInstallSheet(entry)}
+                            />
+                          )}
+                        </View>
+                      );
+                    })}
+                    {registryNextCursor ? (
+                      <View className="border-t border-border-subtle bg-grouped-card px-4 py-3">
+                        <Button
+                          size="compact"
+                          tone="secondary"
+                          loading={registryLoadingMore}
+                          disabled={registryLoadingMore || registryLoading}
+                          label={
+                            registryTotalCount !== undefined
+                              ? gt("Load more ({shown} / {total})", {
+                                  shown: registryEntries.length,
+                                  total: registryTotalCount,
+                                })
+                              : gt("Load more")
+                          }
+                          onPress={() => void handleLoadMoreRegistry()}
+                        />
+                      </View>
+                    ) : null}
+                  </>
+                ) : registryHasFetched && !registryLoading && visibleBuiltinCatalog.length === 0 ? (
+                  <View className="gap-3 bg-grouped-card px-4 py-5">
+                    <EmptyState
+                      variant="plain"
+                      title={gt("No matching MCP servers")}
+                      detail={
+                        marketplaceSource === "github"
+                          ? gt(
+                              "Try searching the Official MCP Registry for more community servers.",
+                            )
+                          : gt("No community servers matched your keyword and transport filter.")
+                      }
+                    />
+                    {marketplaceSource === "github" &&
+                    searchCharCount >= OFFICIAL_REGISTRY_MIN_QUERY_CHARS ? (
                       <Button
                         size="compact"
                         tone="secondary"
-                        label={gt("Add")}
-                        loading={isBusy}
-                        disabled={!canManageConnectors || isBusy}
-                        onPress={() => void handleAddCatalogConnector(entry)}
+                        label={gt('Search "{query}" in Community Registry', {
+                          query: trimmedSearchQuery,
+                        })}
+                        onPress={() => handleSelectMarketplaceSource("official")}
                       />
-                    )}
+                    ) : null}
                   </View>
-                );
-              })}
-            </ListSection>
-          ) : null}
+                ) : null}
+              </ListSection>
+            )}
+          </View>
         </View>
       ) : null}
 
       {section === "skills" && !loading ? (
         reconciledSkills.scopeCounts.all === 0 ? (
-          <EmptyState
-            variant="plain"
-            title={gt("No skills discovered yet")}
-            detail={gt(
-              "Create SKILL.md workflows or import packages on desktop or web to sync them across all assistants.",
-            )}
-          />
-        ) : filteredSkills.totalCount === 0 ? (
-          <EmptyState
-            variant="plain"
-            title={gt("No matching skills")}
-            detail={gt("Try another search term to find skills in this environment.")}
-          />
+          <View className="items-center gap-3">
+            <EmptyState
+              variant="plain"
+              title={gt("No skills discovered yet")}
+              detail={gt(
+                "Install a skill with an agent in chat, or create SKILL.md workflows on desktop or web to sync them across all assistants.",
+              )}
+            />
+            <Button
+              size="compact"
+              tone="secondary"
+              label={gt("Install with agent")}
+              onPress={openInstallSkillSheet}
+            />
+          </View>
         ) : (
           <View className="gap-5">
-            {filteredSkills.managed.length > 0 ? (
-              <ListSection
-                title={gt("Managed by AnyWork ({count})", {
-                  count: filteredSkills.managed.length,
-                })}
-              >
-                {filteredSkills.managed.map((entry, index) => {
-                  const skill = entry.skill;
-                  const isBusy = busyId === `skill:${skill.id}`;
-                  return (
-                    <View
-                      key={skill.id}
-                      className={cn(
-                        "bg-grouped-card",
-                        index > 0 && "border-t border-border-subtle",
-                      )}
-                    >
-                      <View className="flex-row items-start gap-3 px-4 py-3.5">
-                        <SkillTileIcon
-                          skill={{
-                            name: skill.slug,
-                            displayName: skill.displayName,
-                            description: skill.description,
-                            path: skill.filePath,
-                            icon: skill.icon,
-                            brandColor: skill.brandColor,
-                            iconPath: skill.iconPath,
-                            iconUrl: skill.iconUrl,
-                          }}
-                          environmentId={environmentId}
-                        />
-                        <View className="min-w-0 flex-1 gap-1">
-                          <Text
-                            textRole="body"
-                            className="font-t3-medium text-foreground"
-                            numberOfLines={1}
-                          >
-                            {skill.displayName}
-                          </Text>
-                          <Text
-                            className="font-mono text-2xs text-foreground-muted"
-                            numberOfLines={1}
-                          >
-                            /{skill.slug}
-                          </Text>
-                          {skill.description ? (
-                            <Text
-                              textRole="footnote"
-                              className="text-foreground-muted"
-                              numberOfLines={2}
-                            >
-                              {skill.description}
-                            </Text>
-                          ) : null}
-                          <View className="flex-row flex-wrap items-center gap-1.5 pt-0.5">
-                            <View className="rounded-md bg-subtle px-1.5 py-0.5">
-                              <Text
-                                textRole="caption"
-                                className="font-t3-medium text-foreground-muted"
-                              >
-                                {skill.scope === "personal" ? gt("Personal") : gt("Project")}
-                              </Text>
-                            </View>
-                            {skill.pluginId ? (
-                              <Pressable
-                                accessibilityRole="button"
-                                hitSlop={6}
-                                onPress={() => openPackagesSheet(skill.pluginId)}
-                                className="rounded-md bg-subtle px-1.5 py-0.5 active:opacity-70"
-                              >
-                                <Text
-                                  textRole="caption"
-                                  className="font-t3-medium text-primary-text"
-                                >
-                                  {skill.pluginId}
-                                </Text>
-                              </Pressable>
-                            ) : null}
-                            {entry.syncedProviders.length > 0 ? (
-                              <View className="rounded-md bg-subtle px-1.5 py-0.5">
-                                <Text
-                                  textRole="caption"
-                                  className="font-t3-medium text-foreground-muted"
-                                >
-                                  {entry.syncedProviders
-                                    .map((p) => p.providerDisplayName)
-                                    .join(" · ")}
-                                </Text>
-                              </View>
-                            ) : null}
-                            {(skill.assetCount ?? 0) > 0 ? (
-                              <View className="rounded-md bg-subtle px-1.5 py-0.5">
-                                <Text
-                                  textRole="caption"
-                                  className="font-t3-medium text-foreground-muted"
-                                >
-                                  {gt("{count, plural, one {{count} file} other {{count} files}}", {
-                                    count: skill.assetCount ?? 0,
-                                  })}
-                                </Text>
-                              </View>
-                            ) : null}
-                          </View>
-                        </View>
-                        <ThemedSwitch
-                          accessibilityLabel={skill.displayName}
-                          value={skill.enabled}
-                          disabled={!canWriteSkills || isBusy}
-                          onValueChange={(next) => void handleToggleSkill(skill, next)}
-                        />
-                      </View>
-
-                      <View className="flex-row flex-wrap items-center justify-end gap-2 px-4 pb-3">
-                        <Chip
-                          label={gt("New chat")}
-                          icon="square.and.pencil"
-                          onPress={() => handleLaunchSkillSlug(skill.slug, skill.spaceRoot)}
-                        />
-                        {canWriteSkills && !skill.pluginId ? (
-                          <Button
-                            size="compact"
-                            tone="danger"
-                            disabled={isBusy}
-                            label={gt("Delete")}
-                            onPress={() => handleDeleteSkill(skill)}
-                          />
-                        ) : null}
-                      </View>
-                    </View>
-                  );
-                })}
-              </ListSection>
+            <View className="flex-row items-center justify-end">
+              <Chip
+                label={gt("Install with agent")}
+                icon="square.and.pencil"
+                onPress={openInstallSkillSheet}
+              />
+            </View>
+            {skillScopeOptions.length > 1 ? (
+              <SegmentedControl
+                size="compact"
+                options={skillScopeOptions.map((option) => ({
+                  value: option.value,
+                  label: option.label,
+                }))}
+                selected={effectiveSkillScopeFilter}
+                onSelect={(next) => setSkillScopeFilter(next)}
+              />
             ) : null}
 
-            {filteredSkills.discovered.length > 0 ? (
-              <ListSection
-                title={gt(
-                  "{count, plural, one {{count} discovered skill} other {{count} discovered skills}}",
-                  { count: filteredSkills.discovered.length },
-                )}
-              >
-                {filteredSkills.discovered.map((entry, index) => {
-                  const providerNames = entry.providers
-                    .map((provider) => provider.providerDisplayName)
-                    .join(" · ");
-                  const description =
-                    entry.skill.shortDescription?.trim() || entry.skill.description?.trim() || "";
-                  return (
-                    <View
-                      key={entry.id}
-                      className={cn(
-                        "bg-grouped-card",
-                        index > 0 && "border-t border-border-subtle",
-                      )}
-                    >
-                      <View className="flex-row items-start gap-3 px-4 py-3.5">
-                        <SkillTileIcon skill={entry.skill} environmentId={environmentId} />
-                        <View className="min-w-0 flex-1 gap-1">
-                          <Text
-                            textRole="body"
-                            className="font-t3-medium text-foreground"
-                            numberOfLines={1}
-                          >
-                            {humanizeSkillDisplayName(entry.skill)}
-                          </Text>
-                          <Text
-                            className="font-mono text-2xs text-foreground-muted"
-                            numberOfLines={1}
-                          >
-                            /{entry.skill.name}
-                          </Text>
-                          {description ? (
-                            <Text
-                              textRole="footnote"
-                              className="text-foreground-muted"
-                              numberOfLines={2}
-                            >
-                              {description}
-                            </Text>
-                          ) : null}
-                          <View className="flex-row flex-wrap items-center gap-1.5 pt-0.5">
-                            <View className="rounded-md bg-subtle px-1.5 py-0.5">
+            {showSkillAssistantFilter ? (
+              skillAssistantOptions.length <= 4 ? (
+                <SegmentedControl
+                  size="compact"
+                  options={skillAssistantOptions}
+                  selected={effectiveSkillProviderFilter ?? sharedAssistantFilterValue}
+                  onSelect={(next) => setSkillProviderFilter(next)}
+                />
+              ) : (
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerClassName="flex-row gap-2"
+                >
+                  {skillAssistantOptions.map((option) => (
+                    <Chip
+                      key={option.value}
+                      size="small"
+                      label={option.label}
+                      selected={
+                        (effectiveSkillProviderFilter ?? sharedAssistantFilterValue) ===
+                        option.value
+                      }
+                      onPress={() => setSkillProviderFilter(option.value)}
+                    />
+                  ))}
+                </ScrollView>
+              )
+            ) : null}
+
+            {filteredSkills.totalCount === 0 ? (
+              <EmptyState
+                variant="plain"
+                title={gt("No matching skills")}
+                detail={gt("Try another search term to find skills in this environment.")}
+              />
+            ) : (
+              <>
+                {effectiveSkillProviderFilter !== null ? exclusiveSkillSections : null}
+                {filteredSkills.anywork.length > 0 ? (
+                  <ListSection
+                    title={gt("Provided by AnyWork ({count})", {
+                      count: filteredSkills.anywork.length,
+                    })}
+                  >
+                    {filteredSkills.anywork.map((entry, index) => {
+                      const skill = entry.skill;
+                      const isBusy = busyId === `skill:${skill.id}`;
+                      return (
+                        <View
+                          key={skill.id}
+                          className={cn(
+                            "bg-grouped-card",
+                            index > 0 && "border-t border-border-subtle",
+                          )}
+                        >
+                          <View className="flex-row items-start gap-3 px-4 py-3.5">
+                            <SkillTileIcon
+                              skill={{
+                                name: skill.slug,
+                                displayName: skill.displayName,
+                                description: skill.description,
+                                path: skill.filePath,
+                                icon: skill.icon,
+                                brandColor: skill.brandColor,
+                                iconPath: skill.iconPath,
+                                iconUrl: skill.iconUrl,
+                              }}
+                              environmentId={environmentId}
+                            />
+                            <View className="min-w-0 flex-1 gap-1">
                               <Text
-                                textRole="caption"
-                                className="font-t3-medium text-foreground-muted"
+                                textRole="body"
+                                className="font-t3-medium text-foreground"
+                                numberOfLines={1}
                               >
-                                {sourceLabels[entry.sourceKind]}
+                                {skill.displayName}
                               </Text>
-                            </View>
-                            <View className="rounded-md bg-subtle px-1.5 py-0.5">
                               <Text
-                                textRole="caption"
-                                className="font-t3-medium text-foreground-muted"
+                                className="font-mono text-2xs text-foreground-muted"
+                                numberOfLines={1}
                               >
-                                {providerNames}
+                                ${skill.slug}
                               </Text>
+                              {skill.description ? (
+                                <Text
+                                  textRole="footnote"
+                                  className="text-foreground-muted"
+                                  numberOfLines={2}
+                                >
+                                  {skill.description}
+                                </Text>
+                              ) : null}
                             </View>
+                            <ThemedSwitch
+                              accessibilityLabel={skill.displayName}
+                              value={skill.enabled}
+                              disabled={!canWriteSkills || isBusy}
+                              onValueChange={(next) => void handleToggleSkill(skill, next)}
+                            />
+                          </View>
+                          <View className="flex-row flex-wrap items-center justify-end gap-2 px-4 pb-3">
+                            <Chip
+                              label={gt("New chat")}
+                              icon="square.and.pencil"
+                              onPress={() =>
+                                handleLaunchSkillSlug(skill.slug, {
+                                  supportedProviderInstanceIds: entry.syncedProviders.map(
+                                    (provider) => provider.providerInstanceId,
+                                  ),
+                                })
+                              }
+                            />
                           </View>
                         </View>
-                        <Chip
-                          label={gt("New chat")}
-                          icon="square.and.pencil"
-                          onPress={() => handleLaunchSkillSlug(entry.skill.name)}
-                        />
-                      </View>
-                    </View>
-                  );
-                })}
-              </ListSection>
-            ) : null}
+                      );
+                    })}
+                  </ListSection>
+                ) : null}
+
+                {filteredSkills.userManaged.length > 0 ||
+                filteredSkills.userDiscovered.length > 0 ? (
+                  <ListSection
+                    title={gt("My skills ({count})", {
+                      count:
+                        filteredSkills.userManaged.length + filteredSkills.userDiscovered.length,
+                    })}
+                  >
+                    {(() => {
+                      const renderManagedRow = (
+                        entry: (typeof filteredSkills.userManaged)[number],
+                        showBorder: boolean,
+                      ) => {
+                        const skill = entry.skill;
+                        const isBusy = busyId === `skill:${skill.id}`;
+                        return (
+                          <View
+                            key={skill.id}
+                            className={cn(
+                              "bg-grouped-card",
+                              showBorder && "border-t border-border-subtle",
+                            )}
+                          >
+                            <View className="flex-row items-start gap-3 px-4 py-3.5">
+                              <SkillTileIcon
+                                skill={{
+                                  name: skill.slug,
+                                  displayName: skill.displayName,
+                                  description: skill.description,
+                                  path: skill.filePath,
+                                  icon: skill.icon,
+                                  brandColor: skill.brandColor,
+                                  iconPath: skill.iconPath,
+                                  iconUrl: skill.iconUrl,
+                                }}
+                                environmentId={environmentId}
+                              />
+                              <View className="min-w-0 flex-1 gap-1">
+                                <Text
+                                  textRole="body"
+                                  className="font-t3-medium text-foreground"
+                                  numberOfLines={1}
+                                >
+                                  {skill.displayName}
+                                </Text>
+                                <Text
+                                  className="font-mono text-2xs text-foreground-muted"
+                                  numberOfLines={1}
+                                >
+                                  ${skill.slug}
+                                </Text>
+                                {skill.description ? (
+                                  <Text
+                                    textRole="footnote"
+                                    className="text-foreground-muted"
+                                    numberOfLines={2}
+                                  >
+                                    {skill.description}
+                                  </Text>
+                                ) : null}
+                                <View className="flex-row flex-wrap items-center gap-1.5 pt-0.5">
+                                  <View className="rounded-md bg-subtle px-1.5 py-0.5">
+                                    <Text
+                                      textRole="caption"
+                                      className="font-t3-medium text-foreground-muted"
+                                    >
+                                      {skill.scope === "personal" ? gt("Global") : gt("Project")}
+                                    </Text>
+                                  </View>
+                                  {skill.pluginId ? (
+                                    <Pressable
+                                      accessibilityRole="button"
+                                      hitSlop={6}
+                                      onPress={() => openPackagesSheet(skill.pluginId)}
+                                      className="rounded-md bg-subtle px-1.5 py-0.5 active:opacity-70"
+                                    >
+                                      <Text
+                                        textRole="caption"
+                                        className="font-t3-medium text-primary-text"
+                                      >
+                                        {skill.pluginId}
+                                      </Text>
+                                    </Pressable>
+                                  ) : null}
+                                  {(skill.assetCount ?? 0) > 0 ? (
+                                    <View className="rounded-md bg-subtle px-1.5 py-0.5">
+                                      <Text
+                                        textRole="caption"
+                                        className="font-t3-medium text-foreground-muted"
+                                      >
+                                        {gt(
+                                          "{count, plural, one {{count} file} other {{count} files}}",
+                                          {
+                                            count: skill.assetCount ?? 0,
+                                          },
+                                        )}
+                                      </Text>
+                                    </View>
+                                  ) : null}
+                                </View>
+                              </View>
+                              <ThemedSwitch
+                                accessibilityLabel={skill.displayName}
+                                value={skill.enabled}
+                                disabled={!canWriteSkills || isBusy}
+                                onValueChange={(next) => void handleToggleSkill(skill, next)}
+                              />
+                            </View>
+
+                            <View className="flex-row flex-wrap items-center justify-end gap-2 px-4 pb-3">
+                              <Chip
+                                label={gt("New chat")}
+                                icon="square.and.pencil"
+                                onPress={() =>
+                                  handleLaunchSkillSlug(skill.slug, {
+                                    ...(skill.spaceRoot ? { spaceRoot: skill.spaceRoot } : {}),
+                                    supportedProviderInstanceIds: entry.syncedProviders.map(
+                                      (provider) => provider.providerInstanceId,
+                                    ),
+                                  })
+                                }
+                              />
+                              {canWriteSkills && !skill.pluginId ? (
+                                <Button
+                                  size="compact"
+                                  tone="danger"
+                                  disabled={isBusy}
+                                  label={gt("Delete")}
+                                  onPress={() => handleDeleteSkill(skill)}
+                                />
+                              ) : null}
+                            </View>
+                          </View>
+                        );
+                      };
+
+                      const renderDiscoveredRow = (
+                        entry: (typeof filteredSkills.userDiscovered)[number],
+                        showBorder: boolean,
+                      ) => {
+                        const description =
+                          entry.skill.shortDescription?.trim() ||
+                          entry.skill.description?.trim() ||
+                          "";
+                        return (
+                          <View
+                            key={entry.id}
+                            className={cn(
+                              "bg-grouped-card",
+                              showBorder && "border-t border-border-subtle",
+                            )}
+                          >
+                            <View className="flex-row items-start gap-3 px-4 py-3.5">
+                              <SkillTileIcon skill={entry.skill} environmentId={environmentId} />
+                              <View className="min-w-0 flex-1 gap-1">
+                                <Text
+                                  textRole="body"
+                                  className="font-t3-medium text-foreground"
+                                  numberOfLines={1}
+                                >
+                                  {humanizeSkillDisplayName(entry.skill)}
+                                </Text>
+                                <Text
+                                  className="font-mono text-2xs text-foreground-muted"
+                                  numberOfLines={1}
+                                >
+                                  ${entry.skill.name}
+                                </Text>
+                                {description ? (
+                                  <Text
+                                    textRole="footnote"
+                                    className="text-foreground-muted"
+                                    numberOfLines={2}
+                                  >
+                                    {description}
+                                  </Text>
+                                ) : null}
+                                <View className="flex-row flex-wrap items-center gap-1.5 pt-0.5">
+                                  <View className="rounded-md bg-subtle px-1.5 py-0.5">
+                                    <Text
+                                      textRole="caption"
+                                      className="font-t3-medium text-foreground-muted"
+                                    >
+                                      {sourceLabels[entry.sourceKind]}
+                                    </Text>
+                                  </View>
+                                </View>
+                              </View>
+                              <Chip
+                                label={gt("New chat")}
+                                icon="square.and.pencil"
+                                onPress={() =>
+                                  handleLaunchSkillSlug(entry.skill.name, {
+                                    supportedProviderInstanceIds: entry.providers.map(
+                                      (provider) => provider.providerInstanceId,
+                                    ),
+                                  })
+                                }
+                              />
+                            </View>
+                          </View>
+                        );
+                      };
+
+                      if (groupedMySkills.groups.length === 0) {
+                        return (
+                          <>
+                            {filteredSkills.userManaged.map((entry, index) =>
+                              renderManagedRow(entry, index > 0),
+                            )}
+                            {filteredSkills.userDiscovered.map((entry, index) =>
+                              renderDiscoveredRow(
+                                entry,
+                                filteredSkills.userManaged.length > 0 || index > 0,
+                              ),
+                            )}
+                          </>
+                        );
+                      }
+
+                      return (
+                        <>
+                          {groupedMySkills.ungrouped.map((item, index) =>
+                            item.kind === "managed"
+                              ? renderManagedRow(item.entry, index > 0)
+                              : renderDiscoveredRow(item.entry, index > 0),
+                          )}
+                          {groupedMySkills.groups.map((subgroup, groupIndex) => {
+                            const toggleKey = `shared:${subgroup.name}`;
+                            const expanded = isSkillGroupExpanded(toggleKey, subgroup.items.length);
+                            const showHeaderBorder =
+                              groupedMySkills.ungrouped.length > 0 || groupIndex > 0;
+                            return (
+                              <View key={toggleKey}>
+                                {renderSkillGroupHeader(
+                                  toggleKey,
+                                  subgroup.name,
+                                  subgroup.items.length,
+                                  showHeaderBorder,
+                                )}
+                                {expanded
+                                  ? subgroup.items.map((item) =>
+                                      item.kind === "managed"
+                                        ? renderManagedRow(item.entry, true)
+                                        : renderDiscoveredRow(item.entry, true),
+                                    )
+                                  : null}
+                              </View>
+                            );
+                          })}
+                        </>
+                      );
+                    })()}
+                  </ListSection>
+                ) : null}
+
+                {effectiveSkillProviderFilter === null ? exclusiveSkillSections : null}
+              </>
+            )}
           </View>
         )
+      ) : null}
+
+      {installSkillSheetOpen ? (
+        <Sheet
+          title={gt("Install skill with agent")}
+          onClose={() => setInstallSkillSheetOpen(false)}
+        >
+          <FitSheet
+            header={null}
+            avoidsKeyboard
+            footer={
+              <View className="flex-row gap-2">
+                <View className="flex-1">
+                  <Button
+                    tone="secondary"
+                    label={gt("Cancel")}
+                    onPress={() => setInstallSkillSheetOpen(false)}
+                  />
+                </View>
+                <View className="flex-1">
+                  <Button
+                    tone="primary"
+                    label={gt("Start install chat")}
+                    onPress={handleStartInstallSkillChat}
+                  />
+                </View>
+              </View>
+            }
+          >
+            <View className="gap-4">
+              <Text textRole="footnote" className="text-foreground-muted">
+                {gt(
+                  "Start a guided chat using ${slug}. The agent inspects the source, installs into ~/.agents/skills (synced across assistants), checks dependencies, and verifies the setup.",
+                  { slug: INSTALL_SKILL_SLUG },
+                )}
+              </Text>
+              <View className="gap-1.5">
+                <Text textRole="footnote" className="font-t3-medium text-foreground">
+                  {gt("Repository URL or skill name")}
+                </Text>
+                <AppTextInput
+                  value={installSkillSource}
+                  onChangeText={setInstallSkillSource}
+                  placeholder={gt("https://github.com/org/my-skill")}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  returnKeyType="done"
+                  onSubmitEditing={handleStartInstallSkillChat}
+                  className="rounded-xl border border-border-subtle bg-grouped-card px-3 py-2.5 text-sm text-foreground"
+                />
+              </View>
+              {envProjects.length > 0 ? (
+                <View className="gap-2">
+                  <Text textRole="footnote" className="font-t3-medium text-foreground">
+                    {gt("Scope")}
+                  </Text>
+                  <SegmentedControl
+                    size="compact"
+                    options={[
+                      { value: "personal", label: gt("Global") },
+                      { value: "space", label: gt("Project") },
+                    ]}
+                    selected={installSkillScope}
+                    onSelect={(next) => {
+                      if (next === "personal" || next === "space") {
+                        setInstallSkillScope(next);
+                      }
+                    }}
+                  />
+                </View>
+              ) : null}
+              {installSkillScope === "space" && envProjects.length > 1 ? (
+                <ListSection title={gt("Project")}>
+                  {envProjects.map((project, index) => {
+                    const selected =
+                      installSkillTargetProject !== undefined &&
+                      project.id === installSkillTargetProject.id;
+                    return (
+                      <RowPressable
+                        key={String(project.id)}
+                        onPress={() => setInstallSkillProjectId(String(project.id))}
+                        className={cn(
+                          "flex-row items-center justify-between gap-3 bg-grouped-card px-4 py-3",
+                          index > 0 && "border-t border-border-subtle",
+                        )}
+                      >
+                        <Text textRole="body" className="flex-1 text-foreground" numberOfLines={1}>
+                          {project.title}
+                        </Text>
+                        {selected ? (
+                          <SymbolView
+                            name="checkmark"
+                            size={14}
+                            tintColorClassName="accent-primary-text"
+                          />
+                        ) : null}
+                      </RowPressable>
+                    );
+                  })}
+                </ListSection>
+              ) : null}
+            </View>
+          </FitSheet>
+        </Sheet>
       ) : null}
 
       {packagesSheetOpen ? (
@@ -1455,7 +2845,7 @@ function CustomizeEnvironmentBody(props: {
                                 textRole="caption"
                                 className="font-t3-medium text-foreground-muted"
                               >
-                                {pkg.scope === "personal" ? gt("Personal") : gt("Project")}
+                                {pkg.scope === "personal" ? gt("Global") : gt("Project")}
                               </Text>
                             </View>
                             <View className="rounded-md bg-subtle px-1.5 py-0.5">
@@ -1475,7 +2865,7 @@ function CustomizeEnvironmentBody(props: {
                               {pkg.skills.map((skill) => (
                                 <Chip
                                   key={skill.id}
-                                  label={`/${skill.slug}`}
+                                  label={`$${skill.slug}`}
                                   onPress={() => {
                                     setPackagesSheetOpen(false);
                                     setFocusedPackageId(null);
@@ -1530,6 +2920,104 @@ function CustomizeEnvironmentBody(props: {
                 })}
               </ListSection>
             )}
+          </FitSheet>
+        </Sheet>
+      ) : null}
+
+      {oauthDeviceFlow ? (
+        <Sheet
+          title={gt("Sign in to {name}", { name: oauthDeviceFlow.connector.name })}
+          onClose={() => setOauthDeviceFlow(null)}
+        >
+          <FitSheet
+            header={null}
+            footer={
+              <View className="flex-row gap-2">
+                <View className="flex-1">
+                  {oauthDeviceFlow.waiting ? (
+                    <Button
+                      tone="secondary"
+                      fullWidth
+                      label={gt("Cancel sign-in")}
+                      loading={busyId === `oauth-cancel:${oauthDeviceFlow.connector.id}`}
+                      disabled={busyId === `oauth-cancel:${oauthDeviceFlow.connector.id}`}
+                      onPress={() => void handleCancelDeviceOAuth()}
+                    />
+                  ) : (
+                    <Button
+                      tone="secondary"
+                      fullWidth
+                      label={gt("Close")}
+                      onPress={() => setOauthDeviceFlow(null)}
+                    />
+                  )}
+                </View>
+                <View className="flex-1">
+                  {oauthDeviceFlow.errorMessage ? (
+                    <Button
+                      tone="primary"
+                      fullWidth
+                      label={gt("Try again")}
+                      onPress={() => void handleStartOAuth(oauthDeviceFlow.connector)}
+                    />
+                  ) : (
+                    <Button
+                      tone="primary"
+                      fullWidth
+                      label={gt("Open browser")}
+                      onPress={() => {
+                        void tryOpenExternalUrl(
+                          oauthDeviceFlow.authorizationUrl,
+                          "provider-auth",
+                        ).then((opened) => {
+                          if (!opened) {
+                            setErrorMessage(gt("Could not open the sign-in link on this device."));
+                          }
+                        });
+                      }}
+                    />
+                  )}
+                </View>
+              </View>
+            }
+          >
+            <Text textRole="footnote" className="text-foreground-muted">
+              {gt(
+                "Enter this code in your browser to approve access. The server finishes signing in even if you leave the app.",
+              )}
+            </Text>
+            <View className="flex-row items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3">
+              <Text
+                selectable
+                textRole="headline"
+                className="font-mono font-semibold tracking-widest text-foreground"
+              >
+                {oauthDeviceFlow.userCode}
+              </Text>
+              <Button
+                size="compact"
+                tone="secondary"
+                label={copiedDeviceCode ? gt("Copied") : gt("Copy code")}
+                onPress={() => {
+                  void Clipboard.setStringAsync(oauthDeviceFlow.userCode)
+                    .then(() => setCopiedDeviceCode(true))
+                    .catch(() => setErrorMessage(gt("Could not copy the code.")));
+                }}
+              />
+            </View>
+            <Text textRole="caption" className="font-mono text-foreground-muted">
+              {oauthDeviceFlow.verificationUri}
+            </Text>
+            {oauthDeviceFlow.errorMessage ? (
+              <ErrorBanner message={oauthDeviceFlow.errorMessage} />
+            ) : oauthDeviceFlow.waiting ? (
+              <View className="flex-row items-center gap-2 py-1">
+                <AppActivityIndicator size="small" />
+                <Text textRole="footnote" className="text-foreground-muted">
+                  {gt("Waiting for browser approval…")}
+                </Text>
+              </View>
+            ) : null}
           </FitSheet>
         </Sheet>
       ) : null}
@@ -1709,6 +3197,256 @@ function CustomizeEnvironmentBody(props: {
                 </ListSection>
               </View>
             )}
+          </FitSheet>
+        </Sheet>
+      ) : null}
+      {pendingRegistryEntry && pendingOption ? (
+        <Sheet
+          title={gt("Review and add {name}", { name: pendingRegistryEntry.title })}
+          onClose={() => {
+            if (!savingRegistryEntry) setPendingRegistryEntry(null);
+          }}
+        >
+          <FitSheet header={null}>
+            <View className="gap-4 pb-4">
+              <View className="flex-row items-center gap-3 rounded-xl bg-grouped-card px-4 py-3">
+                <ConnectorTileIcon
+                  iconUrl={pendingRegistryEntry.iconUrl}
+                  darkIconUrl={pendingRegistryEntry.darkIconUrl}
+                  transportKind={pendingOption.kind}
+                />
+                <View className="min-w-0 flex-1 gap-0.5">
+                  <Text
+                    textRole="body"
+                    className="font-t3-medium text-foreground"
+                    numberOfLines={1}
+                  >
+                    {pendingRegistryEntry.title}
+                  </Text>
+                  <Text
+                    textRole="caption"
+                    className="font-mono text-2xs text-foreground-muted"
+                    numberOfLines={1}
+                  >
+                    {`${trustTierLabel(pendingRegistryEntry.trustTier)} · ${pendingRegistryEntry.serverName} · v${pendingRegistryEntry.version}`}
+                  </Text>
+                </View>
+                {primaryRegistryDocsUrl(pendingRegistryEntry) ? (
+                  <Chip
+                    label={gt("Docs")}
+                    onPress={() => {
+                      const docs = primaryRegistryDocsUrl(pendingRegistryEntry);
+                      if (docs) void tryOpenExternalUrl(docs);
+                    }}
+                  />
+                ) : null}
+              </View>
+
+              {pendingRegistryEntry.trustTier === "community_namespace" ||
+              pendingOption.kind === "stdio" ? (
+                <Notice
+                  tone="danger"
+                  message={
+                    pendingOption.kind === "stdio"
+                      ? gt(
+                          "This local stdio connector runs a command on your host machine. Review the pinned package and arguments before adding.",
+                        )
+                      : gt(
+                          "Official MCP Registry listings verify namespace ownership only and are not code audited. Review the URL before connecting.",
+                        )
+                  }
+                />
+              ) : null}
+
+              {pendingRegistryEntry.installOptions.length > 1 ? (
+                <View className="gap-1.5">
+                  <Text textRole="caption" className="px-1 font-t3-medium text-foreground-muted">
+                    {gt("Install method")}
+                  </Text>
+                  <SegmentedControl
+                    size="compact"
+                    options={pendingRegistryEntry.installOptions.map((option, index) => ({
+                      value: index,
+                      label: installOptionLabel(option),
+                    }))}
+                    selected={pendingOptionIndex}
+                    onSelect={(index) => applyPendingRegistryOption(pendingRegistryEntry, index)}
+                  />
+                </View>
+              ) : null}
+
+              <ListSection title={gt("Details")}>
+                <View className="gap-2.5 bg-grouped-card px-4 py-3">
+                  <View className="gap-1">
+                    <Text textRole="caption" className="text-foreground-muted">
+                      {gt("Name")}
+                    </Text>
+                    <AppTextInput
+                      value={pendingConnName}
+                      onChangeText={setPendingConnName}
+                      placeholder={pendingRegistryEntry.title}
+                      className="rounded-lg bg-subtle px-3 py-2 text-foreground"
+                    />
+                  </View>
+                  <View className="gap-1">
+                    <Text textRole="caption" className="text-foreground-muted">
+                      {gt("Connector ID")}
+                    </Text>
+                    <AppTextInput
+                      value={pendingConnId}
+                      onChangeText={setPendingConnId}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      placeholder={suggestRegistryConnectorId(pendingRegistryEntry)}
+                      className="rounded-lg bg-subtle px-3 py-2 font-mono text-foreground"
+                    />
+                  </View>
+                  {pendingHttpOption ? (
+                    <View className="gap-1">
+                      <Text textRole="caption" className="text-foreground-muted">
+                        {gt("Server URL")}
+                      </Text>
+                      <Text textRole="footnote" className="font-mono text-foreground">
+                        {pendingExpandedUrl.url}
+                      </Text>
+                    </View>
+                  ) : pendingStdioOption ? (
+                    <View className="gap-1">
+                      <Text textRole="caption" className="text-foreground-muted">
+                        {gt("Command preview")}
+                      </Text>
+                      <Text textRole="footnote" className="font-mono text-foreground">
+                        {formatCommandPreview(pendingStdioOption.command, pendingStdioOption.args)}
+                      </Text>
+                    </View>
+                  ) : null}
+                </View>
+              </ListSection>
+
+              {pendingHttpOption && pendingHttpOption.urlVariables.length > 0 ? (
+                <ListSection title={gt("URL parameters")}>
+                  <View className="gap-2.5 bg-grouped-card px-4 py-3">
+                    {pendingHttpOption.urlVariables.map((field) => (
+                      <View key={field.name} className="gap-1">
+                        <Text textRole="caption" className="font-mono text-foreground">
+                          {`{${field.name}} *`}
+                        </Text>
+                        <AppTextInput
+                          value={pendingUrlVars[field.name] ?? ""}
+                          onChangeText={(value) =>
+                            setPendingUrlVars((current) => ({ ...current, [field.name]: value }))
+                          }
+                          secureTextEntry={field.isSecret}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          placeholder={field.defaultValue || field.name}
+                          className="rounded-lg bg-subtle px-3 py-2 text-foreground"
+                        />
+                      </View>
+                    ))}
+                  </View>
+                </ListSection>
+              ) : null}
+
+              {pendingHttpOption && pendingAuthMode === "bearer" ? (
+                <ListSection title={gt("Authentication")}>
+                  <View className="gap-1.5 bg-grouped-card px-4 py-3">
+                    <Text textRole="caption" className="text-foreground-muted">
+                      {pendingHttpOption.bearerRequired
+                        ? gt("Bearer token (required)")
+                        : gt("Bearer token (optional)")}
+                    </Text>
+                    <AppTextInput
+                      value={pendingBearerToken}
+                      onChangeText={setPendingBearerToken}
+                      secureTextEntry
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      placeholder={gt("Stored securely outside connectors.json")}
+                      className="rounded-lg bg-subtle px-3 py-2 text-foreground"
+                    />
+                  </View>
+                </ListSection>
+              ) : null}
+
+              {pendingHttpOption && pendingHttpOption.headers.length > 0 ? (
+                <ListSection title={gt("Declared HTTP headers")}>
+                  <View className="gap-2.5 bg-grouped-card px-4 py-3">
+                    {pendingHttpOption.headers.map((field) => (
+                      <View key={field.name} className="gap-1">
+                        <Text textRole="caption" className="font-mono text-foreground">
+                          {field.isRequired ? `${field.name} *` : field.name}
+                        </Text>
+                        <AppTextInput
+                          value={pendingHeaderValues[field.name] ?? ""}
+                          onChangeText={(value) =>
+                            setPendingHeaderValues((current) => ({
+                              ...current,
+                              [field.name]: value,
+                            }))
+                          }
+                          secureTextEntry={field.isSecret}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          placeholder={
+                            field.isSecret
+                              ? gt("Stored securely outside connectors.json")
+                              : (field.defaultValue ?? field.name)
+                          }
+                          className="rounded-lg bg-subtle px-3 py-2 text-foreground"
+                        />
+                      </View>
+                    ))}
+                  </View>
+                </ListSection>
+              ) : null}
+
+              {pendingStdioOption && pendingStdioOption.envVars.length > 0 ? (
+                <ListSection title={gt("Declared environment variables")}>
+                  <View className="gap-2.5 bg-grouped-card px-4 py-3">
+                    {pendingStdioOption.envVars.map((field) => (
+                      <View key={field.name} className="gap-1">
+                        <Text textRole="caption" className="font-mono text-foreground">
+                          {field.isRequired ? `${field.name} *` : field.name}
+                        </Text>
+                        <AppTextInput
+                          value={pendingEnvValues[field.name] ?? ""}
+                          onChangeText={(value) =>
+                            setPendingEnvValues((current) => ({ ...current, [field.name]: value }))
+                          }
+                          secureTextEntry={field.isSecret}
+                          autoCapitalize="none"
+                          autoCorrect={false}
+                          placeholder={
+                            field.isSecret
+                              ? gt("Stored securely outside connectors.json")
+                              : (field.defaultValue ?? field.name)
+                          }
+                          className="rounded-lg bg-subtle px-3 py-2 text-foreground"
+                        />
+                      </View>
+                    ))}
+                  </View>
+                </ListSection>
+              ) : null}
+
+              <View className="flex-row justify-end gap-2 pt-1">
+                <Button
+                  size="compact"
+                  tone="secondary"
+                  disabled={savingRegistryEntry}
+                  label={gt("Cancel")}
+                  onPress={() => setPendingRegistryEntry(null)}
+                />
+                <Button
+                  size="compact"
+                  loading={savingRegistryEntry}
+                  disabled={!canConfirmRegistryInstall}
+                  label={gt("Confirm & add")}
+                  onPress={() => void handleConfirmRegistryInstall()}
+                />
+              </View>
+            </View>
           </FitSheet>
         </Sheet>
       ) : null}

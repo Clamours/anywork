@@ -2253,3 +2253,159 @@ it("suppresses duplicate provider Office items in mobile feed and formats all 51
   expect(formattedFull).toContain('Replaced paragraph: "Filled #51" (P51)');
   expect(formattedFull).not.toContain("more operations");
 });
+
+it("invalidates incremental feed cache when present_files finishes after an earlier assistant message", () => {
+  const at = "2026-06-20T00:00:05.000Z";
+  const cache = createThreadFeedCache();
+  const prompt = projected(userMessage(), 0);
+  const answer = projected(assistantMessage(at), 1);
+  const firstFeed = buildThreadFeed([prompt, answer], { cache });
+  const firstAssistant = firstFeed.find(
+    (row) => row.type === "message" && row.message.role === "assistant",
+  );
+  expect(
+    firstAssistant?.type === "message" ? firstAssistant.message.presentedFiles : undefined,
+  ).toBeUndefined();
+
+  const presentFilesItem = projected(
+    {
+      ...base("item-present-files", at, 2),
+      type: "dynamic_tool",
+      toolName: "mcp__t3_work__present_files",
+      input: { paths: ["reports/Q4.docx"] },
+      output: {
+        files: [
+          {
+            path: "/workspace/reports/Q4.docx",
+            relativePath: "reports/Q4.docx",
+            isWorkspaceFile: true,
+            title: "Q4 Report.docx",
+            extension: "DOCX",
+            category: "documents",
+            hostKind: "word",
+            sizeBytes: 24_576,
+          },
+        ],
+      },
+    },
+    2,
+  );
+
+  const nextFeed = buildThreadFeed([prompt, answer, presentFilesItem], { cache });
+  const nextAssistant = nextFeed.find(
+    (row) => row.type === "message" && row.message.role === "assistant",
+  );
+  expect(
+    nextAssistant?.type === "message" ? nextAssistant.message.presentedFiles : undefined,
+  ).toEqual([
+    expect.objectContaining({
+      relativePath: "reports/Q4.docx",
+      title: "Q4 Report.docx",
+      hostKind: "word",
+    }),
+  ]);
+});
+
+it("synthesizes a deliverable message entry when present_files runs without assistant text", () => {
+  const at = "2026-06-20T00:00:05.000Z";
+  const prompt = projected(userMessage(), 0);
+  const presentFilesItem = projected(
+    {
+      ...base("item-present-only", at, 1),
+      type: "dynamic_tool",
+      toolName: "present_files",
+      input: { paths: ["slides/deck.pptx"] },
+      output: {
+        structuredContent: {
+          files: [
+            {
+              path: "/workspace/slides/deck.pptx",
+              relativePath: "slides/deck.pptx",
+              isWorkspaceFile: true,
+              title: "Executive Deck.pptx",
+              extension: "PPTX",
+              category: "slides",
+              hostKind: "powerpoint",
+              sizeBytes: 51_200,
+            },
+          ],
+        },
+      },
+    },
+    1,
+  );
+
+  const feed = buildThreadFeed([prompt, presentFilesItem]);
+  const assistantEntry = feed.find(
+    (row) => row.type === "message" && row.message.role === "assistant",
+  );
+  expect(assistantEntry?.type === "message" ? assistantEntry.id : null).toBe(
+    `deliverables:${runId}`,
+  );
+  expect(
+    assistantEntry?.type === "message" ? assistantEntry.message.presentedFiles : undefined,
+  ).toEqual([
+    expect.objectContaining({
+      relativePath: "slides/deck.pptx",
+      hostKind: "powerpoint",
+    }),
+  ]);
+});
+
+it("attaches non-checkpoint threadContentChanges and invalidates incremental cache on update", () => {
+  const at = "2026-06-20T00:00:05.000Z";
+  const cache = createThreadFeedCache();
+  const rows = [projected(userMessage(), 0), projected(assistantMessage(at), 1)];
+
+  const initialFeed = buildThreadFeed(rows, { cache, threadContentChanges: [] });
+  const initialAssistant = initialFeed.find(
+    (row) => row.type === "message" && row.message.role === "assistant",
+  );
+  expect(
+    initialAssistant?.type === "message" ? initialAssistant.message.turnContentFiles : undefined,
+  ).toBeUndefined();
+
+  const updatedFeed = buildThreadFeed(rows, {
+    cache,
+    threadContentChanges: [
+      {
+        id: "change-proposal",
+        source: "file_change",
+        scope: "workspace",
+        title: "proposal.docx",
+        workspaceRelativePath: "docs/proposal.docx",
+        localPath: "/workspace/docs/proposal.docx",
+        runIds: [runId],
+        latestRunId: runId,
+        latestEntryId: null,
+        sourceThreadId: threadId,
+        additions: 0,
+        deletions: 0,
+        sizeBytes: 12_000,
+        updatedAt: at,
+      },
+      {
+        id: "change-checkpoint",
+        source: "checkpoint",
+        scope: "workspace",
+        title: "ignored.ts",
+        workspaceRelativePath: "src/ignored.ts",
+        localPath: "/workspace/src/ignored.ts",
+        runIds: [runId],
+        latestRunId: runId,
+        latestEntryId: null,
+        sourceThreadId: threadId,
+        additions: 10,
+        deletions: 2,
+        sizeBytes: 512,
+        updatedAt: at,
+      },
+    ],
+  });
+  const updatedAssistant = updatedFeed.find(
+    (row) => row.type === "message" && row.message.role === "assistant",
+  );
+  expect(
+    updatedAssistant?.type === "message" ? updatedAssistant.message.turnContentFiles : undefined,
+  ).toEqual([{ path: "docs/proposal.docx", additions: 0, deletions: 0 }]);
+});

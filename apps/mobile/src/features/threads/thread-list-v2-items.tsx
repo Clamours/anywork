@@ -651,6 +651,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly activationKey?: string;
   readonly searchMatch?: EnvironmentThreadSearchMatch;
   readonly searchQuery?: string;
+  readonly indentedInFolder?: boolean;
   readonly simultaneousSwipeGesture?: ComponentProps<typeof ThreadSwipeable>["simultaneousWith"];
 }) {
   const { width: windowWidth, fontScale } = useWindowDimensions();
@@ -947,11 +948,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     ? gt("Opens the thread")
     : primaryAction.swipeHint;
 
-  const titleTextInset = props.project ? projectIconSize + 8 : 0;
+  const showProjectFavicon = Boolean(props.project) && props.indentedInFolder !== true;
+  const titleTextInset = showProjectFavicon ? projectIconSize + 8 : 0;
   const cardContent = (
     <>
       <View className="flex-row items-start gap-2">
-        {props.project ? (
+        {showProjectFavicon && props.project ? (
           <View className="justify-center" style={{ height: titleLineHeight }}>
             <ProjectFavicon
               environmentId={thread.environmentId}
@@ -1186,6 +1188,22 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     cardContent
   );
 
+  const indentedInFolder = props.indentedInFolder === true;
+  const folderIndentedContent = indentedInFolder ? (
+    <View className={cn("relative", sidebarPane ? "pl-5" : "pl-6")}>
+      <View
+        pointerEvents="none"
+        className={cn(
+          "absolute top-0 bottom-0 w-px",
+          sidebarPane ? "left-2.5 bg-drawer-border/80" : "left-2.5 bg-border-subtle",
+        )}
+      />
+      {fadedCardContent}
+    </View>
+  ) : (
+    fadedCardContent
+  );
+
   const rowContent = (close: () => void) => (
     <RowPressable
       key={`${thread.environmentId}:${thread.id}`}
@@ -1207,12 +1225,12 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       style={rowAppearance.cardStyle}
     >
       {sidebarPane ? (
-        fadedCardContent
+        folderIndentedContent
       ) : (
         <View>
-          <View className={THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME}>{fadedCardContent}</View>
+          <View className={THREAD_LIST_V2_ROW_CONTENT_CLASS_NAME}>{folderIndentedContent}</View>
           {THREAD_LIST_V2_ROW_DIVIDERS && props.showTrailingDivider !== false ? (
-            <View className="ml-5 h-px bg-border-subtle" />
+            <View className={cn("h-px bg-border-subtle", indentedInFolder ? "ml-11" : "ml-5")} />
           ) : null}
         </View>
       )}

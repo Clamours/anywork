@@ -2,8 +2,8 @@ import { useComposerAttachmentActions } from "./use-composer-attachment-actions"
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Effect from "effect/Effect";
 import * as Dialog from "../components/ui/Dialog";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
-import { readEnvironmentScope } from "./session";
+import { AuthFilesystemReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import { readEnvironmentScope, useEnvironmentScope } from "./session";
 import { useAtomValue } from "@effect/atom-react";
 import { compactBeforeSendTokens } from "@t3tools/client-runtime/state/context-window";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/shell";
@@ -137,6 +137,8 @@ import { useThreadSelection } from "./use-thread-selection";
 import { enqueueThreadOutboxMessage } from "./thread-outbox";
 import { dispatchingQueuedMessageIdsAtom, useThreadOutboxMessages } from "./use-thread-outbox";
 import { threadEnvironment } from "./threads";
+import { orchestrationEnvironment } from "./orchestration";
+import { useEnvironmentQuery } from "./query";
 import { useAtomCommand } from "./use-atom-command";
 
 const EMPTY_QUEUE_WORKFLOW_ATOM = Atom.make<null>(null).pipe(
@@ -297,6 +299,32 @@ export function useThreadComposerState(input: {
   // detail is usually present but empty during a worktree checkout, so this
   // cannot be an either/or with the loaded messages.
   const pendingCreationMessage = selectedThreadCreation?.message ?? null;
+  const canReadContentChanges = useEnvironmentScope(
+    selectedThreadDetailRef?.environmentId ?? null,
+    AuthFilesystemReadScope,
+  );
+  const contentChangesQuery = useEnvironmentQuery(
+    selectedThreadDetailRef !== null && canReadContentChanges
+      ? orchestrationEnvironment.threadContentChanges({
+          environmentId: selectedThreadDetailRef.environmentId,
+          input: { threadId: selectedThreadDetailRef.threadId },
+        })
+      : null,
+  );
+  const latestSettledRunId =
+    selectedThreadShell?.latestRun?.completedAt != null
+      ? `${selectedThreadShell.latestRun.runId}:${selectedThreadShell.latestRun.completedAt}`
+      : null;
+  const lastRefreshedRunRef = useRef<string | null>(latestSettledRunId);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes thread content changes once a run finishes so newly generated or presented deliverables appear immediately
+  useEffect(() => {
+    if (lastRefreshedRunRef.current === latestSettledRunId) return;
+    lastRefreshedRunRef.current = latestSettledRunId;
+    if (selectedThreadDetailRef !== null && canReadContentChanges) {
+      contentChangesQuery.refresh();
+    }
+  }, [latestSettledRunId, selectedThreadDetailRef, canReadContentChanges, contentChangesQuery]);
+  const threadContentChanges = contentChangesQuery.data?.files;
   const [feedCache] = useState(createThreadFeedCache);
   const selectedThreadFeed = (() => {
     const pendingCreation =
@@ -311,6 +339,7 @@ export function useThreadComposerState(input: {
       officeDocuments:
         selectedThreadShell?.officeDocuments ??
         selectedThreadProjection?.projection.thread.officeDocuments,
+      ...(threadContentChanges !== undefined ? { threadContentChanges } : {}),
       cache: feedCache,
       resolve,
       locale,
@@ -1046,6 +1075,8 @@ export function useThreadComposerState(input: {
     feedbackSubmissions,
     dismissFeedback,
     selectedThreadFeed,
+    threadContentChanges: threadContentChanges ?? [],
+    refreshThreadContentChanges: contentChangesQuery.refresh,
     selectedThreadActivityRun,
     selectedThreadAnnouncedRun,
     selectedThreadDetailBehindShell,

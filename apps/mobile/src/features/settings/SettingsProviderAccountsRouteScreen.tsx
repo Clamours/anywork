@@ -163,9 +163,12 @@ function ProviderAccount({
   const cancel = useAtomCommand(serverEnvironment.cancelProviderAuth, options);
   const logout = useAtomCommand(serverEnvironment.logoutProviderAuth, options);
   const removeMethod = useAtomCommand(serverEnvironment.removeProviderAuthMethod, options);
+  const refresh = useAtomCommand(serverEnvironment.refreshProviders, options);
   const canRemoveMethod = useAtomValue(
     serverEnvironment.removeProviderAuthMethod.permissionAtom(environmentId),
   );
+  const canRefresh =
+    useAtomValue(serverEnvironment.refreshProviders.permissionAtom(environmentId)) === true;
   // Matches ListRowLayout: large text stacks the action below instead of squeezing the status.
   const stacked = useWindowDimensions().fontScale >= 1.5;
   const [pending, setPending] = useState(false);
@@ -275,7 +278,9 @@ function ProviderAccount({
                 ? gt("Not installed")
                 : usesCredentials
                   ? gt("Connect to load models")
-                  : gt("Not signed in");
+                  : provider.driver === "antigravity" && provider.auth.status === "unknown"
+                    ? gt("Sign-in not checked")
+                    : gt("Not signed in");
   // A provider with several sign-in methods picks one from a menu on the same control.
   const methodActions: MenuAction[] = methods.map((method) => ({
     id: `method:${method.id}`,
@@ -517,6 +522,22 @@ function ProviderAccount({
             </Text>
           ) : null}
         </View>
+      ) : null}
+      {!active &&
+      !signedIn &&
+      !needsExternalSetup &&
+      provider.enabled &&
+      provider.installed &&
+      canRefresh &&
+      (provider.driver === "antigravity" || provider.auth.status === "unknown") ? (
+        <SettingsActionRow
+          icon="arrow.clockwise"
+          label={gt("Refresh status")}
+          disabled={disabled}
+          onPress={() => {
+            void run(() => refresh({ environmentId, input: { instanceId, refreshModels: true } }));
+          }}
+        />
       ) : null}
       {url ? (
         <SettingsActionRow

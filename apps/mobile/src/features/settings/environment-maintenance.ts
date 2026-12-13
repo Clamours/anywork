@@ -85,7 +85,7 @@ export async function findEnvironmentUpdate(currentVersion: string, signal: Abor
         );
   let version = newestCliReleaseVersion(releases, channel);
 
-  // The feed only includes ten releases, so later nightlies can displace a published preview.
+  // The feed only includes ten releases, so newer releases can displace a published preview.
   for (let page = 1; version === undefined; page++) {
     const response = await fetchReleases(
       cliReleaseIndexPageUrl(page),
