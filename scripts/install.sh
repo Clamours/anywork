@@ -5,7 +5,7 @@
 #   curl -fsSL https://anywork.im/install.sh | sh
 #
 # Environment:
-#   ANYWORK_CHANNEL           release train to follow: stable, nightly, or preview
+#   ANYWORK_CHANNEL           release train to follow: stable or preview
 #                            (default: stable; preview is a maintainers' test train)
 #   ANYWORK_VERSION           exact version to install (overrides ANYWORK_CHANNEL)
 #   ANYWORK_HOME              AnyWork home directory (default: ~/.anywork)
@@ -187,13 +187,13 @@ version="${ANYWORK_VERSION:-}"
 if [ -z "$version" ]; then
   case "$channel" in
     stable) tag_pattern='v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)' ;;
-    nightly | preview) tag_pattern="v\([0-9][^\"]*-${channel}\.[0-9]*\.[0-9]*\)" ;;
-    *) fail "ANYWORK_CHANNEL must be stable, nightly, or preview" ;;
+    preview) tag_pattern="v\([0-9][^\"]*-${channel}\.[0-9]*\.[0-9]*\)" ;;
+    *) fail "ANYWORK_CHANNEL must be stable or preview" ;;
   esac
   tmp_index="$(mktemp)"
   if [ "$channel" = stable ]; then
     # release.yml marks only plain stable releases latest. This is a github.com
-    # page, so it is not cut off by a page of newer nightlies or the API quota.
+    # page, so it is not cut off by newer prereleases or the API quota.
     fetch "https://github.com/${repo}/releases/latest" "$tmp_index" application/json
     version="$(sed -n "s/.*\"tag_name\": *\"${tag_pattern}\".*/\1/p" "$tmp_index" | head -n 1)"
   else

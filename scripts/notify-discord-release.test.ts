@@ -27,9 +27,9 @@ const latestAnnouncement = {
   releaseUrl: new URL("https://github.com/Clamours/anywork/releases/tag/v1.2.3"),
   timestamp: "2026-05-01T01:41:00.000Z",
 } as const;
-const nightlyAnnouncement = { ...latestAnnouncement, target: "prerelease" } as const;
+const prereleaseAnnouncement = { ...latestAnnouncement, target: "prerelease" } as const;
 const webhookUrl = new URL("https://discord.com/api/webhooks/123456/test-secret-token");
-const intro = "A new AnyWork prerelease is available for nightly testers.";
+const intro = "A new AnyWork prerelease is available for testers.";
 const notes = `## What's Changed\n* Fix remote reconnection by @contributor in https://github.com/Clamours/anywork/pull/10\n* Improve thread search in https://github.com/Clamours/anywork/pull/11\n\n**Full Changelog**: https://github.com/Clamours/anywork/compare/v1.2.2...v1.2.3`;
 const formattedNotes = `## What's Changed\n* [Fix remote reconnection](https://github.com/Clamours/anywork/pull/10) by [@contributor](https://github.com/contributor)\n* [Improve thread search](https://github.com/Clamours/anywork/pull/11)\n\n[Full Changelog](https://github.com/Clamours/anywork/compare/v1.2.2...v1.2.3)`;
 const runCli = Command.runWith(notifyDiscordReleaseCommand, { version: "0.0.0" });
@@ -116,7 +116,7 @@ it("keeps stable announcements short even when a long changelog is provided", ()
 it("links contributor profiles and escapes brackets in change titles and bot handles", () => {
   const releaseNotes =
     "* Fix [web] links by @octo-user in https://github.com/Clamours/anywork/pull/12\n* Bump dependencies by @dependabot[bot] in https://github.com/Clamours/anywork/pull/13";
-  const payloads = buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, releaseNotes });
+  const payloads = buildDiscordReleaseAnnouncement({ ...prereleaseAnnouncement, releaseNotes });
   assert.equal(
     payloadDescription(payloads),
     `${intro}\n\n* [Fix \\[web\\] links](https://github.com/Clamours/anywork/pull/12) by [@octo-user](https://github.com/octo-user)\n* [Bump dependencies](https://github.com/Clamours/anywork/pull/13) by [@dependabot\\[bot\\]](https://github.com/apps/dependabot)`,
@@ -127,7 +127,9 @@ it("preserves custom notes and links outside generated GitHub pull request entri
   const releaseNotes =
     "## Migration\n* Written by @someone in the docs\n* Commit https://github.com/Clamours/anywork/commit/abc123\n[Guide](https://example.com/guide)";
   assert.equal(
-    payloadDescription(buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, releaseNotes })),
+    payloadDescription(
+      buildDiscordReleaseAnnouncement({ ...prereleaseAnnouncement, releaseNotes }),
+    ),
     `${intro}\n\n${releaseNotes}`,
   );
 });
@@ -136,20 +138,22 @@ it("posts a generated summary without its folded full list", () => {
   const summary = "**v1.2.3** · 4 changes\n\n## Fixes\n- Stop works again (#1)";
   const releaseNotes = `${summary}\n\n<details>\n<summary>Full changelog</summary>\n\n* fix: raw by @someone in https://github.com/Clamours/anywork/pull/1\n\n</details>\n`;
   assert.equal(
-    payloadDescription(buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, releaseNotes })),
-    `${intro}\n\n**v1.2.3** · 4 changes\n\n## Fixes\n- Stop works again ([#1](https://github.com/Clamours/anywork/pull/1))\n\n[Full changelog](${nightlyAnnouncement.releaseUrl.href})`,
+    payloadDescription(
+      buildDiscordReleaseAnnouncement({ ...prereleaseAnnouncement, releaseNotes }),
+    ),
+    `${intro}\n\n**v1.2.3** · 4 changes\n\n## Fixes\n- Stop works again ([#1](https://github.com/Clamours/anywork/pull/1))\n\n[Full changelog](${prereleaseAnnouncement.releaseUrl.href})`,
   );
 });
 
 it("falls back when notes are missing, empty, or whitespace", () => {
-  const fallback = buildDiscordReleaseAnnouncement(nightlyAnnouncement);
+  const fallback = buildDiscordReleaseAnnouncement(prereleaseAnnouncement);
   assert.equal(payloadDescription(fallback), intro);
   assert.deepStrictEqual(
-    buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, releaseNotes: "" }),
+    buildDiscordReleaseAnnouncement({ ...prereleaseAnnouncement, releaseNotes: "" }),
     fallback,
   );
   assert.deepStrictEqual(
-    buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, releaseNotes: " \r\n\t" }),
+    buildDiscordReleaseAnnouncement({ ...prereleaseAnnouncement, releaseNotes: " \r\n\t" }),
     fallback,
   );
 });
@@ -161,7 +165,7 @@ it("splits long notes at line boundaries without dropping changes or the compari
       (_, i) => `* Change ${i} in https://github.com/Clamours/anywork/pull/${i}\n`,
     ).join("") + notes;
   const payloads = buildDiscordReleaseAnnouncement({
-    ...nightlyAnnouncement,
+    ...prereleaseAnnouncement,
     releaseNotes: longNotes,
   });
   assert.ok(payloads.length > 2);
@@ -184,7 +188,7 @@ it("splits long notes at line boundaries without dropping changes or the compari
       );
     }
     if (index < payloads.length - 1) assert.ok(payload.embeds[0]?.description.endsWith("\n"));
-    assert.equal(payload.embeds[0]?.url, nightlyAnnouncement.releaseUrl.href);
+    assert.equal(payload.embeds[0]?.url, prereleaseAnnouncement.releaseUrl.href);
   }
 });
 
@@ -192,7 +196,7 @@ it("handles oversized lines, words, and Unicode without losing or breaking chara
   const longNotes =
     "a".repeat(9000) + "\n" + "🦋".repeat(4500) + "\n" + "word ".repeat(2000).trim();
   const payloads = buildDiscordReleaseAnnouncement({
-    ...nightlyAnnouncement,
+    ...prereleaseAnnouncement,
     releaseNotes: longNotes,
   });
   assertDiscordLimits(payloads);
@@ -202,9 +206,12 @@ it("handles oversized lines, words, and Unicode without losing or breaking chara
 
 it("accepts exactly 4096 description characters and splits the next character", () => {
   const releaseNotes = "x".repeat(4096 - intro.length - 2);
-  assert.equal(buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, releaseNotes }).length, 1);
+  assert.equal(
+    buildDiscordReleaseAnnouncement({ ...prereleaseAnnouncement, releaseNotes }).length,
+    1,
+  );
   const longer = buildDiscordReleaseAnnouncement({
-    ...nightlyAnnouncement,
+    ...prereleaseAnnouncement,
     releaseNotes: releaseNotes + "x",
   });
   assert.equal(longer.length, 2);
@@ -213,10 +220,10 @@ it("accepts exactly 4096 description characters and splits the next character", 
 });
 
 it("suppresses everyone, here, user, and role mentions on every message", () => {
-  const mentions = `@everyone @here <@123> <@!123> <@&456> <@&${nightlyAnnouncement.roleId}>`;
+  const mentions = `@everyone @here <@123> <@!123> <@&456> <@&${prereleaseAnnouncement.roleId}>`;
   const inert = mentions.replaceAll("@", "@\u200b");
   const payloads = buildDiscordReleaseAnnouncement({
-    ...nightlyAnnouncement,
+    ...prereleaseAnnouncement,
     releaseName: mentions,
     releaseNotes: `${mentions}\n`.repeat(100) + notes,
   });
@@ -239,15 +246,16 @@ it("suppresses everyone, here, user, and role mentions on every message", () => 
 
 it("rejects invalid metadata before sending", () => {
   assert.throws(
-    () => buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, releaseName: "x".repeat(257) }),
+    () =>
+      buildDiscordReleaseAnnouncement({ ...prereleaseAnnouncement, releaseName: "x".repeat(257) }),
     /title exceeds/,
   );
   assert.throws(
-    () => buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, version: "x".repeat(2048) }),
+    () => buildDiscordReleaseAnnouncement({ ...prereleaseAnnouncement, version: "x".repeat(2048) }),
     /footer exceeds/,
   );
   assert.throws(
-    () => buildDiscordReleaseAnnouncement({ ...nightlyAnnouncement, roleId: "123> @everyone" }),
+    () => buildDiscordReleaseAnnouncement({ ...prereleaseAnnouncement, roleId: "123> @everyone" }),
     /Invalid Discord release role/,
   );
 });
@@ -332,7 +340,7 @@ function workflowRun(workflow: string, stepName: string) {
 }
 
 it.layer(NodeServices.layer)("Discord release CLI and workflow", (it) => {
-  it.effect("passes the published nightly body from the workflow to ordered sends", () =>
+  it.effect("passes the published prerelease body from the workflow to ordered sends", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -347,8 +355,8 @@ it.layer(NodeServices.layer)("Discord release CLI and workflow", (it) => {
       const read = workflowRun(workflow, "Read published release notes");
       const shellEnv = {
         RUNNER_TEMP: temp,
-        RELEASE_TAG: nightlyAnnouncement.tag,
-        RELEASE_CHANNEL: "nightly",
+        RELEASE_TAG: prereleaseAnnouncement.tag,
+        RELEASE_CHANNEL: "prerelease",
         FIXTURE_NOTES: publishedNotes,
       };
       const readStatus = yield* spawner.exitCode(
@@ -450,13 +458,13 @@ it.layer(NodeServices.layer)("Discord release CLI and workflow", (it) => {
     }),
   );
 
-  it.effect("fails before sending when the requested nightly notes file cannot be read", () =>
+  it.effect("fails before sending when the requested prerelease notes file cannot be read", () =>
     Effect.gen(function* () {
       const requests: string[] = [];
       const result = yield* runCli([
         ...cliArgs("prerelease"),
         "--release-notes-file",
-        "/missing-nightly-notes.md",
+        "/missing-prerelease-notes.md",
       ]).pipe(Effect.provide([configLayer, captureClient(requests)]), Effect.result);
       assert.equal(result._tag, "Failure");
       assert.deepStrictEqual(requests, []);

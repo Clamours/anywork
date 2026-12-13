@@ -197,7 +197,7 @@ export const buildDiscordReleaseAnnouncement = (
 
   const intro =
     options.target === "prerelease"
-      ? "A new AnyWork prerelease is available for nightly testers."
+      ? "A new AnyWork prerelease is available for testers."
       : `[View full release notes on GitHub](${options.releaseUrl.href})`;
   // Generated summaries fold the full list under <details>, which Discord cannot render.
   const [summary = "", folded] = (options.releaseNotes ?? "").split(/^<details>/m);

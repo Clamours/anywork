@@ -4,7 +4,7 @@
 #   irm https://anywork.im/install.ps1 | iex
 #
 # Environment:
-#   ANYWORK_CHANNEL           release train to follow: stable, nightly, or preview
+#   ANYWORK_CHANNEL           release train to follow: stable or preview
 #                            (default: stable; preview is a maintainers' test train)
 #   ANYWORK_VERSION           exact version to install (overrides ANYWORK_CHANNEL)
 #   ANYWORK_HOME              AnyWork home directory (default: ~\.anywork)
@@ -149,13 +149,12 @@ $version = $env:ANYWORK_VERSION
 if (-not $version) {
   $tagPattern = switch ($channel) {
     "stable" { '^v\d+\.\d+\.\d+$' }
-    "nightly" { '^v\d+\.\d+\.\d+-nightly\.\d+\.\d+$' }
     "preview" { '^v\d+\.\d+\.\d+-preview\.\d+\.\d+$' }
-    default { Fail "ANYWORK_CHANNEL must be stable, nightly, or preview" }
+    default { Fail "ANYWORK_CHANNEL must be stable or preview" }
   }
   if ($channel -eq "stable") {
     # release.yml marks only plain stable releases latest. This is a github.com
-    # page, so it is not cut off by a page of newer nightlies or the API quota.
+    # page, so it is not cut off by newer prereleases or the API quota.
     $release = Invoke-Retrying { Invoke-RestMethod -Uri "https://github.com/$repo/releases/latest" -Headers @{ "User-Agent" = "anywork-install"; "Accept" = "application/json" } }
     $tag = ($release | Where-Object { $_.tag_name -match $tagPattern }).tag_name
   } else {

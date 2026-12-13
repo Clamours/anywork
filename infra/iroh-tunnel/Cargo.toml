@@ -1,10 +1,6 @@
 [workspace]
 resolver = "2"
-members = [
-  "crates/tunnel-core",
-  "crates/anywork-tunnel",
-  "crates/anywork-edge-gateway",
-]
+members = ["crates/tunnel-core", "crates/anywork-tunnel", "crates/anywork-edge-gateway"]
 
 [workspace.package]
 version = "0.1.0"

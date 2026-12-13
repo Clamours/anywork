@@ -27,6 +27,14 @@ const t = messagesFor(locale).home;
 const layoutT = messagesFor(locale).layout;
 const downloadHref = localizedHref(locale, "/download");
 
+const configuredFeatureBots = process.env.ANYWORK_FEATURE_BOTS?.trim().toLowerCase() ?? "";
+const isBotsFeatureEnabled =
+  configuredFeatureBots === "1" || configuredFeatureBots === "true"
+    ? true
+    : configuredFeatureBots === "0" || configuredFeatureBots === "false"
+      ? false
+      : import.meta.env.DEV;
+
 const heroSlides = [
   {
     key: "workspace",
@@ -40,12 +48,16 @@ const heroSlides = [
     alt: t.stageAlts.coding,
     img: heroCodingShot,
   },
-  {
-    key: "bots",
-    label: t.stageTabs.bots,
-    alt: t.stageAlts.bots,
-    img: botsWorkspaceShot,
-  },
+  ...(isBotsFeatureEnabled
+    ? [
+        {
+          key: "bots",
+          label: t.stageTabs.bots,
+          alt: t.stageAlts.bots,
+          img: botsWorkspaceShot,
+        } as const,
+      ]
+    : []),
 ] as const;
 
 const scenarioSlides = [
@@ -259,36 +271,37 @@ const providerTiles = [
           </div>
         </div>
 
-        <!-- Row 2: Persistent Bots -->
-        <div class="cap-row" data-reveal>
-          <div class="cap-copy">
-            <span class="sky-pill">{t.capBots.badge}</span>
-            <h3>{t.capBots.title}</h3>
-            <p>{t.capBots.body}</p>
-          </div>
-          <div class="cap-stage cap-stage--sky2">
-            <div class="shot-card">
-              <button
-                type="button"
-                class="shot-zoom-trigger"
-                data-lightbox-src={botsWorkspaceShot.src}
-                data-lightbox-alt={t.capBots.shotAlt}
-                aria-label={t.inspectScreenshot}
-              >
-                <Image
-                  src={botsWorkspaceShot}
-                  alt={t.capBots.shotAlt}
-                  widths={[720, 1024]}
-                  sizes="(max-width: 900px) calc(100vw - 64px), 620px"
-                  format="webp"
-                  quality={92}
-                  loading="lazy"
-                  decoding="async"
-                />
-              </button>
+        {isBotsFeatureEnabled && (
+          <div class="cap-row" data-reveal>
+            <div class="cap-copy">
+              <span class="sky-pill">{t.capBots.badge}</span>
+              <h3>{t.capBots.title}</h3>
+              <p>{t.capBots.body}</p>
+            </div>
+            <div class="cap-stage cap-stage--sky2">
+              <div class="shot-card">
+                <button
+                  type="button"
+                  class="shot-zoom-trigger"
+                  data-lightbox-src={botsWorkspaceShot.src}
+                  data-lightbox-alt={t.capBots.shotAlt}
+                  aria-label={t.inspectScreenshot}
+                >
+                  <Image
+                    src={botsWorkspaceShot}
+                    alt={t.capBots.shotAlt}
+                    widths={[720, 1024]}
+                    sizes="(max-width: 900px) calc(100vw - 64px), 620px"
+                    format="webp"
+                    quality={92}
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </button>
+              </div>
             </div>
           </div>
-        </div>
+        )}
 
         <!-- Row 3: Spaces & Outputs -->
         <div class="cap-row" data-reveal>

@@ -34,14 +34,12 @@ const run = Effect.fn("test.aur.run")(function* (
 
 describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("AUR release", () => {
   it.live.each([
-    { nightly: false, naming: "versioned", failure: undefined },
-    { nightly: true, naming: "versioned", failure: undefined },
-    { nightly: false, naming: "versionless", failure: undefined },
-    { nightly: true, naming: "versionless", failure: undefined },
-    { nightly: false, naming: "versioned", failure: "missing" },
-    { nightly: false, naming: "versioned", failure: "digest" },
-    { nightly: false, naming: "versioned", failure: "version" },
-  ])("updates architecture-specific sources: %j", ({ nightly, naming, failure }) =>
+    { naming: "versioned", failure: undefined },
+    { naming: "versionless", failure: undefined },
+    { naming: "versioned", failure: "missing" },
+    { naming: "versioned", failure: "digest" },
+    { naming: "versioned", failure: "version" },
+  ])("updates architecture-specific sources: %j", ({ naming, failure }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
@@ -61,10 +59,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("AUR release", 
         yield* fs.writeFileString(file, source);
         yield* fs.chmod(file, 0o755);
       }
-      const version = nightly ? "1.2.4-nightly.20261104.1" : "1.2.3";
-      const pkgname = nightly ? "anywork-nightly-bin" : "anywork-bin";
-      const prefix =
-        naming === "versioned" ? `AnyWork-${version}` : nightly ? "AnyWork-Nightly" : "AnyWork";
+      const version = "1.2.3";
+      const pkgname = "anywork-bin";
+      const prefix = naming === "versioned" ? `AnyWork-${version}` : "AnyWork";
       const assets = [
         { name: `${prefix}-x86_64.AppImage`, digest: `sha256:${"a".repeat(64)}` },
         ...(failure === "missing"
@@ -115,7 +112,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("AUR release", 
         assert.equal(Number(selected.code), 0, selected.stderr);
         const localName = `AnyWork-${version}-${upstreamArch}.AppImage`;
         assert.deepEqual(selected.stdout.trim().split("\n"), [
-          version.replace("-nightly.", "_nightly."),
+          version,
           "x86_64 aarch64",
           `${localName}::https://github.com/Clamours/anywork/releases/download/v${version}/${prefix}-${upstreamArch}.AppImage`,
           checksum.repeat(64),

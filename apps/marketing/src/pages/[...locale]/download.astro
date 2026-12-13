@@ -2,7 +2,6 @@
 import type { ComponentProps } from "astro/types";
 import { Image } from "astro:assets";
 import iconStable from "../../assets/icon.webp";
-import iconNightly from "../../assets/icon-nightly.webp";
 import Layout from "../../layouts/Layout.astro";
 import { RELEASES_URL } from "../../lib/releases";
 import { ANDROID_PLAY_STORE_URL, IOS_APP_STORE_URL } from "../../lib/site";
@@ -40,23 +39,14 @@ const imageProps = {
   <div
     class="download-page"
     id="download-page"
-    data-channel="stable"
-    data-built-ago={t.builtAgo}
     data-releases-fallback={t.releasesFallback}
   >
     <header class="download-head">
-      <div class="sky" aria-hidden="true"></div>
       <div class="head-inner" data-rise>
         <span class="head-icon">
-          <Image class="head-icon--stable" src={iconStable} width={64} height={64} loading="eager" {...imageProps} />
-          <Image class="head-icon--nightly" src={iconNightly} width={64} height={64} loading="eager" {...imageProps} />
+          <Image src={iconStable} width={64} height={64} loading="eager" {...imageProps} />
         </span>
         <h1 class="heading">{t.heading}</h1>
-      </div>
-      <div class="channel-toggle" role="tablist" aria-label={t.channelLabel} data-rise style="--d:40ms">
-        <span class="channel-thumb" aria-hidden="true"></span>
-        <button type="button" role="tab" data-channel="stable" aria-selected="true">{t.stable}</button>
-        <button type="button" role="tab" data-channel="nightly" aria-selected="false">{t.nightly}</button>
       </div>
       <p class="head-meta" data-rise style="--d:80ms">
         <a id="changelog-link" class="changelog-link" href={RELEASES_URL} target="_blank" rel="noopener noreferrer">
@@ -74,8 +64,7 @@ const imageProps = {
         <div class="download-cards">
           <a class="download-card" data-asset="arm64.dmg" href={RELEASES_URL}>
             <span class="card-icon">
-              <Image class="card-icon--stable" src={iconStable} width={28} height={28} loading="lazy" {...imageProps} />
-              <Image class="card-icon--nightly" src={iconNightly} width={28} height={28} loading="lazy" {...imageProps} />
+              <Image src={iconStable} width={28} height={28} loading="lazy" {...imageProps} />
             </span>
             <span class="card-text">
               <span class="card-arch">Apple Silicon (arm64)</span>
@@ -98,8 +87,7 @@ const imageProps = {
         <div class="download-cards">
           <a class="download-card" data-asset="x64.exe" href={RELEASES_URL}>
             <span class="card-icon">
-              <Image class="card-icon--stable" src={iconStable} width={28} height={28} loading="lazy" {...imageProps} />
-              <Image class="card-icon--nightly" src={iconNightly} width={28} height={28} loading="lazy" {...imageProps} />
+              <Image src={iconStable} width={28} height={28} loading="lazy" {...imageProps} />
             </span>
             <span class="card-text">
               <span class="card-arch">Windows 10, 11</span>
@@ -117,8 +105,7 @@ const imageProps = {
         <div class="download-cards">
           <a class="download-card" data-asset="amd64.deb" href={RELEASES_URL}>
             <span class="card-icon">
-              <Image class="card-icon--stable" src={iconStable} width={28} height={28} loading="lazy" {...imageProps} />
-              <Image class="card-icon--nightly" src={iconNightly} width={28} height={28} loading="lazy" {...imageProps} />
+              <Image src={iconStable} width={28} height={28} loading="lazy" {...imageProps} />
             </span>
             <span class="card-text">
               <span class="card-arch">Debian, Ubuntu</span>
@@ -127,8 +114,7 @@ const imageProps = {
           </a>
           <a class="download-card" data-asset="x86_64.AppImage" href={RELEASES_URL}>
             <span class="card-icon">
-              <Image class="card-icon--stable" src={iconStable} width={28} height={28} loading="lazy" {...imageProps} />
-              <Image class="card-icon--nightly" src={iconNightly} width={28} height={28} loading="lazy" {...imageProps} />
+              <Image src={iconStable} width={28} height={28} loading="lazy" {...imageProps} />
             </span>
             <span class="card-text">
               <span class="card-arch">x86_64</span>
@@ -145,7 +131,6 @@ const imageProps = {
         </p>
       </section>
 
-      <!-- Mobile has no nightly build. -->
       <section class="platform-section platform-section--mobile" data-rise style="--d:200ms">
         <div class="platform-header">
           <svg class="platform-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2" width="10" height="20" rx="2.5"/><path d="M11 18.5h2"/></svg>
@@ -172,13 +157,10 @@ const imageProps = {
           <svg class="platform-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7l5 5-5 5M12 17h7"/></svg>
           <h2 class="platform-name">{t.terminal}</h2>
         </div>
-        <code class="cli-line cli-line--stable">curl -fsSL https://anywork.im/install.sh | sh</code>
-        <code class="cli-line cli-line--stable">irm https://anywork.im/install.ps1 | iex</code>
-        <code class="cli-line cli-line--nightly">curl -fsSL https://anywork.im/install.sh | ANYWORK_CHANNEL=nightly sh</code>
-        <code class="cli-line cli-line--nightly">$env:ANYWORK_CHANNEL="nightly"; irm https://anywork.im/install.ps1 | iex</code>
+        <code class="cli-line">curl -fsSL https://anywork.im/install.sh | sh</code>
+        <code class="cli-line">irm https://anywork.im/install.ps1 | iex</code>
         <p class="cli-note">{t.tryOnce}</p>
-        <code class="cli-line cli-line--stable">npx t3@latest</code>
-        <code class="cli-line cli-line--nightly">npx t3@nightly</code>
+        <code class="cli-line">npx t3@latest</code>
       </section>
     </div>
 
@@ -195,72 +177,29 @@ const imageProps = {
 </Layout>
 
 <script>
-  import { fetchLatestRelease, RELEASES_URL, NIGHTLY_RELEASES_URL, type ReleaseChannel } from "../../lib/releases";
+  import { fetchLatestRelease, RELEASES_URL } from "../../lib/releases";
 
   const page = document.getElementById("download-page")!;
   const versionLabel = document.getElementById("version-label")!;
   const changelogLink = document.getElementById("changelog-link") as HTMLAnchorElement;
-  const releasesPageLink = document.getElementById("releases-page-link") as HTMLAnchorElement;
-  const tabs = page.querySelectorAll<HTMLButtonElement>(".channel-toggle button");
   // Only release-asset links; mobile store cards have no data-asset and keep their href.
   const cards = page.querySelectorAll<HTMLAnchorElement>("a[data-asset]");
 
-  function readChannel(): ReleaseChannel {
-    return new URLSearchParams(location.search).get("channel") === "nightly" ? "nightly" : "stable";
-  }
-
-  const relativeTime = new Intl.RelativeTimeFormat(document.documentElement.lang);
-
-  function relativeAge(iso: string): string {
-    const minutes = Math.max(1, Math.round((Date.now() - Date.parse(iso)) / 60_000));
-    if (minutes < 60) return relativeTime.format(-minutes, "minute");
-    const hours = Math.round(minutes / 60);
-    if (hours < 48) return relativeTime.format(-hours, "hour");
-    return relativeTime.format(-Math.round(hours / 24), "day");
-  }
-
-  async function load(channel: ReleaseChannel) {
-    const fallback = channel === "nightly" ? NIGHTLY_RELEASES_URL : RELEASES_URL;
-    page.dataset.channel = channel;
-    tabs.forEach((tab) => tab.setAttribute("aria-selected", String(tab.dataset.channel === channel)));
-    releasesPageLink.href = fallback;
-    changelogLink.href = fallback;
-    versionLabel.textContent = page.dataset.releasesFallback!;
-    cards.forEach((card) => {
-      card.href = fallback;
-    });
-
+  async function load() {
     try {
-      const release = await fetchLatestRelease(channel);
-      // A toggle click while the fetch was in flight wins; drop the stale result.
-      if (page.dataset.channel !== channel) return;
-
-      versionLabel.textContent =
-        channel === "nightly"
-          ? page.dataset.builtAgo!.replace("{age}", relativeAge(release.published_at))
-          : release.tag_name;
+      const release = await fetchLatestRelease();
+      versionLabel.textContent = release.tag_name;
       if (release.html_url) changelogLink.href = release.html_url;
       cards.forEach((card) => {
         const match = (release.assets ?? []).find((a) => a.name.endsWith(`-${card.dataset.asset}`));
-        card.href = match?.browser_download_url ?? fallback;
+        card.href = match?.browser_download_url ?? RELEASES_URL;
       });
     } catch {
-      if (page.dataset.channel === channel) versionLabel.textContent = page.dataset.releasesFallback!;
+      versionLabel.textContent = page.dataset.releasesFallback!;
     }
   }
 
-  tabs.forEach((tab) => {
-    tab.addEventListener("click", () => {
-      const channel = tab.dataset.channel as ReleaseChannel;
-      const url = new URL(location.href);
-      if (channel === "nightly") url.searchParams.set("channel", "nightly");
-      else url.searchParams.delete("channel");
-      history.replaceState(null, "", url);
-      load(channel);
-    });
-  });
-
-  load(readChannel());
+  void load();
 </script>
 
 <style>
@@ -272,7 +211,6 @@ const imageProps = {
     padding: 0 1.5rem 4rem;
   }
 
-
   .download-head {
     position: relative;
     isolation: isolate;
@@ -282,28 +220,6 @@ const imageProps = {
     align-items: center;
     padding: 8vh 1.5rem 2.5rem;
     margin-bottom: 2rem;
-  }
-
-  .sky {
-    position: absolute;
-    top: -80px;
-    bottom: -24px;
-    /* Break out of the page padding so the wash spans the full viewport width. */
-    left: 50%;
-    width: 100vw;
-    margin-left: -50vw;
-    z-index: -1;
-    background:
-      radial-gradient(ellipse 68% 85% at 50% 0%, rgba(147, 197, 253, 0.55) 0%, rgba(219, 234, 254, 0.32) 48%, rgba(255, 255, 255, 0) 100%);
-    opacity: 0;
-    transform: scale(1.03);
-    transition: opacity 0.65s ease, transform 0.9s cubic-bezier(0.2, 0.7, 0.2, 1);
-    pointer-events: none;
-  }
-
-  .download-page[data-channel="nightly"] .sky {
-    opacity: 1;
-    transform: none;
   }
 
   .head-inner {
@@ -320,29 +236,11 @@ const imageProps = {
     filter: drop-shadow(0 12px 24px rgba(15, 23, 42, 0.1));
   }
 
-  /* Both channel icons stay mounted and cross-fade, so the title never moves. */
   .head-icon img,
   .card-icon img {
-    position: absolute;
-    inset: 0;
+    display: block;
     width: 100%;
     height: 100%;
-    transition: opacity 0.45s ease;
-  }
-
-  .head-icon--nightly,
-  .card-icon--nightly {
-    opacity: 0;
-  }
-
-  .download-page[data-channel="nightly"] .head-icon--stable,
-  .download-page[data-channel="nightly"] .card-icon--stable {
-    opacity: 0;
-  }
-
-  .download-page[data-channel="nightly"] .head-icon--nightly,
-  .download-page[data-channel="nightly"] .card-icon--nightly {
-    opacity: 1;
   }
 
   .heading {
@@ -351,66 +249,6 @@ const imageProps = {
     letter-spacing: -0.035em;
     line-height: 1.15;
     color: var(--fg);
-  }
-
-  .channel-toggle {
-    position: relative;
-    display: inline-flex;
-    margin-top: 1.5rem;
-    padding: 3px;
-    border: 1px solid var(--border-strong);
-    border-radius: 999px;
-    background: var(--bg-elev);
-    transition: border-color 0.35s ease, background 0.35s ease;
-  }
-
-  .download-page[data-channel="nightly"] .channel-toggle {
-    border-color: var(--accent-border);
-    background: rgba(239, 246, 255, 0.9);
-  }
-
-  .channel-thumb {
-    position: absolute;
-    top: 3px;
-    bottom: 3px;
-    left: 3px;
-    width: calc(50% - 3px);
-    border-radius: 999px;
-    background: #ffffff;
-    box-shadow: var(--shadow-sm);
-    transition: transform 0.35s cubic-bezier(0.2, 0.7, 0.2, 1), background 0.35s ease;
-  }
-
-  .download-page[data-channel="nightly"] .channel-thumb {
-    transform: translateX(100%);
-    background: #ffffff;
-  }
-
-  .channel-toggle button {
-    position: relative;
-    width: 5.5rem;
-    padding: 7px 0;
-    border: 0;
-    border-radius: 999px;
-    background: transparent;
-    color: var(--fg-muted);
-    font: inherit;
-    font-size: 13px;
-    cursor: pointer;
-    transition: color 0.25s ease;
-  }
-
-  .channel-toggle button:hover,
-  .channel-toggle button[aria-selected="true"] {
-    color: var(--fg);
-  }
-
-  .download-page[data-channel="nightly"] .channel-toggle button[aria-selected="true"] {
-    color: var(--accent-strong);
-  }
-
-  .channel-toggle button[aria-selected="true"] {
-    font-weight: 600;
   }
 
   .head-meta {
@@ -432,10 +270,6 @@ const imageProps = {
     text-decoration-color: var(--fg);
   }
 
-  .download-page[data-channel="nightly"] .changelog-link {
-    color: var(--accent-strong);
-  }
-
   .platforms {
     width: 100%;
     max-width: 720px;
@@ -448,19 +282,6 @@ const imageProps = {
     display: flex;
     flex-direction: column;
     gap: 0.75rem;
-  }
-
-  .download-page[data-channel="nightly"] .platform-section--mobile {
-    display: none;
-  }
-
-  .cli-line--nightly,
-  .download-page[data-channel="nightly"] .cli-line--stable {
-    display: none;
-  }
-
-  .download-page[data-channel="nightly"] .cli-line--nightly {
-    display: block;
   }
 
   .platform-header {
@@ -503,12 +324,6 @@ const imageProps = {
     color: var(--fg);
   }
 
-  .download-page[data-channel="nightly"] .cli-line {
-    border-color: var(--accent-border);
-    background: var(--accent-soft);
-    color: var(--accent-strong);
-  }
-
   .download-cards {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
@@ -538,15 +353,6 @@ const imageProps = {
     transform: translateY(0);
   }
 
-  .download-page[data-channel="nightly"] .download-card[data-asset] {
-    border-color: var(--accent-border);
-    background: linear-gradient(135deg, #f8faff, #eff6ff);
-  }
-
-  .download-page[data-channel="nightly"] .download-card[data-asset]:hover {
-    border-color: rgba(37, 99, 235, 0.45);
-  }
-
   .card-icon {
     position: relative;
     width: 28px;
@@ -569,11 +375,6 @@ const imageProps = {
   .card-format {
     font-size: 0.8rem;
     color: var(--fg-dim);
-    transition: color 0.35s ease;
-  }
-
-  .download-page[data-channel="nightly"] .card-format {
-    color: var(--accent);
   }
 
   .intel-note {
@@ -596,20 +397,13 @@ const imageProps = {
     text-decoration-color: var(--fg);
   }
 
-
   .releases-link {
     margin-top: 3rem;
     font-size: 0.825rem;
     color: var(--fg-dim);
   }
 
-
   @media (prefers-reduced-motion: reduce) {
-    .sky,
-    .head-icon img,
-    .card-icon img,
-    .channel-thumb,
-    .channel-toggle,
     .download-card {
       transition: none;
     }

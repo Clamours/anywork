@@ -1,15 +1,14 @@
 # AUR packaging
 
-This directory maintains the [`anywork-bin`](https://aur.archlinux.org/packages/anywork-bin) and
-[`anywork-nightly-bin`](https://aur.archlinux.org/packages/anywork-nightly-bin) packages. Both
-repackage the official x86_64 and ARM64 AppImages from GitHub Releases.
+This directory maintains the [`anywork-bin`](https://aur.archlinux.org/packages/anywork-bin) package.
+It repackages the official x86_64 and ARM64 AppImages from GitHub Releases.
 
 ## Publishing
 
 The release workflow calls `.github/workflows/publish-aur.yml` after publishing a GitHub release;
-the workflow can also be run manually for a specific tag. It selects the stable or nightly
-package, then updates its version and both architectures' asset names and checksums, builds it
-for the host architecture, regenerates `.SRCINFO`, and pushes it to the AUR.
+the workflow can also be run manually for a specific tag. It updates the package's version and both
+architectures' asset names and checksums, builds it for the host architecture, regenerates
+`.SRCINFO`, and pushes it to the AUR.
 
 To validate a release on Arch Linux:
 

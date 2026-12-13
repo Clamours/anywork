@@ -6,7 +6,7 @@ export const ko: Messages = {
     defaultDescription:
       "AnyWork. 코드, Office, 일상 업무를 위한 오픈 소스 AI 에이전트 워크스페이스.",
     socialImageAlt:
-      "AnyWork: Claude Code, Codex, Cursor, OpenCode, Grok, Antigravity, Office 추가 기능 및 상주 Bots를 지원하는 오픈 소스 AI 에이전트 워크스페이스.",
+      "AnyWork: Claude Code, Codex, Cursor, OpenCode, Grok, Antigravity, Office 추가 기능 및 예약 작업을 지원하는 오픈 소스 AI 에이전트 워크스페이스.",
     homeLabel: "AnyWork 홈",
     navCapabilities: "핵심 기능",
     navScenarios: "멀티 디바이스",
@@ -23,14 +23,14 @@ export const ko: Messages = {
   home: {
     title: "AnyWork | 오픈 소스 AI 에이전트 워크스페이스",
     description:
-      "AnyWork. 코드, Office 협업, 상주 Bots, 모바일 원격 승인을 하나로 통합한 오픈 소스 AI 워크스페이스.",
+      "AnyWork. 코드, Office 협업, 예약 작업, 모바일 원격 승인을 하나로 통합한 오픈 소스 AI 워크스페이스.",
     heroLead: "하나의 워크스페이스에서,",
     heroPrefix: "AI로 끝내는 ",
     heroWords: ["코드", "시트", "문서", "루틴"],
     heroSuffix: "",
     heroSlotHint: "클릭하여 전환",
     heroSub:
-      "기존 구독 그대로 Claude Code, Codex, Cursor 등을 제어하세요. Office 실시간 협업, 상주 Bots, 모바일 원격 승인까지 가볍게 이어집니다.",
+      "기존 구독 그대로 Claude Code, Codex, Cursor 등을 제어하세요. Office 실시간 협업, 예약 자동화, 모바일 원격 승인까지 가볍게 이어집니다.",
     downloadForMac: "macOS용 다운로드",
     downloadForWindows: "Windows용 다운로드",
     downloadForLinux: "Linux용 다운로드",
@@ -55,7 +55,7 @@ export const ko: Messages = {
     },
     capTitle: "코드도 잘 쓰고, 일상 업무도 자연스럽게",
     capSub:
-      "에이전트를 터미널에만 가두지 마세요. Office 협업, 상주 Bots, 산출물 라이브러리, Git Worktree를 하나의 고요한 공간에 담았습니다.",
+      "에이전트를 터미널에만 가두지 마세요. Office 협업, 예약 자동화, 산출물 라이브러리, Git Worktree를 하나의 고요한 공간에 담았습니다.",
     capOffice: {
       badge: "Office 추가 기능",
       title: "Word, Excel, PPT 안에서 바로 공동 작업",
@@ -134,9 +134,6 @@ export const ko: Messages = {
       "macOS, Windows, Linux용 공식 AnyWork 데스크톱 앱을 다운로드하거나 iOS 및 Android 앱을 받으세요. 공식 다운로드 사이트는 anywork.im뿐입니다.",
     breadcrumb: "다운로드",
     heading: "AnyWork 다운로드",
-    channelLabel: "릴리스 채널",
-    stable: "안정판",
-    nightly: "Nightly",
     intelNote: "Intel Mac을 쓰시나요? {link}.",
     intelLink: "x64 빌드 다운로드",
     armNote: "ARM을 쓰시나요? arm64 {deb} 또는 {appimage}를 다운로드하세요.",
@@ -146,7 +143,6 @@ export const ko: Messages = {
     tryOnce: "설치 없이 한 번 실행해 보려면:",
     allBuilds: "모든 빌드: {link}",
     releasesPage: "GitHub 릴리스 페이지",
-    builtAgo: "{age} 빌드됨",
     releasesFallback: "릴리스",
   },
 };

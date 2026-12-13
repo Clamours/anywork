@@ -6,7 +6,7 @@ export const ru: Messages = {
     defaultDescription:
       "AnyWork. Открытая рабочая среда ИИ-агентов для кода, Office и повседневных задач.",
     socialImageAlt:
-      "AnyWork: открытая рабочая среда ИИ-агентов с Claude Code, Codex, Cursor, OpenCode, Grok, Antigravity, надстройками Office и постоянными ботами.",
+      "AnyWork: открытая рабочая среда ИИ-агентов с Claude Code, Codex, Cursor, OpenCode, Grok, Antigravity, надстройками Office и задачами по расписанию.",
     homeLabel: "Главная страница AnyWork",
     navCapabilities: "Возможности",
     navScenarios: "Все устройства",
@@ -23,14 +23,14 @@ export const ru: Messages = {
   home: {
     title: "AnyWork | Открытая рабочая среда для ИИ-агентов",
     description:
-      "AnyWork. Открытая рабочая среда для кода, совместной работы в Office, постоянных ботов и одобрения с телефона.",
+      "AnyWork. Открытая рабочая среда для кода, совместной работы в Office, задач по расписанию и одобрения с телефона.",
     heroLead: "Открытая рабочая среда,",
     heroPrefix: "где ИИ берёт на себя ",
     heroWords: ["код", "таблицы", "документы", "рутину"],
     heroSuffix: "",
     heroSlotHint: "Нажмите для смены",
     heroSub:
-      "Запускайте Claude Code, Codex, Cursor, OpenCode, Grok и Antigravity по своим подпискам. Редактируйте файлы в Office, держите постоянных ботов и одобряйте с телефона.",
+      "Запускайте Claude Code, Codex, Cursor, OpenCode, Grok и Antigravity по своим подпискам. Редактируйте файлы в Office, автоматизируйте задачи по расписанию и одобряйте с телефона.",
     downloadForMac: "Скачать для macOS",
     downloadForWindows: "Скачать для Windows",
     downloadForLinux: "Скачать для Linux",
@@ -55,7 +55,7 @@ export const ru: Messages = {
     },
     capTitle: "Создан для кода, естественен для любых задач",
     capSub:
-      "Объедините нативную работу в Office, постоянных ботов, библиотеку результатов и Git worktree в одном спокойном и быстром пространстве.",
+      "Объедините нативную работу в Office, задачи по расписанию, библиотеку результатов и Git worktree в одном спокойном и быстром пространстве.",
     capOffice: {
       badge: "Надстройка Office",
       title: "Редактируйте прямо в Word, Excel и PowerPoint",
@@ -136,9 +136,6 @@ export const ru: Messages = {
       "Скачайте официальное десктопное приложение AnyWork для macOS, Windows или Linux либо приложения для iOS и Android. Единственный официальный сайт для загрузки: anywork.im.",
     breadcrumb: "Скачать",
     heading: "Скачать AnyWork",
-    channelLabel: "Канал релизов",
-    stable: "Стабильный",
-    nightly: "Nightly",
     intelNote: "Mac на Intel? {link}.",
     intelLink: "Скачайте сборку x64",
     armNote: "На ARM? Скачайте {deb} или {appimage} для arm64.",
@@ -148,7 +145,6 @@ export const ru: Messages = {
     tryOnce: "Или попробуйте без установки:",
     allBuilds: "Все сборки на {link}",
     releasesPage: "странице релизов GitHub",
-    builtAgo: "Собрано {age}",
     releasesFallback: "Релизы",
   },
 };

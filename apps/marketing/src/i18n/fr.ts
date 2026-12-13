@@ -6,7 +6,7 @@ export const fr: Messages = {
     defaultDescription:
       "AnyWork. L'espace de travail open source pour agents IA : code, Office et tâches quotidiennes.",
     socialImageAlt:
-      "AnyWork : l'espace de travail open source pour agents IA avec Claude Code, Codex, Cursor, OpenCode, Grok, Antigravity, compléments Office et Bots persistants.",
+      "AnyWork : l'espace de travail open source pour agents IA avec Claude Code, Codex, Cursor, OpenCode, Grok, Antigravity, compléments Office et tâches planifiées.",
     homeLabel: "Accueil AnyWork",
     navCapabilities: "Capacités",
     navScenarios: "Multi-appareils",
@@ -23,14 +23,14 @@ export const fr: Messages = {
   home: {
     title: "AnyWork | L'espace de travail open source pour agents IA",
     description:
-      "AnyWork. L'espace de travail open source pour le code, Office en direct, les Bots persistants et la validation mobile.",
+      "AnyWork. L'espace de travail open source pour le code, Office en direct, les tâches planifiées et la validation mobile.",
     heroLead: "Un espace open source,",
     heroPrefix: "laissez l'IA gérer vos ",
     heroWords: ["codes", "tableurs", "textes", "routines"],
     heroSuffix: "",
     heroSlotHint: "Cliquer pour changer",
     heroSub:
-      "Pilotez Claude Code, Codex, Cursor, OpenCode, Grok et Antigravity avec vos propres abonnements. Coéditez dans Office, lancez des Bots persistants et validez sur mobile.",
+      "Pilotez Claude Code, Codex, Cursor, OpenCode, Grok et Antigravity avec vos propres abonnements. Coéditez dans Office, automatisez vos tâches planifiées et validez sur mobile.",
     downloadForMac: "Télécharger pour macOS",
     downloadForWindows: "Télécharger pour Windows",
     downloadForLinux: "Télécharger pour Linux",
@@ -56,7 +56,7 @@ export const fr: Messages = {
     },
     capTitle: "Taillé pour le code, naturel pour tout votre bureau",
     capSub:
-      "Réunissez coédition Office native, Bots persistants, aperçus de livrables et Git worktrees dans un espace apaisé et rapide.",
+      "Réunissez coédition Office native, automatisation planifiée, aperçus de livrables et Git worktrees dans un espace apaisé et rapide.",
     capOffice: {
       badge: "Complément Office",
       title: "Coéditez directement dans Word, Excel et PowerPoint",
@@ -139,9 +139,6 @@ export const fr: Messages = {
       "Téléchargez l'app de bureau officielle AnyWork pour macOS, Windows ou Linux, ou les apps iOS et Android. anywork.im est le seul site de téléchargement officiel.",
     breadcrumb: "Télécharger",
     heading: "Télécharger AnyWork",
-    channelLabel: "Canal de publication",
-    stable: "Stable",
-    nightly: "Nightly",
     intelNote: "Sur un Mac Intel ? {link}.",
     intelLink: "Téléchargez la version x64",
     armNote: "Sur ARM ? Téléchargez le {deb} ou l'{appimage} arm64.",
@@ -151,7 +148,6 @@ export const fr: Messages = {
     tryOnce: "Ou essayez-le sans rien installer :",
     allBuilds: "Toutes les versions sont sur la {link}",
     releasesPage: "page des releases GitHub",
-    builtAgo: "Compilé {age}",
     releasesFallback: "Versions",
   },
 };

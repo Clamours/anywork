@@ -6,7 +6,7 @@ export const de: Messages = {
     defaultDescription:
       "AnyWork. Der Open-Source-Arbeitsbereich für KI-Agenten rund um Code, Office und tägliche Workflows.",
     socialImageAlt:
-      "AnyWork: der Open-Source-Arbeitsbereich für KI-Agenten mit Claude Code, Codex, Cursor, OpenCode, Grok, Antigravity, Office-Add-ins und dauerhaften Bots.",
+      "AnyWork: der Open-Source-Arbeitsbereich für KI-Agenten mit Claude Code, Codex, Cursor, OpenCode, Grok, Antigravity, Office-Add-ins und geplanten Aufgaben.",
     homeLabel: "Startseite von AnyWork",
     navCapabilities: "Funktionen",
     navScenarios: "Multi-Device",
@@ -23,14 +23,14 @@ export const de: Messages = {
   home: {
     title: "AnyWork | Der Open-Source-Arbeitsbereich für KI-Agenten",
     description:
-      "AnyWork. Der Open-Source-Arbeitsbereich für Code, Office-Zusammenarbeit, dauerhafte Bots und Fernfreigaben.",
+      "AnyWork. Der Open-Source-Arbeitsbereich für Code, Office-Zusammenarbeit, geplante Aufgaben und Fernfreigaben.",
     heroLead: "Ein Open-Source-Arbeitsbereich,",
     heroPrefix: "für deinen ",
     heroWords: ["Code", "Tabellen", "Dokumente", "Alltag"],
     heroSuffix: "",
     heroSlotHint: "Klicken zum Wechseln",
     heroSub:
-      "Steuere Claude Code, Codex, Cursor, OpenCode, Grok und Antigravity mit deinen bestehenden Abos. Arbeite direkt in Office, nutze dauerhafte Bots und gib am Handy frei.",
+      "Steuere Claude Code, Codex, Cursor, OpenCode, Grok und Antigravity mit deinen bestehenden Abos. Arbeite direkt in Office, plane wiederkehrende Aufgaben und gib am Handy frei.",
     downloadForMac: "Für macOS herunterladen",
     downloadForWindows: "Für Windows herunterladen",
     downloadForLinux: "Für Linux herunterladen",
@@ -56,7 +56,7 @@ export const de: Messages = {
     },
     capTitle: "Stark bei Code, natürlich für jede Aufgabe",
     capSub:
-      "Vereine native Office-Zusammenarbeit, dauerhafte Bots, Ergebnisvorschauen und Git Worktrees in einem ruhigen, schnellen Arbeitsbereich.",
+      "Vereine native Office-Zusammenarbeit, geplante Automatisierung, Ergebnisvorschauen und Git Worktrees in einem ruhigen, schnellen Arbeitsbereich.",
     capOffice: {
       badge: "Office-Add-in",
       title: "Direkt in Word, Excel und PowerPoint zusammenarbeiten",
@@ -139,9 +139,6 @@ export const de: Messages = {
       "Lade die offizielle Desktop-App von AnyWork für macOS, Windows oder Linux herunter, oder hol dir die Apps für iOS und Android. anywork.im ist die einzige offizielle Download-Seite.",
     breadcrumb: "Download",
     heading: "AnyWork herunterladen",
-    channelLabel: "Release-Kanal",
-    stable: "Stable",
-    nightly: "Nightly",
     intelNote: "Mac mit Intel-Chip? {link}.",
     intelLink: "Lade den x64-Build herunter",
     armNote: "Auf ARM? Lade das {deb} oder {appimage} für arm64 herunter.",
@@ -151,7 +148,6 @@ export const de: Messages = {
     tryOnce: "Oder einmal ohne Installation ausprobieren:",
     allBuilds: "Alle Builds findest du auf der {link}",
     releasesPage: "GitHub-Releases-Seite",
-    builtAgo: "Erstellt {age}",
     releasesFallback: "Releases",
   },
 };

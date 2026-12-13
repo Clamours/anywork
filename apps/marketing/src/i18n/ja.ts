@@ -6,7 +6,7 @@ export const ja: Messages = {
     defaultDescription:
       "AnyWork。コード、Office、日常業務のためのオープンソース AI エージェントワークスペース。",
     socialImageAlt:
-      "AnyWork：Claude Code、Codex、Cursor、OpenCode、Grok、Antigravity、Office アドイン、常駐 Bots に対応するオープンソース AI エージェントワークスペース。",
+      "AnyWork：Claude Code、Codex、Cursor、OpenCode、Grok、Antigravity、Office アドイン、スケジュールタスクに対応するオープンソース AI エージェントワークスペース。",
     homeLabel: "AnyWork ホーム",
     navCapabilities: "主な機能",
     navScenarios: "マルチデバイス",
@@ -23,14 +23,14 @@ export const ja: Messages = {
   home: {
     title: "AnyWork | オープンソースの AI エージェントワークスペース",
     description:
-      "AnyWork。コード、Office 共同編集、常駐 Bots、マルチデバイス承認を統合したオープンソース AI ワークスペース。",
+      "AnyWork。コード、Office 共同編集、スケジュールタスク、マルチデバイス承認を統合したオープンソース AI ワークスペース。",
     heroLead: "ひとつの作業場で、",
     heroPrefix: "AI に任せる ",
     heroWords: ["コード", "表計算", "文書", "巡回"],
     heroSuffix: "",
     heroSlotHint: "クリックして切替",
     heroSub:
-      "既存のサブスクのまま Claude Code、Codex、Cursor などを統合制御。Office 共同編集、常駐 Bots、スマホ承認まで軽快にこなせます。",
+      "既存のサブスクのまま Claude Code、Codex、Cursor などを統合制御。Office 共同編集、スケジュール実行、スマホ承認まで軽快にこなせます。",
     downloadForMac: "macOS 版をダウンロード",
     downloadForWindows: "Windows 版をダウンロード",
     downloadForLinux: "Linux 版をダウンロード",
@@ -55,7 +55,7 @@ export const ja: Messages = {
     },
     capTitle: "開発にも、日々のデスクワークにも",
     capSub:
-      "エージェントをターミナルだけに閉じ込めない。Office 共同編集、常駐 Bots、成果物ライブラリ、Git Worktree をひとつの静かな作業場へ。",
+      "エージェントをターミナルだけに閉じ込めない。Office 共同編集、スケジュール自動化、成果物ライブラリ、Git Worktree をひとつの静かな作業場へ。",
     capOffice: {
       badge: "Office アドイン",
       title: "Word・Excel・PPT の中でそのまま共創",
@@ -135,9 +135,6 @@ export const ja: Messages = {
       "公式の AnyWork デスクトップアプリ（macOS、Windows、Linux）や、iOS・Android アプリをダウンロードできます。公式のダウンロードサイトは anywork.im だけです。",
     breadcrumb: "ダウンロード",
     heading: "AnyWork をダウンロード",
-    channelLabel: "リリースチャンネル",
-    stable: "安定版",
-    nightly: "Nightly",
     intelNote: "Intel Mac をお使いですか？　{link}。",
     intelLink: "x64 版をダウンロード",
     armNote: "ARM をお使いですか？　arm64 版の {deb} または {appimage} をダウンロード。",
@@ -147,7 +144,6 @@ export const ja: Messages = {
     tryOnce: "インストールせずに試すなら：",
     allBuilds: "すべてのビルド：{link}",
     releasesPage: "GitHub のリリースページ",
-    builtAgo: "{age}にビルド",
     releasesFallback: "リリース",
   },
 };

@@ -30,10 +30,7 @@ services:
       - pg_data:/var/lib/postgresql/data
     healthcheck:
       test:
-        [
-          "CMD-SHELL",
-          "pg_isready -U ${POSTGRES_USER:-anywork} -d ${POSTGRES_DB:-anywork_connect}",
-        ]
+        ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-anywork} -d ${POSTGRES_DB:-anywork_connect}"]
       interval: 10s
       timeout: 5s
       retries: 6
@@ -57,7 +54,7 @@ services:
       MANAGED_ENDPOINT_NAMESPACE: ${MANAGED_ENDPOINT_NAMESPACE:-prod}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET is required}
       BETTER_AUTH_URL: ${BETTER_AUTH_URL:-https://api.connect.anywork.im}
-      BETTER_AUTH_TRUSTED_ORIGINS: ${BETTER_AUTH_TRUSTED_ORIGINS:-https://app.anywork.im,https://nightly.app.anywork.im,https://anywork.im,t3code://,anywork://,anywork-dev://,anywork-preview://}
+      BETTER_AUTH_TRUSTED_ORIGINS: ${BETTER_AUTH_TRUSTED_ORIGINS:-https://app.anywork.im,https://anywork.im,t3code://,anywork://,anywork-dev://,anywork-preview://}
       DEVICE_VERIFICATION_URI: ${DEVICE_VERIFICATION_URI:-https://api.connect.anywork.im/device}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}

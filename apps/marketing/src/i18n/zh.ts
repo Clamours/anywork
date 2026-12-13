@@ -5,7 +5,7 @@ export const zh: Messages = {
     defaultTitle: "AnyWork",
     defaultDescription: "AnyWork：开源的全场景 AI 智能体工作台，覆盖代码、Office 与日常工作流。",
     socialImageAlt:
-      "AnyWork：开源的全场景 AI 智能体工作台，支持 Claude Code、Codex、Cursor、OpenCode、Grok、Antigravity、Office 插件与常驻 Bots。",
+      "AnyWork：开源的全场景 AI 智能体工作台，支持 Claude Code、Codex、Cursor、OpenCode、Grok、Antigravity、Office 插件与定时任务。",
     homeLabel: "AnyWork 首页",
     navCapabilities: "核心能力",
     navScenarios: "多端协同",
@@ -22,14 +22,14 @@ export const zh: Messages = {
   home: {
     title: "AnyWork | 开源的全场景 AI 智能体工作台",
     description:
-      "AnyWork：开源的全场景 AI 智能体工作台，统一调度多智能体、Office 原生协同、常驻 Bots 与全端远程审批。",
+      "AnyWork：开源的全场景 AI 智能体工作台，统一调度多智能体、Office 原生协同、定时任务与全端远程审批。",
     heroLead: "一个工作台，",
     heroPrefix: "让 AI 顺手搞定",
     heroWords: ["代码", "表格", "文档", "巡检"],
     heroSuffix: "",
     heroSlotHint: "点击切换场景词",
     heroSub:
-      "自带现有订阅，在一个清爽工作台里调度 Claude Code、Codex、Cursor 等智能体，支持 Office 原生协同、常驻 Bots 与手机端随时审批。",
+      "自带现有订阅，在一个清爽工作台里调度 Claude Code、Codex、Cursor 等智能体，支持 Office 原生协同、定时任务与手机端随时审批。",
     downloadForMac: "下载 macOS 版",
     downloadForWindows: "下载 Windows 版",
     downloadForLinux: "下载 Linux 版",
@@ -53,7 +53,7 @@ export const zh: Messages = {
     },
     capTitle: "听得懂代码，也办得了日常工作",
     capSub:
-      "不再把智能体困在命令行黑框里。将 Office 原生协同、常驻 Bots、交付物库与 Git Worktree 放进同一处平静高效的工作空间。",
+      "不再把智能体困在命令行黑框里。将 Office 原生协同、定时自动化、交付物库与 Git Worktree 放进同一处平静高效的工作空间。",
     capOffice: {
       badge: "Office 协同",
       title: "在 Word、Excel、PPT 里直接共创",
@@ -129,9 +129,6 @@ export const zh: Messages = {
       "下载 AnyWork 官方桌面应用（macOS、Windows 或 Linux），或获取 iOS 和 Android 应用。anywork.im 是唯一的官方下载网站。",
     breadcrumb: "下载",
     heading: "下载 AnyWork",
-    channelLabel: "发布通道",
-    stable: "稳定版",
-    nightly: "Nightly 版",
     intelNote: "使用 Intel 芯片的 Mac？{link}。",
     intelLink: "下载 x64 版本",
     armNote: "ARM 架构？下载 arm64 版 {deb} 或 {appimage}。",
@@ -141,7 +138,6 @@ export const zh: Messages = {
     tryOnce: "或者无需安装，直接试用一次：",
     allBuilds: "所有版本都在 {link}",
     releasesPage: "GitHub 发布页面",
-    builtAgo: "{age}构建",
     releasesFallback: "发布页面",
   },
 };

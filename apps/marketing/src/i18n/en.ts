@@ -6,7 +6,7 @@ export const en = {
     defaultDescription:
       "AnyWork. The open-source AI agent workspace for code, Office, and daily workflows.",
     socialImageAlt:
-      "AnyWork: the open-source AI agent workspace supporting Claude Code, Codex, Cursor, OpenCode, Grok, Antigravity, Office add-ins, and persistent Bots.",
+      "AnyWork: the open-source AI agent workspace supporting Claude Code, Codex, Cursor, OpenCode, Grok, Antigravity, Office add-ins, and scheduled tasks.",
     homeLabel: "AnyWork home",
     navCapabilities: "Capabilities",
     navScenarios: "Multi-Surface",
@@ -23,14 +23,14 @@ export const en = {
   home: {
     title: "AnyWork | The open-source AI agent workspace",
     description:
-      "AnyWork. The open-source AI agent workspace for code, Office, persistent Bots, and multi-device workflows.",
+      "AnyWork. The open-source AI agent workspace for code, Office, scheduled tasks, and multi-device workflows.",
     heroLead: "One open-source workspace,",
     heroPrefix: "let AI handle your ",
     heroWords: ["code", "sheets", "docs", "routines"],
     heroSuffix: "",
     heroSlotHint: "Click to switch scenario",
     heroSub:
-      "Run Claude Code, Codex, Cursor, OpenCode, Grok, and Antigravity with your own subscriptions. Co-edit inside Office, run persistent Bots, and approve from your phone.",
+      "Run Claude Code, Codex, Cursor, OpenCode, Grok, and Antigravity with your own subscriptions. Co-edit inside Office, automate scheduled tasks, and approve from your phone.",
     downloadForMac: "Download for macOS",
     downloadForWindows: "Download for Windows",
     downloadForLinux: "Download for Linux",
@@ -56,7 +56,7 @@ export const en = {
     },
     capTitle: "Built for code, natural for every desk task",
     capSub:
-      "Bring native Office collaboration, persistent Bots, deliverable previews, and Git worktrees together into one quiet, fast workspace.",
+      "Bring native Office collaboration, scheduled automation, deliverable previews, and Git worktrees together into one quiet, fast workspace.",
     capOffice: {
       badge: "Office Add-in",
       title: "Co-edit directly inside Word, Excel, and PowerPoint",
@@ -141,9 +141,6 @@ export const en = {
       "Download the official AnyWork desktop app for macOS, Windows, or Linux, or get the iOS and Android apps. anywork.im is the only official download site.",
     breadcrumb: "Download",
     heading: "Download AnyWork",
-    channelLabel: "Release channel",
-    stable: "Stable",
-    nightly: "Nightly",
     intelNote: "On an Intel Mac? {link}.",
     intelLink: "Download the x64 build",
     armNote: "On ARM? Download the arm64 {deb} or {appimage}.",
@@ -153,7 +150,6 @@ export const en = {
     tryOnce: "Or try it once without installing:",
     allBuilds: "All builds are on the {link}",
     releasesPage: "GitHub releases page",
-    builtAgo: "Built {age}",
     releasesFallback: "Releases",
   },
 };

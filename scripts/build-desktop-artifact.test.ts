@@ -407,7 +407,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           "scripts": { "build:desktop": "node build.cjs" }
         }`;
         yield* fs.writeFileString(path.join(root, "package.json"), packageJson);
-        const version = "0.0.43-nightly.20260920.2018";
+        const version = "0.0.43-preview.20260920.2018";
         const matchingPath = "packages/contracts/package.json";
         const originals = releasePackageFiles.map((relativePath, index) => ({
           relativePath,
@@ -581,7 +581,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }),
   );
 
-  it.effect("names updatable AppImages without a version and apart per channel", () =>
+  it.effect("names updatable AppImages without a version", () =>
     Effect.gen(function* () {
       const appImageName = (version: string) =>
         createBuildConfig("linux", "AppImage", version, false, false, undefined, undefined).pipe(
@@ -589,7 +589,6 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         );
 
       const stable = yield* appImageName("0.0.37");
-      const nightly = yield* appImageName("0.0.38-nightly.20261026.3740");
       const macConfig = yield* createBuildConfig(
         "mac",
         "dmg",
@@ -602,10 +601,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
       assert.equal(macConfig.artifactName, "AnyWork-${version}-${arch}.${ext}");
       assert.equal(stable, "AnyWork-${arch}.${ext}");
-      assert.equal(nightly, "AnyWork-Nightly-${arch}.${ext}");
       assert.notInclude(stable, "${version}");
-      assert.notInclude(nightly, "${version}");
-      assert.notEqual(stable, nightly);
     }).pipe(
       Effect.provide(
         ConfigProvider.layer(
@@ -653,7 +649,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
   it.effect("declares Calendar access for hosted commands in macOS builds", () =>
     Effect.gen(function* () {
-      for (const version of ["0.1.0", "0.1.1-nightly.20261019.1"]) {
+      for (const version of ["0.1.0", "0.1.1-preview.20261019.1"]) {
         for (const signed of [false, true]) {
           const config = yield* createBuildConfig(
             "mac",
