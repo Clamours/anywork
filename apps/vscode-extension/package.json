@@ -1,0 +1,263 @@
+{
+  "name": "anywork-vscode",
+  "displayName": "AnyWork",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Open-source AI agent workspace inside VS Code for Claude Code, Codex, Cursor, OpenCode, Antigravity, and ACP agents.",
+  "categories": [
+    "AI",
+    "Chat",
+    "Other",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "acp",
+    "agent",
+    "ai",
+    "antigravity",
+    "anywork",
+    "claude",
+    "codex",
+    "cursor",
+    "opencode"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Clamours/anywork"
+  },
+  "publisher": "anywork",
+  "type": "module",
+  "main": "./dist/extension.cjs",
+  "scripts": {
+    "dev:webview": "vp dev",
+    "build:extension": "node scripts/build-extension.ts",
+    "build:webview": "vp build",
+    "build": "node scripts/build-extension.ts && vp build",
+    "package:vsix": "node scripts/build-extension.ts && vp build && node scripts/package-vsix.ts",
+    "typecheck": "effect-tsgo tsrs --noEmit",
+    "test": "vp test run"
+  },
+  "dependencies": {
+    "@t3tools/client-runtime": "workspace:*",
+    "@t3tools/contracts": "workspace:*",
+    "@t3tools/shared": "workspace:*",
+    "effect": "catalog:",
+    "katex": "^0.18.2",
+    "lucide-react": "^0.564.0",
+    "react": "catalog:",
+    "react-dom": "catalog:",
+    "ws": "catalog:"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.0",
+    "@types/node": "catalog:",
+    "@types/react": "catalog:",
+    "@types/react-dom": "catalog:",
+    "@types/ws": "catalog:",
+    "@vitejs/plugin-react": "^6.1.2",
+    "esbuild": "0.28.2",
+    "jszip": "3.10.1",
+    "tailwindcss": "^4.0.0",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "anywork",
+          "title": "AnyWork",
+          "icon": "media/anywork-activitybar.svg"
+        }
+      ]
+    },
+    "views": {
+      "anywork": [
+        {
+          "type": "webview",
+          "id": "anywork.chatView",
+          "name": "AnyWork"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "anywork.focus",
+        "title": "Focus Chat",
+        "category": "AnyWork"
+      },
+      {
+        "command": "anywork.newThread",
+        "title": "New Thread",
+        "category": "AnyWork",
+        "icon": "$(add)"
+      },
+      {
+        "command": "anywork.openSideQuestion",
+        "title": "Open Side Question",
+        "category": "AnyWork",
+        "icon": "$(split-horizontal)"
+      },
+      {
+        "command": "anywork.openInEditor",
+        "title": "Open Thread in Editor Tab",
+        "category": "AnyWork",
+        "icon": "$(link-external)"
+      },
+      {
+        "command": "anywork.showThreadHistory",
+        "title": "Thread History",
+        "category": "AnyWork",
+        "icon": "$(history)"
+      },
+      {
+        "command": "anywork.addSelectionToChat",
+        "title": "Add Selection to Chat",
+        "category": "AnyWork"
+      },
+      {
+        "command": "anywork.askAboutSelection",
+        "title": "Ask About Selection",
+        "category": "AnyWork"
+      },
+      {
+        "command": "anywork.explainSelection",
+        "title": "Explain Selection in Side Question",
+        "category": "AnyWork"
+      },
+      {
+        "command": "anywork.switchProject",
+        "title": "Switch Workspace Project",
+        "category": "AnyWork",
+        "icon": "$(folder)"
+      },
+      {
+        "command": "anywork.configureConnection",
+        "title": "Configure Server Connection",
+        "category": "AnyWork",
+        "icon": "$(plug)"
+      },
+      {
+        "command": "anywork.reconnect",
+        "title": "Reconnect Server",
+        "category": "AnyWork",
+        "icon": "$(refresh)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "anywork.newThread",
+          "when": "view == anywork.chatView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "anywork.openSideQuestion",
+          "when": "view == anywork.chatView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "anywork.openInEditor",
+          "when": "view == anywork.chatView",
+          "group": "navigation@3"
+        },
+        {
+          "command": "anywork.showThreadHistory",
+          "when": "view == anywork.chatView",
+          "group": "1_threads@1"
+        },
+        {
+          "command": "anywork.switchProject",
+          "when": "view == anywork.chatView",
+          "group": "1_threads@2"
+        },
+        {
+          "command": "anywork.configureConnection",
+          "when": "view == anywork.chatView",
+          "group": "2_connection@1"
+        },
+        {
+          "command": "anywork.reconnect",
+          "when": "view == anywork.chatView",
+          "group": "2_connection@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "anywork.addSelectionToChat",
+          "when": "editorHasSelection",
+          "group": "anywork@1"
+        },
+        {
+          "command": "anywork.askAboutSelection",
+          "when": "editorHasSelection",
+          "group": "anywork@2"
+        },
+        {
+          "command": "anywork.explainSelection",
+          "when": "editorHasSelection",
+          "group": "anywork@3"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "anywork.focus",
+        "key": "ctrl+shift+l",
+        "mac": "cmd+shift+l"
+      },
+      {
+        "command": "anywork.openSideQuestion",
+        "key": "ctrl+alt+l",
+        "mac": "cmd+alt+l"
+      },
+      {
+        "command": "anywork.addSelectionToChat",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "editorTextFocus && editorHasSelection"
+      }
+    ],
+    "configuration": {
+      "title": "AnyWork",
+      "properties": {
+        "anywork.serverOrigin": {
+          "type": "string",
+          "default": "",
+          "description": "Explicit AnyWork server URL (for example http://127.0.0.1:3774 or https://host.ts.net). Leave empty to auto-discover a running local AnyWork server."
+        },
+        "anywork.autoDiscoverLocalServer": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically discover a running local AnyWork Desktop or CLI server from server-runtime.json."
+        },
+        "anywork.autoCreateWorkspaceProject": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically create a matching AnyWork project for the active VS Code workspace folder if none exists."
+        },
+        "anywork.includeActiveSelectionByDefault": {
+          "type": "boolean",
+          "default": true,
+          "description": "Attach the active VS Code editor selection context to new chat messages by default."
+        },
+        "anywork.showStatusBarItem": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show AnyWork connection and active agent status in the VS Code status bar."
+        }
+      }
+    }
+  },
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "icon": "media/icon.png",
+  "engines": {
+    "vscode": "^1.90.0"
+  }
+}

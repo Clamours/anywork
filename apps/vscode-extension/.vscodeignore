@@ -1,0 +1,10 @@
+.vscode/**
+src/**
+scripts/**
+node_modules/**
+tsconfig.json
+tsconfig.tsbuildinfo
+vite.config.ts
+**/*.test.ts
+**/*.test.tsx
+dist/*.vsix
