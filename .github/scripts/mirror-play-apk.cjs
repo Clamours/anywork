@@ -190,7 +190,7 @@ async function main() {
     const notes = [
       `AnyWork for Android beta, mirrored from Google Play closed testing. Build: ${build.versionName} (${build.versionCode}).`,
       "",
-      "These builds have been promoted for wider testing, but may still contain bugs. The beta is optional; the store app also works with Nightly servers.",
+      "These builds have been promoted for wider testing, but may still contain bugs. The beta is optional.",
     ].join("\n");
     // The build number makes retries and unchanged hourly checks idempotent.
     publishBeta(tag, apkPath, notes, `Android beta ${build.versionName} (${build.versionCode})`);

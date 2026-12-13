@@ -61,8 +61,8 @@ jobs:
   android:
     name: Android ${{ matrix.abi }}
     if: github.repository == 'Clamours/anywork' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'android')
-    runs-on: blacksmith-32vcpu-ubuntu-2404
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -142,19 +142,21 @@ jobs:
 
       # Pull requests build cold: their code must not write Gradle or ccache state that
       # the runs holding the cache login restore.
-      - name: Mount build cache
+      - name: Cache Android build state
         if: github.event_name != 'pull_request'
-        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: ${{ github.repository }}-android-dev-client-${{ matrix.abi }}
-          path: ~/.cache/t3-android-dev-client
+          path: |
+            ~/.cache/t3-android-dev-client/gradle
+            ~/.cache/t3-android-dev-client/ccache
+          key: android-dev-client-${{ matrix.abi }}-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/package.json') }}
+          restore-keys: |
+            android-dev-client-${{ matrix.abi }}-
 
       - name: Configure Gradle and ccache
         run: |
           mkdir -p "$GRADLE_USER_HOME" "$CCACHE_DIR"
-          # No daemon: nothing should hold the sticky disk open when it is committed.
           printf 'org.gradle.caching=true\norg.gradle.daemon=false\n' > "$GRADLE_USER_HOME/gradle.properties"
-          sudo sed -i 's|http://|https://|g' /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
           sudo apt-get update -qq && sudo apt-get install -y -qq ccache
           ccache --zero-stats
 
@@ -219,8 +221,8 @@ jobs:
   ios:
     name: iOS simulator
     if: github.repository == 'Clamours/anywork' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'ios')
-    runs-on: blacksmith-12vcpu-macos-27
-    timeout-minutes: 60
+    runs-on: macos-26
+    timeout-minutes: 90
     concurrency:
       group: mobile-dev-client-ios-${{ github.event_name == 'pull_request' && github.event.pull_request.number || inputs.fingerprint || github.sha }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}

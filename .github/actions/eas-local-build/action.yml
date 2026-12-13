@@ -50,12 +50,16 @@ runs:
           echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache"
         } >> "$GITHUB_ENV"
 
-    - name: Mount Android build cache
+    - name: Cache Android build state
       if: inputs.platform == 'android' && inputs.cache == 'true'
-      uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        key: ${{ github.repository }}-android-${{ inputs.environment == 'production' && 'store' || 'preview' }}-build
-        path: ~/.cache/t3-android-${{ inputs.environment == 'production' && 'store' || 'preview' }}
+        path: |
+          ~/.cache/t3-android-${{ inputs.environment == 'production' && 'store' || 'preview' }}/gradle
+          ~/.cache/t3-android-${{ inputs.environment == 'production' && 'store' || 'preview' }}/ccache
+        key: android-${{ inputs.environment == 'production' && 'store' || 'preview' }}-build-${{ hashFiles('pnpm-lock.yaml', 'apps/mobile/package.json') }}
+        restore-keys: |
+          android-${{ inputs.environment == 'production' && 'store' || 'preview' }}-build-
 
     - name: Configure Gradle and ccache
       if: inputs.platform == 'android' && inputs.cache == 'true'
@@ -63,26 +67,24 @@ runs:
       run: |
         mkdir -p "$GRADLE_USER_HOME" "$CCACHE_DIR"
         rm -rf "$EAS_LOCAL_BUILD_WORKINGDIR"
-        # No daemon: nothing should hold the sticky disk open when it is committed.
         printf 'org.gradle.caching=true\norg.gradle.daemon=false\n' > "$GRADLE_USER_HOME/gradle.properties"
-        sudo sed -i 's|http://|https://|g' /etc/apt/blacksmith-ubuntu-mirrors.txt /etc/apt/sources.list.d/ubuntu.sources
         sudo apt-get update -qq && sudo apt-get install -y -qq ccache
         ccache --zero-stats
 
-    # Matches the EAS build image in eas.json.
-    - name: Select Xcode 27.1
+    # Prefer Xcode 27.1 when available (matching eas.json), otherwise use the runner's default Xcode.
+    - name: Select Xcode
       if: inputs.platform == 'ios'
       shell: bash
       run: |
         xcode=/Applications/Xcode_27.1.app
-        if [ ! -d "$xcode" ]; then
-          ls -d /Applications/Xcode*.app
-          echo "::error::Xcode 27.1 is not on this runner."
-          exit 1
+        if [ -d "$xcode" ]; then
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          xcode_label="$(basename "$xcode")"
+        else
+          xcode_label="$(xcodebuild -version | head -n 1)"
         fi
-        sudo xcode-select -s "$xcode/Contents/Developer"
         xcodebuild -version
-        echo "- Xcode: \`$(basename "$xcode")\`" >> "$GITHUB_STEP_SUMMARY"
+        echo "- Xcode: \`$xcode_label\`" >> "$GITHUB_STEP_SUMMARY"
 
     # EAS's credentials step fails to import the distribution certificate without it.
     - name: Install Apple WWDR G3 intermediate

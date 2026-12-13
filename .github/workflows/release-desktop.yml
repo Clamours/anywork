@@ -369,10 +369,7 @@ jobs:
       - name: Apply web client branding
         if: inputs.cli_archive
         shell: bash
-        run: |
-          brand=production
-          if [[ "${{ inputs.version }}" =~ -nightly\.[0-9]{8}\.[0-9]+$ ]]; then brand=nightly; fi
-          node scripts/apply-web-brand-assets.ts "$brand" apps/server/dist/client
+        run: node scripts/apply-web-brand-assets.ts production apps/server/dist/client
 
       - name: Resolve target Node.js for the CLI executable
         id: target_node
@@ -909,10 +906,9 @@ jobs:
             done
           fi
 
-          # Windows updater metadata is channel-specific (for example
-          # "latest.yml" or "nightly.yml") and carries no arch, so the x64 and
+          # Windows updater metadata ("latest.yml") carries no arch, so the x64 and
           # arm64 jobs would upload the same name. Suffix each per-arch copy;
-          # the release job merges them back into one manifest per channel.
+          # the release job merges them back into one manifest.
           # builder-debug.yml is electron-builder's config dump, not a feed.
           if [[ "${{ inputs.platform }}" == "win" ]]; then
             for manifest in release-publish/*.yml; do
