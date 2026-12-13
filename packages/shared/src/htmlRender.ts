@@ -243,8 +243,8 @@ export const HTML_RENDER_INTERACTIVE_GUIDE = [
   "Only call submit inside a direct click/submit handler; submissions appear as the user's next message in the thread.",
 ].join(" ");
 
-export const HTML_RENDER_MAX_SUBMIT_TEXT_LENGTH = 8_000;
-export const HTML_RENDER_MAX_SUBMIT_DATA_BYTES = 16_000;
+const HTML_RENDER_MAX_SUBMIT_TEXT_LENGTH = 8_000;
+const HTML_RENDER_MAX_SUBMIT_DATA_BYTES = 16_000;
 const MAX_SUBMIT_DATA_DEPTH = 6;
 const MAX_SUBMIT_DATA_KEYS = 100;
 const MAX_SUBMIT_DATA_ARRAY_LENGTH = 100;

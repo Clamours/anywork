@@ -37,12 +37,12 @@ import {
   sandboxInstallHintForPlatform,
 } from "./sandboxPolicies.ts";
 
-export const ANYWORK_OFFICE_SANDBOX_MODE_ENV = "ANYWORK_OFFICE_SANDBOX_MODE";
-export const ANYWORK_SANDBOX_SRT_PATH_ENV = "ANYWORK_SANDBOX_SRT_PATH";
-export const ANYWORK_BWRAP_PATH_ENV = "ANYWORK_BWRAP_PATH";
+const ANYWORK_OFFICE_SANDBOX_MODE_ENV = "ANYWORK_OFFICE_SANDBOX_MODE";
+const ANYWORK_SANDBOX_SRT_PATH_ENV = "ANYWORK_SANDBOX_SRT_PATH";
+const ANYWORK_BWRAP_PATH_ENV = "ANYWORK_BWRAP_PATH";
 export const ANYWORK_WINDOWS_SANDBOX_HELPER_ENV = "ANYWORK_WINDOWS_SANDBOX_HELPER";
-export const ANYWORK_WINDOWS_SANDBOX_MODE_ENV = "ANYWORK_WINDOWS_SANDBOX_MODE";
-export const ANYWORK_CODEX_PATH_ENV = "ANYWORK_CODEX_PATH";
+const ANYWORK_WINDOWS_SANDBOX_MODE_ENV = "ANYWORK_WINDOWS_SANDBOX_MODE";
+const ANYWORK_CODEX_PATH_ENV = "ANYWORK_CODEX_PATH";
 
 const SANDBOX_PROBE_TIMEOUT = Duration.seconds(5);
 const SANDBOX_SETUP_TIMEOUT = Duration.seconds(60);
@@ -67,7 +67,7 @@ function parseWindowsMode(raw: string | undefined): OfficeRuntimeWindowsSandboxM
   return raw?.trim().toLowerCase() === "unelevated" ? "unelevated" : "elevated";
 }
 
-export function candidateSrtExecutablePaths(input: {
+function candidateSrtExecutablePaths(input: {
   readonly platform: OfficeRuntimePlatform;
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly path: Path.Path;
@@ -92,7 +92,7 @@ export function candidateSrtExecutablePaths(input: {
   return candidates;
 }
 
-export function candidateBubblewrapPaths(input: {
+function candidateBubblewrapPaths(input: {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly path: Path.Path;
 }): ReadonlyArray<string> {

@@ -56,7 +56,7 @@ const PresentedFileResult = Schema.Struct({
   sizeBytes: Schema.Int,
 });
 
-export const PresentFilesTool = Tool.make(PRESENT_FILES_TOOL_NAME, {
+const PresentFilesTool = Tool.make(PRESENT_FILES_TOOL_NAME, {
   description:
     "Highlight finished user-facing files as deliverables in this thread and Outputs. Accepts existing local files inside or outside the workspace (skip ordinary source edits, scratch files under .anywork/tmp, and Office lock files).",
   parameters: Schema.Struct({

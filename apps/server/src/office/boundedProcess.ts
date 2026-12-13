@@ -7,7 +7,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-export const DEFAULT_MAX_PROCESS_OUTPUT_BYTES = 4 * 1024 * 1024;
+const DEFAULT_MAX_PROCESS_OUTPUT_BYTES = 4 * 1024 * 1024;
 
 const isOfficeRuntimeError = Schema.is(OfficeRuntimeError);
 

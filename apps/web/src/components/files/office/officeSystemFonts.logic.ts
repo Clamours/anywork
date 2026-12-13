@@ -3,7 +3,7 @@ import type { OfficeSystemFontFace } from "@t3tools/contracts";
 /**
  * Normalizes a Word/PowerPoint/Excel font family name for case- and whitespace-insensitive lookup.
  */
-export function normalizeOfficeFontName(family: string): string {
+function normalizeOfficeFontName(family: string): string {
   return family
     .trim()
     .replace(/^['"]+|['"]+$/g, "")

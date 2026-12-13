@@ -10,8 +10,8 @@ import * as Schema from "effect/Schema";
 
 export const PROPOSE_SCHEDULED_TASK_TOOL_NAME = "propose_scheduled_task";
 export const SCHEDULED_TASK_PROPOSAL_PROMPT_MAX_LENGTH = 3_500;
-export const SCHEDULED_TASK_PROPOSAL_TITLE_MAX_LENGTH = 160;
-export const SCHEDULED_TASK_PROPOSAL_RATIONALE_MAX_LENGTH = 500;
+const SCHEDULED_TASK_PROPOSAL_TITLE_MAX_LENGTH = 160;
+const SCHEDULED_TASK_PROPOSAL_RATIONALE_MAX_LENGTH = 500;
 
 const decodeScheduledTaskProposal = Schema.decodeUnknownResult(ScheduledTaskProposal);
 

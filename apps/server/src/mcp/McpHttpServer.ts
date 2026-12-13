@@ -1284,7 +1284,7 @@ export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandl
 
 const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
-export const layerBotToolkit = toolkitRegistration(BotToolkit, BotHandlers.layer);
+const layerBotToolkit = toolkitRegistration(BotToolkit, BotHandlers.layer);
 
 const layerPreviewControlsRegistration = toolkitRegistration(
   PreviewControlsToolkit,
@@ -1307,17 +1307,14 @@ export const layerAttachmentToolkit = toolkitRegistration(
   AttachmentHandlers.layer,
 );
 
-export const layerOfficeToolkit = toolkitRegistration(OfficeToolkit, OfficeHandlers.layer);
+const layerOfficeToolkit = toolkitRegistration(OfficeToolkit, OfficeHandlers.layer);
 
-export const layerOfficeDocumentToolkit = toolkitRegistration(
+const layerOfficeDocumentToolkit = toolkitRegistration(
   OfficeDocumentToolkit,
   OfficeDocumentHandlers.layer,
 );
 
-export const layerDeliverableToolkit = toolkitRegistration(
-  DeliverableToolkit,
-  DeliverableHandlers.layer,
-);
+const layerDeliverableToolkit = toolkitRegistration(DeliverableToolkit, DeliverableHandlers.layer);
 
 /**
  * `McpServer` for in-process calls, which provide `McpInvocationContext`

@@ -218,7 +218,7 @@ export function extractFeishuInboundText(messageType: string, contentJson: strin
   return "";
 }
 
-export function stripFeishuMentions(text: string): string {
+function stripFeishuMentions(text: string): string {
   return text.replace(/@_user_\d+\s*/g, "").trim();
 }
 

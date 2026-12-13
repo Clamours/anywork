@@ -1,7 +1,7 @@
 import * as Predicate from "effect/Predicate";
 
 const MCP_HUB_SERVER_PREFIX = "t3-hub:";
-export const MCP_HUB_TOOL_PREFIX = "ext__";
+const MCP_HUB_TOOL_PREFIX = "ext__";
 
 export function isMcpHubProxyToolName(toolName: string): boolean {
   return toolName.startsWith(MCP_HUB_TOOL_PREFIX);

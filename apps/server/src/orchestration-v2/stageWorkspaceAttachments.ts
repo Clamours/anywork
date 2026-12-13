@@ -11,8 +11,6 @@ import * as Schema from "effect/Schema";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import { isInsideDirectory } from "../plugins/SkillDirectoryAssets.ts";
 
-export const ANYWORK_WORKSPACE_INPUTS_RELATIVE_PATH = ".anywork/inputs";
-
 const STAGED_MANIFEST_FILENAME = ".manifest.json";
 
 const StagedAttachmentsManifest = Schema.Record(Schema.String, Schema.String);
