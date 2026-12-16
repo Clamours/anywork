@@ -198,6 +198,7 @@ import {
 } from "../../provider/Drivers/ClaudeHome.ts";
 import * as McpHubService from "../../plugins/McpHubService.ts";
 import { AttachmentToolkit } from "../../mcp/toolkits/attachment/tools.ts";
+import { ComputerToolkit } from "../../mcp/toolkits/computer/tools.ts";
 import { EnvironmentToolkit } from "../../mcp/toolkits/environment/tools.ts";
 import { HtmlPreviewToolkit, HtmlRenderToolkit } from "../../mcp/toolkits/html/tools.ts";
 import { MessageToolkit } from "../../mcp/toolkits/message/tools.ts";
@@ -232,6 +233,7 @@ import {
 } from "../../provider/claudeUsageLimits.ts";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import {
+  T3_CODE_COMPUTER_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   T3_WORK_OFFICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
@@ -2289,6 +2291,8 @@ export function makeClaudeQueryOptions(input: {
   readonly deviceToolsAvailable?: boolean;
   /** The thread's T3 MCP session holds the `office` capability and a live Office host is connected. */
   readonly officeToolsAvailable?: boolean;
+  /** The thread's T3 MCP session holds the `computer` capability. */
+  readonly computerToolsAvailable?: boolean;
   /** False when the workspace is confirmed not to be inside a Git repository. */
   readonly pullRequestLinking?: boolean;
   /** True when the workspace is confirmed not to be inside a Git repository. */
@@ -2410,6 +2414,8 @@ export function makeClaudeQueryOptions(input: {
       : input.environment;
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
   const officeInstructions = input.mcpServers !== undefined && input.officeToolsAvailable === true;
+  const computerInstructions =
+    input.mcpServers !== undefined && input.computerToolsAvailable === true;
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
     // T3 names threads; a supplied title skips Claude's redundant naming request.
@@ -2485,6 +2491,9 @@ export function makeClaudeQueryOptions(input: {
                 : "") +
               (officeInstructions
                 ? `\n${T3_WORK_OFFICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
+                : "") +
+              (computerInstructions
+                ? `\n${T3_CODE_COMPUTER_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH}\n`
                 : "")),
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
@@ -2611,6 +2620,7 @@ export const CLAUDE_BUILTIN_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   ...Object.values(PreviewSnapshotToolkit.tools),
   ...Object.values(PreviewControlsToolkit.tools),
   ...Object.values(OfficeToolkit.tools),
+  ...Object.values(ComputerToolkit.tools),
   ...Object.values(HtmlPreviewToolkit.tools),
   ...Object.values(HtmlRenderToolkit.tools),
   ...Object.values(MessageToolkit.tools),
@@ -13291,6 +13301,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(isolateNativeMcp ? { isolateNativeMcp: true, managedMcpConfig } : {}),
             deviceToolsAvailable: mcpSession?.capabilities?.has("device") === true,
             officeToolsAvailable,
+            computerToolsAvailable: mcpSession?.capabilities?.has("computer") === true,
             pullRequestLinking: turnInput.runtimePolicy.isGitRepository !== false,
             nonGitWorkspace: turnInput.runtimePolicy.isGitRepository === false,
             permissionMode: queryPolicy.permissionMode,

@@ -17,6 +17,7 @@ import type * as Types from "effect/Types";
 import { AiError, McpProtocol, McpSchema, McpServer, Tool, Toolkit } from "effect/ai";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import {
+  ComputerAutomationError,
   type EnvironmentId,
   OrchestratorMcpFailure,
   PreviewAutomationError,
@@ -72,6 +73,13 @@ import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
 import * as OfficeAutomationBroker from "./OfficeAutomationBroker.ts";
 import * as PreviewAutomationBroker from "./PreviewAutomationBroker.ts";
+import * as ComputerAutomationBroker from "../computer/ComputerAutomationBroker.ts";
+import * as ComputerHandlers from "./toolkits/computer/handlers.ts";
+import {
+  ComputerSnapshotTool,
+  ComputerSnapshotToolkit,
+  ComputerStandardToolkit,
+} from "./toolkits/computer/tools.ts";
 import * as OfficeHandlers from "./toolkits/office/handlers.ts";
 import { OfficeToolkit } from "./toolkits/office/tools.ts";
 import * as OfficeDocumentHandlers from "./toolkits/officeDocument/handlers.ts";
@@ -614,6 +622,173 @@ const parameterValidationMessage = (error: unknown) =>
 
 const isPreviewAutomationError = Schema.is(PreviewAutomationError);
 const isPreviewScreenshotSaveError = Schema.is(PreviewScreenshotSaveError);
+const isComputerAutomationError = Schema.is(ComputerAutomationError);
+
+const saveComputerScreenshot = Effect.fn("McpHttpServer.saveComputerScreenshot")(function* (
+  appName: string,
+  data: Uint8Array,
+) {
+  const config = yield* ServerConfig.ServerConfig;
+  const fileSystem = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const random = yield* SecureRandom.SecureRandom;
+  const millis = yield* Clock.currentTimeMillis;
+  const slug =
+    appName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/gu, "-")
+      .replace(/^-+|-+$/gu, "")
+      .slice(0, 32) || "desktop";
+  const unique = Buffer.from(yield* random.randomBytes(4).pipe(Effect.orDie)).toString("hex");
+  const artifactsDir = path.join(config.stateDir, "computer-artifacts");
+  const screenshotPath = path.join(
+    artifactsDir,
+    `computer-screenshot-${slug}-${millis.toString(36)}-${unique}.png`,
+  );
+  yield* fileSystem.makeDirectory(artifactsDir, { recursive: true }).pipe(
+    Effect.andThen(fileSystem.writeFile(screenshotPath, data)),
+    Effect.mapError((cause) => new PreviewScreenshotSaveError({ screenshotPath, cause })),
+  );
+  return screenshotPath;
+});
+
+const computerSnapshotFailure = Effect.fn("computerSnapshotFailure")(function <E>(
+  cause: Cause.Cause<E>,
+) {
+  if (Cause.hasInterrupts(cause) || cause.reasons.some(Cause.isDieReason)) {
+    return Effect.failCause(cause).pipe(Effect.orDie);
+  }
+  const failures = cause.reasons.filter(Cause.isFailReason);
+  const firstFailure = failures[0]?.error;
+  const errorTag =
+    typeof firstFailure === "object" &&
+    firstFailure !== null &&
+    "_tag" in firstFailure &&
+    typeof firstFailure._tag === "string"
+      ? firstFailure._tag
+      : "ComputerSnapshotError";
+  const message =
+    isComputerAutomationError(firstFailure) ||
+    isPreviewScreenshotSaveError(firstFailure) ||
+    isOrchestratorMcpFailure(firstFailure)
+      ? firstFailure.message
+      : parameterValidationMessage(firstFailure);
+  const result = new McpSchema.CallToolResult({
+    isError: true,
+    structuredContent: {
+      error: {
+        _tag: errorTag,
+        operation: "computer_snapshot",
+        failureCount: failures.length,
+        ...(message === undefined ? {} : { message }),
+      },
+    },
+    content: [{ type: "text", text: `Computer snapshot failed: ${message ?? `${errorTag}.`}` }],
+  });
+  return Effect.logWarning("computer snapshot failed", {
+    operation: "computer_snapshot",
+    errorTag,
+    failureCount: failures.length,
+  }).pipe(Effect.as(result));
+});
+
+const registerComputerSnapshot = Effect.fn("McpHttpServer.registerComputerSnapshot")(function* () {
+  const server = yield* McpServer.McpServer;
+  const broker = yield* ComputerAutomationBroker.ComputerAutomationBroker;
+  const threads = yield* ThreadManagementService.ThreadManagementService;
+  const saveServices = yield* Effect.context<
+    ServerConfig.ServerConfig | FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom
+  >();
+  const built = yield* decodeAsAdvertised(ComputerSnapshotToolkit);
+  const tool = ComputerSnapshotTool;
+  yield* server.addTool({
+    tool: new McpSchema.Tool({
+      name: tool.name,
+      description: Tool.getDescription(tool),
+      inputSchema: advertisedJsonSchema(tool),
+      annotations: {
+        ...Context.getOption(tool.annotations, Tool.Title).pipe(
+          Option.map((title) => ({ title })),
+          Option.getOrUndefined,
+        ),
+        readOnlyHint: Context.get(tool.annotations, Tool.Readonly),
+        destructiveHint: Context.get(tool.annotations, Tool.Destructive),
+        idempotentHint: Context.get(tool.annotations, Tool.Idempotent),
+        openWorldHint: Context.get(tool.annotations, Tool.OpenWorld),
+      },
+    }),
+    annotations: tool.annotations,
+    handle: (payload) =>
+      Effect.withFiber((fiber) => {
+        const invocation = Context.getUnsafe(
+          fiber.context,
+          McpInvocationContext.McpInvocationContext,
+        );
+        return built.handle("computer_snapshot", payload).pipe(
+          Stream.unwrap,
+          Stream.run(Sink.last()),
+          Effect.flatMap(Effect.fromOption),
+          Effect.provideService(ComputerAutomationBroker.ComputerAutomationBroker, broker),
+          Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, invocation),
+          Effect.flatMap(({ encodedResult }) =>
+            Effect.gen(function* () {
+              const snapshot = encodedResult as {
+                readonly window: { readonly appName: string } | null;
+                readonly accessibilityTree: string;
+                readonly truncated: boolean;
+                readonly screenshot?: {
+                  readonly mimeType: "image/png";
+                  readonly data?: string;
+                  readonly width: number;
+                  readonly height: number;
+                };
+              };
+              const { screenshot, ...rest } = snapshot;
+              const includeImage = payload?.includeImage === true;
+              const needsPixels = payload?.save === true || includeImage;
+              const png =
+                needsPixels && screenshot?.data
+                  ? new Uint8Array(Buffer.from(screenshot.data, "base64"))
+                  : undefined;
+              const screenshotPath =
+                payload?.save === true && png
+                  ? yield* saveComputerScreenshot(snapshot.window?.appName ?? "desktop", png)
+                  : undefined;
+              const metadata = {
+                ...rest,
+                ...(screenshot
+                  ? {
+                      screenshot: {
+                        mimeType: "image/png" as const,
+                        width: screenshot.width,
+                        height: screenshot.height,
+                      },
+                    }
+                  : {}),
+                ...(screenshotPath === undefined ? {} : { screenshotPath }),
+              };
+              return new McpSchema.CallToolResult({
+                isError: false,
+                structuredContent: metadata,
+                content: [
+                  { type: "text", text: encodeJsonText(metadata) },
+                  ...(includeImage && png
+                    ? [{ type: "image" as const, data: png, mimeType: "image/png" as const }]
+                    : []),
+                ],
+              });
+            }),
+          ),
+          Effect.provide(saveServices),
+          Effect.matchCauseEffect({
+            onFailure: computerSnapshotFailure,
+            onSuccess: Effect.succeed,
+          }),
+        );
+      }),
+  });
+});
 
 const previewSnapshotFailure = Effect.fn("previewSnapshotFailure")(function <E>(
   cause: Cause.Cause<E>,
@@ -1277,6 +1452,21 @@ export const layerPreviewToolkit = Layer.mergeAll(
   layerPreviewSnapshotRegistration,
 );
 
+const layerComputerStandardToolkitRegistration = toolkitRegistration(
+  ComputerStandardToolkit,
+  ComputerHandlers.layerStandard,
+);
+
+const layerComputerSnapshotRegistration = imageToolRegistration(
+  registerComputerSnapshot(),
+  ComputerHandlers.layerSnapshot,
+);
+
+export const layerComputerToolkit = Layer.mergeAll(
+  layerComputerStandardToolkitRegistration,
+  layerComputerSnapshotRegistration,
+);
+
 export const layerOrchestratorToolkit = toolkitRegistration(
   OrchestratorToolkit,
   OrchestratorHandlers.layer,
@@ -1446,6 +1636,11 @@ const PREVIEW_TOOL_NAMES: ReadonlySet<string> = new Set([
   ...Object.keys(PreviewControlsToolkit.tools),
 ]);
 
+const COMPUTER_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...Object.keys(ComputerStandardToolkit.tools),
+  ...Object.keys(ComputerSnapshotToolkit.tools),
+]);
+
 const hasConnectedOfficeHost = (
   officeBroker: Option.Option<OfficeAutomationBroker.OfficeAutomationBroker["Service"]>,
   environmentId: EnvironmentId | undefined,
@@ -1494,7 +1689,8 @@ const layerToolExposure = Layer.effect(
       (tool) => {
         const isOfficeTool = OFFICE_TOOL_NAMES.has(tool.name);
         const isPreviewTool = PREVIEW_TOOL_NAMES.has(tool.name);
-        if (!isOfficeTool && !isPreviewTool) {
+        const isComputerTool = COMPUTER_TOOL_NAMES.has(tool.name);
+        if (!isOfficeTool && !isPreviewTool && !isComputerTool) {
           return Effect.succeed(true);
         }
         return Effect.serviceOption(McpInvocationContext.McpInvocationContext).pipe(
@@ -1503,6 +1699,11 @@ const layerToolExposure = Layer.effect(
             if (isPreviewTool) {
               return Effect.succeed(
                 resolvedScope === undefined || resolvedScope.capabilities.has("preview"),
+              );
+            }
+            if (isComputerTool) {
+              return Effect.succeed(
+                resolvedScope !== undefined && resolvedScope.capabilities.has("computer"),
               );
             }
             if (resolvedScope !== undefined && !resolvedScope.capabilities.has("office")) {
@@ -1668,6 +1869,12 @@ const layerDeferredListing = McpServer.visibility(
       ) {
         return false;
       }
+      if (
+        COMPUTER_TOOL_NAMES.has(target) &&
+        (resolvedScope === undefined || !resolvedScope.capabilities.has("computer"))
+      ) {
+        return false;
+      }
       let officeHostConnected = false;
       if (OFFICE_TOOL_NAMES.has(target)) {
         if (resolvedScope !== undefined && !resolvedScope.capabilities.has("office")) {
@@ -1749,5 +1956,5 @@ export const layerToolSearch = Layer.mergeAll(
 ).pipe(Layer.provide(layerToolExposure));
 
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerBotToolkit, layerToolSearch),
+  Layer.mergeAll(layerTools, layerBotToolkit, layerComputerToolkit, layerToolSearch),
 );

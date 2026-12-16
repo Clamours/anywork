@@ -495,6 +495,17 @@ import {
   OfficeSaveResult,
 } from "./officeAutomation.ts";
 import {
+  ComputerAutomationError,
+  ComputerAutomationStateSnapshot,
+  ComputerEmergencyStopInput,
+  ComputerRespondApprovalInput,
+  ComputerResumeInput,
+  ComputerRevokeSessionGrantsInput,
+  ComputerRuntimeStatus,
+  ComputerRuntimeStatusInput,
+  ComputerSubscribeStateInput,
+} from "./computer.ts";
+import {
   BotDeleteInput,
   BotDetail,
   BotError,
@@ -695,6 +706,13 @@ export const WS_METHODS = {
   officeRuntimeRemoveSkills: "office.runtime.removeSkills",
   officeRuntimeSetupSandbox: "office.runtime.setupSandbox",
   officeListSystemFonts: "office.fonts.list",
+
+  computerRuntimeStatus: "computer.runtime.status",
+  computerSubscribeState: "computer.state.subscribe",
+  computerEmergencyStop: "computer.emergencyStop",
+  computerResume: "computer.resume",
+  computerRespondApproval: "computer.approval.respond",
+  computerRevokeSessionGrants: "computer.sessionGrants.revoke",
 
   deviceConfigure: "device.configure",
   deviceList: "device.list",
@@ -2445,6 +2463,43 @@ const WsOfficeListSystemFontsRpc = Rpc.make(WS_METHODS.officeListSystemFonts, {
   error: Schema.Union([OfficeSystemFontsListError, EnvironmentAuthorizationError]),
 });
 
+const WsComputerRuntimeStatusRpc = Rpc.make(WS_METHODS.computerRuntimeStatus, {
+  payload: ComputerRuntimeStatusInput,
+  success: ComputerRuntimeStatus,
+  error: Schema.Union([ComputerAutomationError, EnvironmentAuthorizationError]),
+});
+
+const WsComputerSubscribeStateRpc = Rpc.make(WS_METHODS.computerSubscribeState, {
+  payload: ComputerSubscribeStateInput,
+  success: ComputerAutomationStateSnapshot,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsComputerEmergencyStopRpc = Rpc.make(WS_METHODS.computerEmergencyStop, {
+  payload: ComputerEmergencyStopInput,
+  success: ComputerAutomationStateSnapshot,
+  error: Schema.Union([ComputerAutomationError, EnvironmentAuthorizationError]),
+});
+
+const WsComputerResumeRpc = Rpc.make(WS_METHODS.computerResume, {
+  payload: ComputerResumeInput,
+  success: ComputerAutomationStateSnapshot,
+  error: Schema.Union([ComputerAutomationError, EnvironmentAuthorizationError]),
+});
+
+const WsComputerRespondApprovalRpc = Rpc.make(WS_METHODS.computerRespondApproval, {
+  payload: ComputerRespondApprovalInput,
+  success: ComputerAutomationStateSnapshot,
+  error: Schema.Union([ComputerAutomationError, EnvironmentAuthorizationError]),
+});
+
+const WsComputerRevokeSessionGrantsRpc = Rpc.make(WS_METHODS.computerRevokeSessionGrants, {
+  payload: ComputerRevokeSessionGrantsInput,
+  success: ComputerAutomationStateSnapshot,
+  error: Schema.Union([ComputerAutomationError, EnvironmentAuthorizationError]),
+});
+
 const WsPluginsConnectorsListRpc = Rpc.make(WS_METHODS.pluginsConnectorsList, {
   payload: McpConnectorListInput,
   success: McpConnectorListResult,
@@ -3099,6 +3154,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsOfficeRuntimeRemoveSkillsRpc,
   WsOfficeRuntimeSetupSandboxRpc,
   WsOfficeListSystemFontsRpc,
+  WsComputerRuntimeStatusRpc,
+  WsComputerSubscribeStateRpc,
+  WsComputerEmergencyStopRpc,
+  WsComputerResumeRpc,
+  WsComputerRespondApprovalRpc,
+  WsComputerRevokeSessionGrantsRpc,
   WsDeviceConfigureRpc,
   WsDeviceListRpc,
   WsDeviceTestHostRpc,

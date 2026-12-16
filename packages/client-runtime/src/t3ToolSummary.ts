@@ -1454,6 +1454,23 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "computer": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg(
+              "{count, plural, one {Used desktop controls {count} time} other {Used desktop controls {count} times}}",
+              { count },
+            ),
+          )
+        : resolve(
+            msg(
+              "{count, plural, one {Tried to use desktop controls {count} time} other {Tried to use desktop controls {count} times}}",
+              { count },
+            ),
+          );
+      break;
+    }
     case "device": {
       const count = selected.length;
       label = done

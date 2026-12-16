@@ -32,6 +32,7 @@ export const DesktopBackendBootstrap = Schema.Struct({
   desktopBrowserControlFd: Schema.optionalKey(PositiveInt),
   resourceMonitorPath: Schema.optionalKey(TrimmedNonEmptyString),
   officeRuntimeArchivePath: Schema.optionalKey(TrimmedNonEmptyString),
+  cuaDriverPath: Schema.optionalKey(TrimmedNonEmptyString),
 });
 
 export type DesktopBackendBootstrap = typeof DesktopBackendBootstrap.Type;

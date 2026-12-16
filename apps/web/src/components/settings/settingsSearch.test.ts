@@ -86,6 +86,16 @@ describe("searchSettings", () => {
     });
   });
 
+  it("finds Computer Use settings under environment scope", () => {
+    expect(SETTINGS_NAV_GROUPS.flatMap((group) => group.paths)).toContain("/settings/computer");
+    expect(searchSettings("computer use")[0]).toMatchObject({
+      id: "computer-use-enabled",
+      to: "/settings/computer",
+      scope: "environment",
+    });
+    expect(searchSettings("cua-driver").map((item) => item.to)).toContain("/settings/computer");
+  });
+
   it("matches normalized title substrings", () => {
     expect(searchSettings("  WORD   WRAP  ", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     expect(searchSettings("glass").map((item) => item.id)).toEqual(["setting-glass-opacity"]);

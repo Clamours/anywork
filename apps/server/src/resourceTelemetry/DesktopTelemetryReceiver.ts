@@ -5,6 +5,7 @@ import * as NodeTls from "node:tls";
 
 import * as NodeStream from "@effect/platform-node/NodeStream";
 import {
+  type DesktopComputerEmergencyStopEvent,
   DesktopHostTelemetryMessage,
   type DesktopHostTelemetryMessage as DesktopHostTelemetryMessageValue,
   type DesktopHostTelemetrySnapshot,
@@ -25,6 +26,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -199,6 +201,11 @@ export class DesktopTelemetryReceiver extends Context.Service<
       never,
       Scope.Scope
     >;
+    readonly setComputerAutomationActive: (
+      active: boolean,
+      activeAppName?: string | null,
+    ) => Effect.Effect<void, DesktopTelemetryControlError>;
+    readonly computerEmergencyStops: Stream.Stream<DesktopComputerEmergencyStopEvent>;
   }
 >()("t3/resourceTelemetry/DesktopTelemetryReceiver") {}
 
@@ -414,6 +421,7 @@ export const make = Effect.fn("resourceTelemetry.desktopTelemetryReceiver.make")
   const healthChanges = yield* PubSub.sliding<DesktopTelemetryReceiverHealth>(4);
   const latestUpdateReport = yield* Ref.make(Option.none<DesktopUpdateStatusReport>());
   const updateReportChanges = yield* PubSub.sliding<DesktopUpdateStatusReport>(16);
+  const computerEmergencyStopQueue = yield* Queue.unbounded<DesktopComputerEmergencyStopEvent>();
   const controlMutex = yield* Semaphore.make(1);
   const snapshotMutex = yield* Semaphore.make(1);
   const health = yield* Ref.make<DesktopTelemetryReceiverHealth>({
@@ -602,6 +610,13 @@ export const make = Effect.fn("resourceTelemetry.desktopTelemetryReceiver.make")
           );
         }
 
+        if (message.type === "computerEmergencyStop") {
+          return recordContact.pipe(
+            Effect.andThen(Queue.offer(computerEmergencyStopQueue, message)),
+            Effect.asVoid,
+          );
+        }
+
         const sampledAt = DateTime.makeUnsafe(message.sampledAtUnixMs);
         return snapshotMutex.withPermits(1)(
           recordContact.pipe(
@@ -741,6 +756,17 @@ export const make = Effect.fn("resourceTelemetry.desktopTelemetryReceiver.make")
         changes: Stream.fromSubscription(subscription),
       };
     }),
+    setComputerAutomationActive: Effect.fn("DesktopTelemetryReceiver.setComputerAutomationActive")(
+      function (active, activeAppName) {
+        return sendControlMessage({
+          version: 1,
+          type: "setComputerAutomationActive",
+          active,
+          ...(activeAppName === undefined ? {} : { activeAppName }),
+        });
+      },
+    ),
+    computerEmergencyStops: Stream.fromQueue(computerEmergencyStopQueue),
   });
 });
 
@@ -799,6 +825,12 @@ export const layerTest = (
           latest: Option.none<DesktopUpdateStatusReport>(),
           changes: Stream.empty,
         }),
+      setComputerAutomationActive: Effect.fn(
+        "DesktopTelemetryReceiver.setComputerAutomationActive",
+      )(function () {
+        return Effect.void;
+      }),
+      computerEmergencyStops: Stream.empty,
       ...overrides,
     }),
   );

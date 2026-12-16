@@ -330,11 +330,19 @@ export const DesktopShellEnvironmentSnapshot = Schema.Struct({
 });
 export type DesktopShellEnvironmentSnapshot = typeof DesktopShellEnvironmentSnapshot.Type;
 
+export const DesktopComputerEmergencyStopEvent = Schema.Struct({
+  version: Schema.Literal(1),
+  type: Schema.Literal("computerEmergencyStop"),
+  reason: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type DesktopComputerEmergencyStopEvent = typeof DesktopComputerEmergencyStopEvent.Type;
+
 export const DesktopHostTelemetryMessage = Schema.Union([
   DesktopHostTelemetryHello,
   DesktopShellEnvironmentSnapshot,
   DesktopHostTelemetrySnapshot,
   DesktopUpdateStatusReport,
+  DesktopComputerEmergencyStopEvent,
 ]);
 export type DesktopHostTelemetryMessage = typeof DesktopHostTelemetryMessage.Type;
 
@@ -383,6 +391,16 @@ export const DesktopTelemetryServerReady = Schema.Struct({
 });
 export type DesktopTelemetryServerReady = typeof DesktopTelemetryServerReady.Type;
 
+/** Tells the desktop host whether a Computer Use lease is active so it can arm the global kill switch. */
+export const DesktopTelemetrySetComputerAutomationActive = Schema.Struct({
+  version: Schema.Literal(1),
+  type: Schema.Literal("setComputerAutomationActive"),
+  active: Schema.Boolean,
+  activeAppName: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+export type DesktopTelemetrySetComputerAutomationActive =
+  typeof DesktopTelemetrySetComputerAutomationActive.Type;
+
 export const DesktopTelemetryControlMessage = Schema.Union([
   DesktopTelemetryServerReady,
   DesktopTelemetrySetDiagnosticsDemand,
@@ -390,6 +408,7 @@ export const DesktopTelemetryControlMessage = Schema.Union([
   DesktopTelemetryRequestDesktopUpdate,
   DesktopTelemetryCommitDesktopUpdate,
   DesktopTelemetryCancelDesktopUpdate,
+  DesktopTelemetrySetComputerAutomationActive,
 ]);
 export type DesktopTelemetryControlMessage = typeof DesktopTelemetryControlMessage.Type;
 

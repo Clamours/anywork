@@ -1,6 +1,7 @@
 import {
   type AuthMcpClientAccess,
   type BotId,
+  ComputerAutomationUnavailableError,
   type EnvironmentId,
   McpCapabilityUnavailableError,
   type McpConnectorId,
@@ -23,6 +24,7 @@ import { formatThreadLink, hostedThreadLink } from "@t3tools/shared/threadLinks"
 const ALL_MCP_CAPABILITIES = [
   "preview",
   "office",
+  "computer",
   "orchestration",
   "worktree",
   "device",
@@ -269,7 +271,9 @@ export type McpCapabilityError<C extends McpCapability> = C extends "preview"
   ? PreviewAutomationUnavailableError
   : C extends "office"
     ? OfficeAutomationUnavailableError
-    : McpCapabilityUnavailableError;
+    : C extends "computer"
+      ? ComputerAutomationUnavailableError
+      : McpCapabilityUnavailableError;
 
 const missingCapability = (
   invocation: McpInvocationScope,
@@ -277,6 +281,7 @@ const missingCapability = (
 ):
   | PreviewAutomationUnavailableError
   | OfficeAutomationUnavailableError
+  | ComputerAutomationUnavailableError
   | McpCapabilityUnavailableError => {
   const fields = {
     environmentId: invocation.environmentId,
@@ -294,6 +299,9 @@ const missingCapability = (
   if (capability === "office") {
     return new OfficeAutomationUnavailableError({ capability, ...fields });
   }
+  if (capability === "computer") {
+    return new ComputerAutomationUnavailableError({ capability, ...fields });
+  }
   return new McpCapabilityUnavailableError({ capability, ...fields });
 };
 
@@ -308,7 +316,9 @@ export const requireMcpCapability = <const C extends McpCapability>(
     Effect.withSpan("mcp.requireCapability"),
   );
 
-export const requireThreadMcpCapability = <const C extends "preview" | "office" | "device">(
+export const requireThreadMcpCapability = <
+  const C extends "preview" | "office" | "device" | "computer",
+>(
   capability: C,
 ): Effect.Effect<McpThreadInvocationScope, McpCapabilityError<C>, McpInvocationContext> =>
   McpInvocationContext.pipe(

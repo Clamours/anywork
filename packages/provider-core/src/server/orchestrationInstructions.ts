@@ -98,11 +98,37 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
   ` Load them with ToolSearch \`select:${T3_CODE_DEVICE_TOOLS.map((tool) => `mcp__t3-code__${tool}`).join(",")}\`.`,
 );
 
+const T3_CODE_COMPUTER_TOOLS = [
+  "computer_status",
+  "computer_list_windows",
+  "computer_snapshot",
+  "computer_act",
+  "computer_wait",
+  "computer_app",
+  "computer_release",
+];
+
+const computerToolInstructions = (loadTools: string) => `## AnyWork Computer Use
+
+Only use \`computer_*\` when the user asks to inspect or control a native desktop app that has no better tool here. Prefer \`preview_*\` for web pages, \`office_*\` / \`excel_*\` / \`word_*\` / \`ppt_*\` for connected Microsoft Office documents, \`device_*\` for iOS Simulators or Android Emulators, and shell or file tools for code, git, or terminal tasks.${loadTools}
+1. Call \`computer_status\` first (or after a failure) to check that Computer Use is enabled, unpaused, and ready, then \`computer_list_windows\` to locate the target window.
+2. Inspect windows with \`computer_snapshot\` (keep \`includeImage\` false unless visual inspection is needed). Prefer \`elementToken\` from \`computer_snapshot\` over raw \`(x, y)\` coordinates in \`computer_act\`.
+3. Use \`computer_wait\` instead of polling loops, and call \`computer_release\` when finished so other threads and the user are unblocked.
+4. For passwords or tokens typed into a desktop app, call \`request_secret\` and pass \`secretRef\` to \`computer_act\`; never ask for secrets in chat or echo them in shell commands. Never bypass blocked password managers, OS security prompts, app policy blocks, approval denials, or an emergency stop with \`osascript\`, \`cliclick\`, \`xdotool\`, \`ydotool\`, PowerShell \`SendKeys\`, or ad hoc GUI scripts; if Computer Use is disabled, paused, denied, or blocked by policy, explain why clearly and stop.`;
+
+/** Computer Use guidance for sessions holding the `computer` capability. */
+export const T3_CODE_COMPUTER_TOOL_INSTRUCTIONS = computerToolInstructions("");
+
+/** Claude Code defers MCP tools behind ToolSearch, so Claude's copy says how to load them. */
+export const T3_CODE_COMPUTER_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = computerToolInstructions(
+  ` Load them with ToolSearch \`select:${T3_CODE_COMPUTER_TOOLS.map((tool) => `mcp__t3-code__${tool}`).join(",")}\`.`,
+);
+
 const T3_CODE_DEFERRED_INSTRUCTIONS =
-  "Deferred AnyWork tools: only core tools (`orchestrator_capabilities`, `delegate_task`, `task_status`, `present_files`) and `tool_search` are listed initially. For any other AnyWork or external connector tool (including `html_preview`, `html_render`, `office_document_preview`, `office_document_check`, `preview_*`, `t3_thread_*`, `t3_project_*`, `t3_connector_*`, `schedule_task`, `propose_scheduled_task`, `request_secret`, `ext__*`, etc.), call `tool_search` first to load it, then call it by name.";
+  "Deferred AnyWork tools: only core tools (`orchestrator_capabilities`, `delegate_task`, `task_status`, `present_files`) and `tool_search` are listed initially. For any other AnyWork or external connector tool (including `html_preview`, `html_render`, `office_document_preview`, `office_document_check`, `preview_*`, `computer_*`, `t3_thread_*`, `t3_project_*`, `t3_connector_*`, `schedule_task`, `propose_scheduled_task`, `request_secret`, `ext__*`, etc.), call `tool_search` first to load it, then call it by name.";
 
 const T3_CODE_DEFERRED_PROXY_INSTRUCTIONS =
-  "Deferred AnyWork tools: only core tools (`orchestrator_capabilities`, `delegate_task`, `task_status`, `present_files`), `tool_search`, and `tool_call` are declared directly. For any other AnyWork or external connector tool (including `html_preview`, `html_render`, `office_document_preview`, `office_document_check`, `preview_*`, `t3_thread_*`, `t3_project_*`, `t3_connector_*`, `schedule_task`, `propose_scheduled_task`, `request_secret`, `ext__*`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
+  "Deferred AnyWork tools: only core tools (`orchestrator_capabilities`, `delegate_task`, `task_status`, `present_files`), `tool_search`, and `tool_call` are declared directly. For any other AnyWork or external connector tool (including `html_preview`, `html_render`, `office_document_preview`, `office_document_check`, `preview_*`, `computer_*`, `t3_thread_*`, `t3_project_*`, `t3_connector_*`, `schedule_task`, `propose_scheduled_task`, `request_secret`, `ext__*`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
 
 function deferredToolInstructions(
   toolExposure: McpToolExposureMode | undefined,
@@ -130,6 +156,7 @@ export interface T3AcpInstructionState {
   readonly hasBrowserTools?: boolean;
   readonly hasDeviceTools: boolean;
   readonly hasOfficeTools?: boolean;
+  readonly hasComputerTools?: boolean;
   readonly toolExposure?: McpToolExposureMode | undefined;
 }
 
@@ -150,6 +177,7 @@ export function t3AcpInstructionsBlock(input: {
     (input.previousState.hasBrowserTools ?? true) === (input.state.hasBrowserTools ?? true) &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
     (input.previousState.hasOfficeTools ?? false) === (input.state.hasOfficeTools ?? false) &&
+    (input.previousState.hasComputerTools ?? false) === (input.state.hasComputerTools ?? false) &&
     input.previousState.toolExposure === input.state.toolExposure
   ) {
     return undefined;
@@ -165,6 +193,7 @@ export function t3AcpInstructionsBlock(input: {
             : []),
           ...(input.state.hasOfficeTools ? [T3_WORK_OFFICE_TOOL_INSTRUCTIONS.trim()] : []),
           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
+          ...(input.state.hasComputerTools ? [T3_CODE_COMPUTER_TOOL_INSTRUCTIONS] : []),
           T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim(),
           ...(input.state.toolExposure !== undefined
             ? [deferredToolInstructions(input.state.toolExposure)!]
@@ -191,12 +220,14 @@ const orchestrationInstructions = (
   hasDeviceTools: boolean,
   hasOfficeTools = false,
   toolExposure?: McpToolExposureMode,
+  hasComputerTools = false,
 ) => {
   const deferred = deferredToolInstructions(toolExposure);
   return [
     T3_CODE_ORCHESTRATION_INSTRUCTIONS,
     ...(hasOfficeTools ? [T3_WORK_OFFICE_TOOL_INSTRUCTIONS] : []),
     ...(hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
+    ...(hasComputerTools ? [T3_CODE_COMPUTER_TOOL_INSTRUCTIONS] : []),
     ...(deferred !== undefined ? [deferred] : []),
   ].join("\n");
 };
@@ -211,10 +242,12 @@ export function t3OrchestrationPrompt(input: {
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
   readonly hasOfficeTools?: boolean;
+  readonly hasComputerTools?: boolean;
   readonly toolExposure?: McpToolExposureMode | undefined;
   readonly orchestrationDelivered: boolean;
   readonly deviceInstructionsDelivered: boolean;
   readonly officeInstructionsDelivered?: boolean;
+  readonly computerInstructionsDelivered?: boolean;
   readonly toolExposureDelivered?: McpToolExposureMode | undefined;
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
@@ -222,15 +255,24 @@ export function t3OrchestrationPrompt(input: {
 }): string {
   if (!input.hasT3Mcp) return input.prompt;
   const hasOfficeTools = input.hasOfficeTools === true;
+  const hasComputerTools = input.hasComputerTools === true;
   const instructions = [
     !input.orchestrationDelivered
-      ? orchestrationInstructions(input.hasDeviceTools, hasOfficeTools, input.toolExposure)
+      ? orchestrationInstructions(
+          input.hasDeviceTools,
+          hasOfficeTools,
+          input.toolExposure,
+          hasComputerTools,
+        )
       : undefined,
     input.orchestrationDelivered && input.hasDeviceTools && !input.deviceInstructionsDelivered
       ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
       : undefined,
     input.orchestrationDelivered && hasOfficeTools && input.officeInstructionsDelivered !== true
       ? T3_WORK_OFFICE_TOOL_INSTRUCTIONS
+      : undefined,
+    input.orchestrationDelivered && hasComputerTools && input.computerInstructionsDelivered !== true
+      ? T3_CODE_COMPUTER_TOOL_INSTRUCTIONS
       : undefined,
     input.orchestrationDelivered &&
     input.toolExposure !== undefined &&
@@ -249,8 +291,9 @@ export function t3OrchestrationSystemPrompt(
   hasDeviceTools: boolean,
   hasOfficeTools = false,
   toolExposure?: McpToolExposureMode,
+  hasComputerTools = false,
 ): string | undefined {
   return hasT3Mcp
-    ? orchestrationInstructions(hasDeviceTools, hasOfficeTools, toolExposure)
+    ? orchestrationInstructions(hasDeviceTools, hasOfficeTools, toolExposure, hasComputerTools)
     : undefined;
 }

@@ -8936,6 +8936,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             hasBrowserTools: mcpSession?.browserToolsAvailable === true,
             hasDeviceTools: mcpSession?.capabilities?.has("device") === true,
             hasOfficeTools: yield* McpProviderSession.hasActiveOfficeTools(mcpSession),
+            hasComputerTools: mcpSession?.capabilities?.has("computer") === true,
             ...(toolExposure === undefined ? {} : { toolExposure }),
           } satisfies T3AcpInstructionState;
           const userText =

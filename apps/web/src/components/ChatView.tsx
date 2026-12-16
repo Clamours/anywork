@@ -403,6 +403,7 @@ import { ThreadVisitWatermark } from "./chat/ThreadVisitWatermark";
 import { ChatTerminalDrawers } from "./chat/ChatTerminalDrawers";
 import { ChatRightPanel } from "./chat/ChatRightPanel";
 import { useDraftEnvironmentRouting } from "./chat/useDraftEnvironmentRouting";
+import { useComputerComposerBanners } from "./chat/useComputerComposerBanners";
 import { branchMismatchBannerItem, extensionStatusBannerItem } from "./chat/ThreadActivityBanners";
 import { ThreadNow } from "./chat/ThreadNow";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
@@ -1361,6 +1362,12 @@ export default function ChatView(props: ChatViewProps) {
     activeThreadEnvironmentId: activeThread?.environmentId ?? null,
     serverConfig,
     hasMultipleRegisteredEnvironments: environments.length > 1,
+  });
+  const computerComposerBannerItems = useComputerComposerBanners({
+    activeEnvironmentId: activeThread?.environmentId ?? null,
+    activeThreadId: serverThread?.id ?? null,
+    computerUseEnabled: settings.computerUse.enabled,
+    hostPlatform: serverConfig?.environment.platform.os ?? null,
   });
   const providerInstanceEntries = providerInstanceEntriesFor(
     providerStatuses,
@@ -2716,6 +2723,7 @@ export default function ChatView(props: ChatViewProps) {
         ...projectCloneItems,
         ...freshSessionItems,
         ...systemComposerBannerItems,
+        ...computerComposerBannerItems,
       ];
     }
     return [
@@ -2727,6 +2735,7 @@ export default function ChatView(props: ChatViewProps) {
       ...projectCloneItems,
       ...freshSessionItems,
       ...systemComposerBannerItems,
+      ...computerComposerBannerItems,
       branchMismatchBannerItem(
         {
           mismatchKey: activeBranchMismatchKey,

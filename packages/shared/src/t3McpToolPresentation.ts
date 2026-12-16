@@ -87,6 +87,7 @@ export type T3McpToolSummaryAction =
   | "ci-rerun"
   | "browser"
   | "office"
+  | "computer"
   | "device"
   | "html-preview"
   | "html-render"
@@ -148,6 +149,16 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   ppt_read: tool(["Read", "Reading", "Read", "PowerPoint deck"], "office"),
   ppt_edit: tool(["Edit", "Editing", "Edited", "PowerPoint deck"], "office"),
   ppt_execute_script: tool(["Run", "Running", "Ran", "PowerPoint script"], "office"),
+  computer_status: tool(["Check", "Checking", "Checked", "Computer Use status"], "computer"),
+  computer_list_windows: tool(["List", "Listing", "Listed", "desktop windows"], "computer"),
+  computer_snapshot: tool(["Inspect", "Inspecting", "Inspected", "desktop window"], "computer"),
+  computer_act: tool(
+    ["Interact with", "Interacting with", "Interacted with", "desktop app"],
+    "computer",
+  ),
+  computer_wait: tool(["Wait for", "Waiting for", "Waited for", "desktop condition"], "computer"),
+  computer_app: tool(["Manage", "Managing", "Managed", "desktop app"], "computer"),
+  computer_release: tool(["Release", "Releasing", "Released", "desktop control"], "computer"),
   link_pull_request: tool(
     ["Link", "Linking", "Linked", "a pull request"],
     "link-pr",

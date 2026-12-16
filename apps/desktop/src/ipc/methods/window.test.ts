@@ -14,28 +14,46 @@ import * as Stream from "effect/Stream";
 import { vi } from "vite-plus/test";
 import type * as Electron from "electron";
 
-const { focusedWebContents, ownerWindow } = vi.hoisted(() => ({
+const {
+  focusedWebContents,
+  ownerWindow,
+  getFocusedWindow,
+  isTrustedAccessibilityClient,
+  getMediaAccessStatus,
+  getDesktopSources,
+} = vi.hoisted(() => ({
   focusedWebContents: vi.fn(),
   ownerWindow: vi.fn(),
+  getFocusedWindow: vi.fn(() => null),
+  isTrustedAccessibilityClient: vi.fn((_prompt: boolean) => false),
+  getMediaAccessStatus: vi.fn((_mediaType: string) => "denied"),
+  getDesktopSources: vi.fn(async () => []),
 }));
 vi.mock("electron", () => ({
   webContents: { getFocusedWebContents: focusedWebContents },
-  BrowserWindow: { fromWebContents: ownerWindow },
+  BrowserWindow: { fromWebContents: ownerWindow, getFocusedWindow },
+  systemPreferences: { isTrustedAccessibilityClient, getMediaAccessStatus },
+  desktopCapturer: { getSources: getDesktopSources },
 }));
 
 import * as DesktopBackendConfiguration from "../../backend/DesktopBackendConfiguration.ts";
 import * as DesktopBackendManager from "../../backend/DesktopBackendManager.ts";
 import * as DesktopBackendPool from "../../backend/DesktopBackendPool.ts";
+import * as DesktopEnvironment from "../../app/DesktopEnvironment.ts";
 import * as DesktopShellEnvironment from "../../shell/DesktopShellEnvironment.ts";
 import * as DesktopManagedPolicy from "../../app/DesktopManagedPolicy.ts";
 import * as DesktopWslEnvironment from "../../wsl/DesktopWslEnvironment.ts";
 import * as ElectronDialog from "../../electron/ElectronDialog.ts";
+import * as ElectronShell from "../../electron/ElectronShell.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
+import * as MacPermissions from "../../permissions/MacPermissions.ts";
 import * as IpcChannels from "../channels.ts";
 import * as DesktopIpc from "../DesktopIpc.ts";
 import {
+  checkSystemPermission,
   getLocalEnvironmentBootstraps,
   installRelayTelemetryEnabled,
+  openSystemSettings,
   pickProjectFavicon,
   probeRemoteEditors,
   readMedia,
@@ -629,5 +647,69 @@ describe("probeRemoteEditors PATH scan", () => {
         assert.isBelow(cachedCounter.stat, uncachedCounter.stat / 2);
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("macOS system permissions IPC", () => {
+  it.effect(
+    "checks and opens Accessibility and Screen Recording panes with MacPermissions helper",
+    () =>
+      Effect.gen(function* () {
+        isTrustedAccessibilityClient.mockReset();
+        getMediaAccessStatus.mockReset();
+        getDesktopSources.mockReset();
+        isTrustedAccessibilityClient.mockReturnValue(true);
+        getMediaAccessStatus.mockReturnValueOnce("granted").mockReturnValueOnce("not-determined");
+        getDesktopSources.mockResolvedValue([]);
+
+        const openedPanes: Array<string> = [];
+        const helperCalls: Array<{ readonly pane: string; readonly hasCustomCheck: boolean }> = [];
+        const layer = Layer.mergeAll(
+          NodeServices.layer,
+          Layer.succeed(DesktopEnvironment.DesktopEnvironment, {
+            platform: "darwin",
+            isPackaged: true,
+          } as DesktopEnvironment.DesktopEnvironment["Service"]),
+          Layer.mock(ElectronShell.ElectronShell)({
+            openSystemSettings: (pane) =>
+              Effect.sync(() => {
+                openedPanes.push(pane);
+                return true;
+              }),
+          }),
+          Layer.succeed(MacPermissions.MacPermissions, {
+            showHelper: (pane, _owner, isGranted) =>
+              Effect.sync(() => {
+                helperCalls.push({ pane, hasCustomCheck: isGranted !== undefined });
+              }),
+          }),
+        );
+
+        const axGranted = yield* checkSystemPermission
+          .handler("accessibility")
+          .pipe(Effect.provide(layer));
+        const screenGranted = yield* checkSystemPermission
+          .handler("screen-recording")
+          .pipe(Effect.provide(layer));
+        assert.isTrue(axGranted);
+        assert.isTrue(screenGranted);
+
+        const openedAx = yield* openSystemSettings
+          .handler("accessibility")
+          .pipe(Effect.provide(layer));
+        const openedScreen = yield* openSystemSettings
+          .handler("screen-recording")
+          .pipe(Effect.provide(layer));
+        assert.isTrue(openedAx);
+        assert.isTrue(openedScreen);
+
+        assert.deepEqual(openedPanes, ["accessibility", "screen-recording"]);
+        assert.deepEqual(helperCalls, [
+          { pane: "accessibility", hasCustomCheck: false },
+          { pane: "screen-recording", hasCustomCheck: false },
+        ]);
+        assert.isAtLeast(getDesktopSources.mock.calls.length, 1);
+        assert.isTrue(isTrustedAccessibilityClient.mock.calls.some((args) => args[0] === true));
+      }),
   );
 });

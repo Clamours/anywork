@@ -941,23 +941,35 @@ describe("DesktopBackendConfiguration", () => {
       const embeddedMonitorPath = `${resourcesPath}/app.asar/apps/desktop/prod-resources/resource-monitor/t3-resource-monitor`;
       const monitorPath = path.join(resourcesPath, "resource-monitor/t3-resource-monitor");
       const officeRuntimePath = path.join(resourcesPath, "office-runtime.tar.gz");
+      const embeddedCuaDriverPath = `${resourcesPath}/app.asar/apps/desktop/prod-resources/bin/cua-driver`;
+      const cuaDriverPath = path.join(resourcesPath, "bin/cua-driver");
       yield* fileSystem.makeDirectory(
         `${resourcesPath}/app.asar/apps/desktop/prod-resources/resource-monitor`,
         { recursive: true },
       );
+      yield* fileSystem.makeDirectory(`${resourcesPath}/app.asar/apps/desktop/prod-resources/bin`, {
+        recursive: true,
+      });
       yield* fileSystem.makeDirectory(`${resourcesPath}/resource-monitor`, {
+        recursive: true,
+      });
+      yield* fileSystem.makeDirectory(`${resourcesPath}/bin`, {
         recursive: true,
       });
       yield* fileSystem.writeFileString(embeddedMonitorPath, "embedded");
       yield* fileSystem.writeFileString(monitorPath, "binary");
+      yield* fileSystem.writeFileString(embeddedCuaDriverPath, "embedded-cua");
+      yield* fileSystem.writeFileString(cuaDriverPath, "cua-binary");
       yield* fileSystem.writeFileString(officeRuntimePath, "archive-bytes");
       yield* fileSystem.chmod(monitorPath, 0o755);
+      yield* fileSystem.chmod(cuaDriverPath, 0o755);
 
       yield* Effect.gen(function* () {
         const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
         const config = yield* configuration.resolvePrimary;
         assert.equal(config.bootstrap.resourceMonitorPath, monitorPath);
         assert.equal(config.bootstrap.officeRuntimeArchivePath, officeRuntimePath);
+        assert.equal(config.bootstrap.cuaDriverPath, cuaDriverPath);
         assert.equal(config.bootstrap.desktopTelemetryFd, 4);
         assert.equal(config.bootstrap.desktopTelemetryControlFd, 5);
       }).pipe(

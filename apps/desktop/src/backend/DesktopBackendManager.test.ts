@@ -178,6 +178,11 @@ function makeTestInstance(input: MakeInstanceInput) {
       updateRequests: Stream.empty,
       updateCommits: Stream.empty,
       updateCancellations: Stream.empty,
+      subscribeComputerAutomationState: Effect.succeed({
+        latest: { active: false, activeAppName: null },
+        changes: Stream.empty,
+      }),
+      publishComputerEmergencyStop: () => Effect.void,
       ...input.desktopTelemetryPublisher,
     }),
     DesktopBrowserHost.layer,

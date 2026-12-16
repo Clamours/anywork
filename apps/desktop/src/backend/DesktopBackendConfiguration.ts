@@ -1,6 +1,10 @@
 import * as NodeOS from "node:os";
 
-import { OFFICE_RUNTIME_ARCHIVE_NAME } from "@t3tools/contracts";
+import {
+  COMPUTER_DRIVER_BINARY_NAME_UNIX,
+  COMPUTER_DRIVER_BINARY_NAME_WIN,
+  OFFICE_RUNTIME_ARCHIVE_NAME,
+} from "@t3tools/contracts";
 import { parsePersistedServerObservabilitySettings } from "@t3tools/shared/serverSettings";
 import { currentDesktopBootstrapToken } from "@t3tools/shared/desktopBootstrapToken";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -202,6 +206,30 @@ const resolveResourceMonitorPath = Effect.fn(
 
   return Option.none<string>();
 });
+
+function cuaDriverBinaryName(platform: NodeJS.Platform): string {
+  return platform === "win32" ? COMPUTER_DRIVER_BINARY_NAME_WIN : COMPUTER_DRIVER_BINARY_NAME_UNIX;
+}
+
+const resolveCuaDriverPath = Effect.fn("desktop.backendConfiguration.resolveCuaDriverPath")(
+  function* () {
+    const environment = yield* DesktopEnvironment.DesktopEnvironment;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const binaryName = cuaDriverBinaryName(environment.platform);
+    const candidates = environment.isPackaged
+      ? [environment.path.join(environment.resourcesPath, "bin", binaryName)]
+      : environment.resolveResourcePathCandidates(environment.path.join("bin", binaryName));
+
+    for (const candidate of candidates) {
+      const stat = yield* fileSystem.stat(candidate).pipe(Effect.orElseSucceed(() => undefined));
+      if (stat?.type === "File") {
+        return Option.some(candidate);
+      }
+    }
+
+    return Option.none<string>();
+  },
+);
 
 const resolveOfficeRuntimeArchivePath = Effect.fn(
   "desktop.backendConfiguration.resolveOfficeRuntimeArchivePath",
@@ -538,6 +566,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
     input: SharedBootstrapInput & {
       readonly resourceMonitorPath: Option.Option<string>;
       readonly officeRuntimeArchivePath: Option.Option<string>;
+      readonly cuaDriverPath: Option.Option<string>;
       readonly cliPath: Option.Option<string>;
       readonly shellEnvironmentPrepared: boolean;
       readonly desktopAppUpdate: boolean;
@@ -574,6 +603,10 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       ...Option.match(input.officeRuntimeArchivePath, {
         onNone: () => ({}),
         onSome: (officeRuntimeArchivePath) => ({ officeRuntimeArchivePath }),
+      }),
+      ...Option.match(input.cuaDriverPath, {
+        onNone: () => ({}),
+        onSome: (cuaDriverPath) => ({ cuaDriverPath }),
       }),
       ...buildObservabilityFragment(input.observabilitySettings),
     };
@@ -858,6 +891,10 @@ export const make = Effect.gen(function* () {
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
     );
+    const cuaDriverPath = yield* resolveCuaDriverPath().pipe(
+      Effect.provideService(FileSystem.FileSystem, fileSystem),
+      Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
+    );
     const cliPath = yield* DesktopCliShim.install.pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(DesktopEnvironment.DesktopEnvironment, environment),
@@ -867,6 +904,7 @@ export const make = Effect.gen(function* () {
       ...shared,
       resourceMonitorPath,
       officeRuntimeArchivePath,
+      cuaDriverPath,
       cliPath,
       shellEnvironmentPrepared,
       desktopAppUpdate: yield* Ref.get(desktopState.canInstallUpdates),

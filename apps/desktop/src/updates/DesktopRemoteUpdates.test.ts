@@ -64,6 +64,11 @@ function runRemoteUpdatesTest(
         updateRequests: Stream.fromQueue(requests),
         updateCommits: Stream.fromQueue(commits),
         updateCancellations: Stream.fromQueue(cancellations),
+        subscribeComputerAutomationState: Effect.succeed({
+          latest: { active: false, activeAppName: null },
+          changes: Stream.empty,
+        }),
+        publishComputerEmergencyStop: () => Effect.void,
       });
 
       const updates = yield* DesktopUpdates.DesktopUpdates;

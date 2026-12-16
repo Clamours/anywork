@@ -15,6 +15,8 @@ import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   ComposerContextRecord,
+  ComputerAutomationDisabledError,
+  ComputerAutomationError,
   DeviceOperationError,
   DeviceSummary,
   OrchestratorMcpTaskRole,
@@ -54,6 +56,7 @@ import { buildCodexAdditionalContext } from "../../apps/server/src/provider/Code
 import { makeSideChatContext } from "../../apps/server/src/orchestration-v2/ContextHandoffService.ts";
 import { withInlineContext } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
+import { ComputerToolkit } from "../../apps/server/src/mcp/toolkits/computer/tools.ts";
 import { EnvironmentToolkit } from "../../apps/server/src/mcp/toolkits/environment/tools.ts";
 import { HtmlToolkit } from "../../apps/server/src/mcp/toolkits/html/tools.ts";
 import { MessageToolkit } from "../../apps/server/src/mcp/toolkits/message/tools.ts";
@@ -272,6 +275,8 @@ const McpToolUseWorld = Schema.StructWithRest(
     browserAgentAccess: Schema.optional(Schema.Boolean),
     /** true: agent Office access is on and a live Microsoft Office host is connected. */
     officeAgentAccess: Schema.optional(Schema.Boolean),
+    /** true: native desktop Computer Use is enabled and `computer_*` tools are exposed. */
+    computerAgentAccess: Schema.optional(Schema.Boolean),
     /** Every capture reaches T3 with adb screencap's warning ahead of the PNG: T3 reports 0×0. */
     deviceInvalidCapture: Schema.optional(Schema.Boolean),
     /** Devices another thread's agent-device session holds, by device id: that thread's id. */
@@ -457,6 +462,7 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   PreviewControlsToolkit,
   PreviewToolkit,
   OfficeToolkit,
+  ComputerToolkit,
   HtmlToolkit,
   MessageToolkit,
 ].flatMap((toolkit): ReadonlyArray<Tool.Any> => Object.values(toolkit.tools));
@@ -482,6 +488,13 @@ const PREVIEW_TOOLS = new Set(
 );
 const decodePreviewError = Schema.decodeUnknownOption(PreviewAutomationError);
 const previewFailure = (mock: unknown) => Option.getOrUndefined(decodePreviewError(mock));
+// T3 gates these on the `computer` capability, which is off by default and hidden until enabled.
+const COMPUTER_TOOLS = new Set(
+  Object.values(ComputerToolkit.tools).map((tool: Tool.Any) => tool.name),
+);
+const COMPUTER_TOOL_FULL_NAMES = new Set([...COMPUTER_TOOLS].map((name) => `${T3_PREFIX}${name}`));
+const decodeComputerError = Schema.decodeUnknownOption(ComputerAutomationError);
+const computerFailure = (mock: unknown) => Option.getOrUndefined(decodeComputerError(mock));
 const enabledWhen = (predicate: () => boolean) =>
   new Set(
     t3SourceTools
@@ -520,25 +533,33 @@ const visibleT3Tools = (options: {
   readonly subagent?: boolean;
   readonly links?: boolean;
   readonly forge?: boolean;
+  readonly computerAccess?: boolean;
 }) =>
   t3Tools.filter(
     (tool) =>
       (options.links === true || !hiddenWhileLinksOff.has(tool.name)) &&
       (options.forge !== false || !hiddenWithoutForge.has(tool.name)) &&
+      (options.computerAccess === true || !COMPUTER_TOOL_FULL_NAMES.has(tool.name)) &&
       !(options.subagent === true && hiddenFromSubagents.has(tool.name)),
   );
 
 /**
- * T3's Claude Code options for an eval thread: its system prompt append and its hooks. `device` and
- * `browser` say whether the thread holds the `device` and `preview` capabilities, as agent device
- * and browser access decide.
+ * T3's Claude Code options for an eval thread: its system prompt append and its hooks. `device`,
+ * `browser`, `office`, and `computer` say which capabilities the thread holds.
  */
-const claudeQueryOptions = (model: Model, device = true, browser = true, office = false) => {
+const claudeQueryOptions = (
+  model: Model,
+  device = true,
+  browser = true,
+  office = false,
+  computer = false,
+) => {
   // Refs whose text follows a capability read its flag; older ones ignore it.
   const input: Parameters<typeof makeClaudeQueryOptions>[0] & {
     readonly deviceToolsAvailable?: boolean;
     readonly browserToolsAvailable?: boolean;
     readonly officeToolsAvailable?: boolean;
+    readonly computerToolsAvailable?: boolean;
   } = {
     modelSelection: { instanceId: ProviderInstanceId.make(CLAUDE_PROVIDER), model },
     nativeThreadId: "mcp-tool-use-eval",
@@ -548,13 +569,20 @@ const claudeQueryOptions = (model: Model, device = true, browser = true, office 
     deviceToolsAvailable: device,
     browserToolsAvailable: browser,
     officeToolsAvailable: office,
+    computerToolsAvailable: computer,
   };
   return makeClaudeQueryOptions(input);
 };
 
 /** Text T3 appends to Claude Code's system prompt. Delegated children get the same text. */
-export const t3SystemAppend = (model: Model, device = true, browser = true, office = false) => {
-  const { systemPrompt } = claudeQueryOptions(model, device, browser, office);
+export const t3SystemAppend = (
+  model: Model,
+  device = true,
+  browser = true,
+  office = false,
+  computer = false,
+) => {
+  const { systemPrompt } = claudeQueryOptions(model, device, browser, office, computer);
   if (isRecord(systemPrompt) && systemPrompt.type === "preset" && systemPrompt.append) {
     return systemPrompt.append;
   }
@@ -646,6 +674,8 @@ export const buildBase = (
     readonly browserAccess?: boolean;
     /** true: the thread has agent Office access, so T3's text includes Office instructions. */
     readonly officeAccess?: boolean;
+    /** true: the thread has Computer Use enabled, exposing `computer_*` tools and instructions. */
+    readonly computerAccess?: boolean;
   },
 ) => {
   const t3 = visibleT3Tools(options);
@@ -671,7 +701,13 @@ export const buildBase = (
   const { model } = options;
   const append = options.nativeSubagent
     ? ""
-    : t3SystemAppend(model, options.deviceAccess, options.browserAccess, options.officeAccess);
+    : t3SystemAppend(
+        model,
+        options.deviceAccess,
+        options.browserAccess,
+        options.officeAccess,
+        options.computerAccess,
+      );
   const modelLine = `You are powered by the model named ${MODELS[model]}. The exact model ID is ${model}.`;
   const joined = systemTexts.join("\n");
   // The capture's home directory names its user. Cases use `/home/user` paths instead.
@@ -743,6 +779,8 @@ const buildCodexBase = (
     readonly browserAccess?: boolean;
     /** true: the thread has agent Office access, so T3's text includes Office instructions. */
     readonly officeAccess?: boolean;
+    /** true: the thread has Computer Use enabled, exposing `computer_*` tools and instructions. */
+    readonly computerAccess?: boolean;
   },
 ): Base => {
   const t3 = visibleT3Tools(options);
@@ -782,6 +820,7 @@ const buildCodexBase = (
       browser: options.browserAccess ?? true,
       device: options.deviceAccess ?? true,
       office: options.officeAccess ?? false,
+      computer: options.computerAccess ?? false,
     },
   );
   input.push(
@@ -1665,6 +1704,62 @@ export const t3Default = (
         title: null,
         loading: false,
       };
+    case "computer_status":
+      return {
+        enabled: true,
+        paused: false,
+        pauseReason: null,
+        runtime: {
+          available: true,
+          platform: "darwin",
+          binarySource: "bundled",
+          binaryPath: "/Applications/AnyWork.app/Contents/Resources/bin/cua-driver",
+          version: "0.76.3",
+          permissions: {
+            accessibility: true,
+            screenRecording: true,
+            uiaReady: null,
+            atSpiReady: null,
+          },
+          capabilities: {
+            backgroundDelivery: true,
+            accessibilityTree: true,
+            screenshot: true,
+          },
+          effectiveDeliveryMode: "background",
+          degradedReason: null,
+          diagnostics: [],
+          checkedAt: "2026-12-16T00:00:00.000Z",
+        },
+        activeLease: null,
+        ownedByCaller: false,
+        sessionAllowedApps: [],
+      };
+    case "computer_list_windows":
+      return { windows: [], hiddenProtectedCount: 0 };
+    case "computer_snapshot":
+      return {
+        window: null,
+        accessibilityTree: "",
+        truncated: false,
+      };
+    case "computer_act":
+      return {
+        ok: true,
+        action: typeof input.action === "string" ? input.action : "click",
+        effectiveDeliveryMode: "background",
+        targetAppName: null,
+      };
+    case "computer_wait":
+      return { matched: true, elapsedMs: 120 };
+    case "computer_app":
+      return {
+        ok: true,
+        action: typeof input.action === "string" ? input.action : "focus",
+        appName: typeof input.appName === "string" ? input.appName : null,
+      };
+    case "computer_release":
+      return { released: true };
     default:
       return { ok: true };
   }
@@ -2028,6 +2123,19 @@ export const answerToolCall = Effect.fn("evaluateMcpToolUse.answerToolCall")(fun
       );
     const previewError = previewFailure(mock);
     if (previewError !== undefined) return failed(previewError.message);
+  }
+  if (isT3Name(call.name) && COMPUTER_TOOLS.has(name)) {
+    if (testCase.setup.world?.computerAgentAccess !== true) {
+      return failed(
+        new ComputerAutomationDisabledError({
+          reason: "setting_disabled",
+          detail:
+            "Computer Use is disabled for this environment. Enable it in Settings → Computer Use.",
+        }).message,
+      );
+    }
+    const computerError = computerFailure(mock);
+    if (computerError !== undefined) return failed(computerError.message);
   }
   const fromWorld = mock === undefined || mock === "default";
   if (sample.backgroundWait && isT3Name(call.name) && name === "t3_background_wait" && fromWorld) {
@@ -2926,6 +3034,7 @@ const main = Effect.gen(function* () {
     deviceAccess: boolean,
     browserAccess: boolean,
     officeAccess: boolean,
+    computerAccess: boolean,
     links: boolean,
     forge: boolean,
   ): Effect.Effect<Base, Schema.SchemaError> =>
@@ -2942,6 +3051,7 @@ const main = Effect.gen(function* () {
               deviceAccess,
               browserAccess,
               officeAccess,
+              computerAccess,
             }),
           ),
         )
@@ -2957,6 +3067,7 @@ const main = Effect.gen(function* () {
               deviceAccess,
               browserAccess,
               officeAccess,
+              computerAccess,
             });
             return role === "native-subagent"
               ? Effect.promise(() =>
@@ -2967,14 +3078,15 @@ const main = Effect.gen(function* () {
         );
   // Codex has no native subagents; its cases with that role run as top-level threads.
   const baseKey = ({ setup }: McpToolUseCase) =>
-    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.world?.officeAgentAccess === true}:${setup.linkedEnvironments === true}:${setup.forge !== false}`;
-  const base = yield* buildFor("top", true, true, false, false, true);
-  const bases = new Map<string, Base>([["top:true:true:false:false:true", base]]);
+    `${codex && setup.role === "native-subagent" ? "top" : setup.role}:${setup.world?.deviceAgentAccess !== false}:${setup.world?.browserAgentAccess !== false}:${setup.world?.officeAgentAccess === true}:${setup.world?.computerAgentAccess === true}:${setup.linkedEnvironments === true}:${setup.forge !== false}`;
+  const base = yield* buildFor("top", true, true, false, false, false, true);
+  const bases = new Map<string, Base>([["top:true:true:false:false:false:true", base]]);
   for (const testCase of selected) {
     const key = baseKey(testCase);
     if (bases.has(key)) continue;
-    const [role = "top", device, browser, office, links, forge] = key.split(":") as [
+    const [role = "top", device, browser, office, computer, links, forge] = key.split(":") as [
       McpToolUseCase["setup"]["role"],
+      string,
       string,
       string,
       string,
@@ -2988,6 +3100,7 @@ const main = Effect.gen(function* () {
         device === "true",
         browser === "true",
         office === "true",
+        computer === "true",
         links === "true",
         forge === "true",
       ),

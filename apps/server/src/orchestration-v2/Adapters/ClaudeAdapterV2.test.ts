@@ -87,7 +87,10 @@ import { attachmentRelativePath } from "../../attachmentStore.ts";
 import { WorkflowAgentTranscriptReadObserver } from "../workflowAgentTranscript.ts";
 import * as ServerConfig from "../../config.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
-import { T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH } from "@t3tools/provider-core/server/orchestrationInstructions";
+import {
+  T3_CODE_COMPUTER_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+  T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+} from "@t3tools/provider-core/server/orchestrationInstructions";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import { PreviewControlsToolkit } from "../../mcp/toolkits/previewControls/tools.ts";
 import { HtmlToolkit } from "../../mcp/toolkits/html/tools.ts";
@@ -988,6 +991,42 @@ describe("ClaudeAdapterV2 device instructions", () => {
   it("leaves the device block out without device access or without T3 tools", () => {
     assert.notInclude(append({ mcp: true, deviceToolsAvailable: false }), "## AnyWork devices");
     assert.notInclude(append({ mcp: false, deviceToolsAvailable: true }), "## AnyWork devices");
+  });
+
+  it("adds Computer Use ToolSearch guidance only when computer access and T3 MCP are enabled", () => {
+    const makeAppend = (input: {
+      readonly mcp: boolean;
+      readonly computerToolsAvailable: boolean;
+    }) =>
+      (
+        ClaudeAdapterV2.makeClaudeQueryOptions({
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus-5-5",
+          },
+          nativeThreadId: "native-thread-claude-computer",
+          resume: false,
+          cwd: "/workspace",
+          ...(input.mcp
+            ? { mcpServers: { "t3-code": { type: "http" as const, url: "http://127.0.0.1/mcp" } } }
+            : {}),
+          computerToolsAvailable: input.computerToolsAvailable,
+          environment: {},
+        }).systemPrompt as { readonly append?: string }
+      ).append ?? "";
+
+    assert.include(
+      makeAppend({ mcp: true, computerToolsAvailable: true }),
+      T3_CODE_COMPUTER_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+    );
+    assert.notInclude(
+      makeAppend({ mcp: true, computerToolsAvailable: false }),
+      "## AnyWork Computer Use",
+    );
+    assert.notInclude(
+      makeAppend({ mcp: false, computerToolsAvailable: true }),
+      "## AnyWork Computer Use",
+    );
   });
 
   it("gives native subagents the device block only in a session with device access", async () => {

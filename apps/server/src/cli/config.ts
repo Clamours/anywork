@@ -374,6 +374,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
   const desktopBrowserControlFd = bootstrap?.desktopBrowserControlFd;
   const resourceMonitorPath = bootstrap?.resourceMonitorPath;
   const officeRuntimeArchivePath = bootstrap?.officeRuntimeArchivePath;
+  const cuaDriverPath = bootstrap?.cuaDriverPath;
   const autoBootstrapProjectFromCwd = Option.getOrElse(
     resolveOptionPrecedence(
       Option.fromUndefinedOr(options?.forceAutoBootstrapProjectFromCwd),
@@ -509,6 +510,7 @@ export const resolveServerConfig = Effect.fn("config.resolveServerConfig")(funct
     desktopBrowserControlFd,
     resourceMonitorPath,
     ...(officeRuntimeArchivePath === undefined ? {} : { officeRuntimeArchivePath }),
+    ...(cuaDriverPath === undefined ? {} : { cuaDriverPath }),
     autoBootstrapProjectFromCwd,
     logWebSocketEvents,
     tailscaleServeEnabled,

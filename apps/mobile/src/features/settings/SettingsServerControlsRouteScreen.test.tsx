@@ -60,6 +60,14 @@ vi.mock("../../state/session", () => ({
     ),
 }));
 vi.mock("../../state/server", () => ({ serverEnvironment: { updateSettings: {} } }));
+vi.mock("../../state/computer", () => ({
+  computerEnvironment: {
+    state: () => ({}),
+    stateForEnvironment: () => ({}),
+    emergencyStop: { permissionAtom: () => ({}) },
+    resume: { permissionAtom: () => ({}) },
+  },
+}));
 vi.mock("../../state/environments", () => ({ useEnvironments: () => ({ environments: [] }) }));
 vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: () => mocks.updateSettings,
@@ -231,5 +239,29 @@ describe("SettingsServerControlsRouteScreen", () => {
       (button) => button.textContent === "Resume after usage limits",
     )!;
     expect(autoResume.disabled).toBe(true);
+  });
+
+  it("toggles Computer Use on environments and hides it on project scope", async () => {
+    act(() => root.render(<SettingsThreadsRouteScreen key="environment" />));
+    const desktopSwitch = [
+      ...container.querySelectorAll<HTMLButtonElement>('[role="switch"]'),
+    ].find((button) => button.textContent === "Agent desktop access")!;
+    expect(desktopSwitch).toBeDefined();
+    expect(desktopSwitch.getAttribute("aria-checked")).toBe("false");
+
+    await act(async () => {
+      desktopSwitch.click();
+    });
+    expect(mocks.updateSettings).toHaveBeenCalledWith({
+      environmentId: "local",
+      input: { patch: { computerUse: { enabled: true } } },
+    });
+
+    mocks.projectSelected = true;
+    act(() => root.render(<SettingsThreadsRouteScreen key="project" />));
+    const hiddenSwitch = [...container.querySelectorAll<HTMLButtonElement>('[role="switch"]')].find(
+      (button) => button.textContent === "Agent desktop access",
+    );
+    expect(hiddenSwitch).toBeUndefined();
   });
 });

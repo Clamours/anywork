@@ -1,4 +1,5 @@
 import {
+  type DesktopComputerEmergencyStopEvent,
   DesktopHostTelemetryMessage,
   type DesktopHostTelemetrySnapshot,
   type DesktopTelemetryControlMessage,
@@ -19,6 +20,7 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as ElectronApp from "../electron/ElectronApp.ts";
@@ -59,6 +61,30 @@ interface HostPowerIntervals {
   readonly idle: Duration.Duration;
 }
 
+export interface ComputerAutomationActiveState {
+  readonly active: boolean;
+  readonly activeAppName: string | null;
+}
+
+const INACTIVE_COMPUTER_AUTOMATION_STATE: ComputerAutomationActiveState = {
+  active: false,
+  activeAppName: null,
+};
+
+function computeComputerAutomationState(
+  sources: ReadonlyMap<string, string | null>,
+): ComputerAutomationActiveState {
+  if (sources.size === 0) return INACTIVE_COMPUTER_AUTOMATION_STATE;
+  let activeAppName: string | null = null;
+  for (const appName of sources.values()) {
+    if (appName !== null && appName.length > 0) {
+      activeAppName = appName;
+      break;
+    }
+  }
+  return { active: true, activeAppName };
+}
+
 export class DesktopTelemetryPublisher extends Context.Service<
   DesktopTelemetryPublisher,
   {
@@ -74,6 +100,15 @@ export class DesktopTelemetryPublisher extends Context.Service<
     readonly updateRequests: Stream.Stream<DesktopTelemetryRequestDesktopUpdate>;
     readonly updateCommits: Stream.Stream<DesktopTelemetryCommitDesktopUpdate>;
     readonly updateCancellations: Stream.Stream<DesktopTelemetryCancelDesktopUpdate>;
+    readonly subscribeComputerAutomationState: Effect.Effect<
+      {
+        readonly latest: ComputerAutomationActiveState;
+        readonly changes: Stream.Stream<ComputerAutomationActiveState>;
+      },
+      never,
+      Scope.Scope
+    >;
+    readonly publishComputerEmergencyStop: (reason?: string) => Effect.Effect<void>;
   }
 >()("@t3tools/desktop/telemetry/DesktopTelemetryPublisher") {}
 
@@ -177,6 +212,31 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
   const updateRequestQueue = yield* Queue.unbounded<DesktopTelemetryRequestDesktopUpdate>();
   const updateCommitQueue = yield* Queue.unbounded<DesktopTelemetryCommitDesktopUpdate>();
   const updateCancellationQueue = yield* Queue.unbounded<DesktopTelemetryCancelDesktopUpdate>();
+  const computerAutomationSources = yield* Ref.make<ReadonlyMap<string, string | null>>(new Map());
+  const computerAutomationChanges = yield* PubSub.sliding<ComputerAutomationActiveState>(16);
+  const computerEmergencyStopEvents = yield* PubSub.sliding<DesktopComputerEmergencyStopEvent>(16);
+
+  const updateComputerAutomationSources = (
+    mutate: (next: Map<string, string | null>) => void,
+  ): Effect.Effect<void> =>
+    Ref.modify(computerAutomationSources, (current) => {
+      const previousState = computeComputerAutomationState(current);
+      const next = new Map(current);
+      mutate(next);
+      const nextState = computeComputerAutomationState(next);
+      const changed =
+        previousState.active !== nextState.active ||
+        previousState.activeAppName !== nextState.activeAppName;
+      return [changed ? Option.some(nextState) : Option.none(), next] as const;
+    }).pipe(
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.void,
+          onSome: (nextState) =>
+            PubSub.publish(computerAutomationChanges, nextState).pipe(Effect.asVoid),
+        }),
+      ),
+    );
 
   const offer = (event: PowerEvent): void => {
     Queue.offerUnsafe(powerEvents, event);
@@ -352,6 +412,14 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
         return Queue.offer(updateCommitQueue, message).pipe(Effect.asVoid);
       case "cancelDesktopUpdate":
         return Queue.offer(updateCancellationQueue, message).pipe(Effect.asVoid);
+      case "setComputerAutomationActive":
+        return updateComputerAutomationSources((next) => {
+          if (message.active) {
+            next.set(sourceId, message.activeAppName ?? null);
+          } else {
+            next.delete(sourceId);
+          }
+        });
       case "serverReady":
         return Effect.void;
     }
@@ -359,17 +427,25 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
   const removeControlSource: DesktopTelemetryPublisher["Service"]["removeControlSource"] = (
     sourceId,
   ) =>
-    Ref.modify(diagnosticsDemandSources, (sources) => {
-      const previous = sources.size > 0;
-      const next = new Set(sources);
-      next.delete(sourceId);
-      return [[previous, next.size > 0] as const, next] as const;
-    }).pipe(
-      Effect.flatMap(([previous, enabled]) =>
-        previous === enabled
-          ? Effect.void
-          : Queue.offer(sampleTriggers, undefined).pipe(Effect.asVoid),
-      ),
+    Effect.all(
+      [
+        Ref.modify(diagnosticsDemandSources, (sources) => {
+          const previous = sources.size > 0;
+          const next = new Set(sources);
+          next.delete(sourceId);
+          return [[previous, next.size > 0] as const, next] as const;
+        }).pipe(
+          Effect.flatMap(([previous, enabled]) =>
+            previous === enabled
+              ? Effect.void
+              : Queue.offer(sampleTriggers, undefined).pipe(Effect.asVoid),
+          ),
+        ),
+        updateComputerAutomationSources((next) => {
+          next.delete(sourceId);
+        }),
+      ],
+      { discard: true },
     );
 
   const snapshots = Stream.unwrap(
@@ -404,7 +480,10 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
       type: "desktopTelemetryHello",
       electronPid: process.pid,
     } as const),
-    Stream.merge(Stream.merge(snapshots, updateReports), shellEnvironment.updates),
+    Stream.merge(
+      Stream.merge(Stream.merge(snapshots, updateReports), shellEnvironment.updates),
+      Stream.fromPubSub(computerEmergencyStopEvents),
+    ),
   ).pipe(Stream.map((message) => textEncoder.encode(`${encodeMessage(message)}\n`)));
 
   const publishUpdateReport: DesktopTelemetryPublisher["Service"]["publishUpdateReport"] = (
@@ -414,6 +493,27 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
       Effect.andThen(PubSub.publish(updateReportChanges, report)),
       Effect.asVoid,
     );
+
+  const subscribeComputerAutomationState: DesktopTelemetryPublisher["Service"]["subscribeComputerAutomationState"] =
+    Effect.gen(function* () {
+      const subscription = yield* PubSub.subscribe(computerAutomationChanges);
+      const latestState = computeComputerAutomationState(yield* Ref.get(computerAutomationSources));
+      return {
+        latest: latestState,
+        changes: Stream.fromSubscription(subscription),
+      };
+    });
+
+  const publishComputerEmergencyStop: DesktopTelemetryPublisher["Service"]["publishComputerEmergencyStop"] =
+    (reason) => {
+      const trimmed = reason?.trim();
+      const event: DesktopComputerEmergencyStopEvent = {
+        version: 1,
+        type: "computerEmergencyStop",
+        ...(trimmed && trimmed.length > 0 ? { reason: trimmed } : {}),
+      };
+      return PubSub.publish(computerEmergencyStopEvents, event).pipe(Effect.asVoid);
+    };
 
   return DesktopTelemetryPublisher.of({
     latest: Ref.get(latest),
@@ -425,6 +525,8 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
     updateRequests: Stream.fromQueue(updateRequestQueue),
     updateCommits: Stream.fromQueue(updateCommitQueue),
     updateCancellations: Stream.fromQueue(updateCancellationQueue),
+    subscribeComputerAutomationState,
+    publishComputerEmergencyStop,
   });
 });
 

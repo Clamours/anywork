@@ -105,6 +105,7 @@ import * as OfficeAutomationBroker from "./mcp/OfficeAutomationBroker.ts";
 import * as OfficeFontService from "./office/OfficeFontService.ts";
 import * as OfficeRuntimeService from "./office/OfficeRuntimeService.ts";
 import * as McpConnectorProposalService from "./plugins/McpConnectorProposalService.ts";
+import * as ComputerAutomationBroker from "./computer/ComputerAutomationBroker.ts";
 import * as McpHubService from "./plugins/McpHubService.ts";
 import * as McpRegistryClient from "./plugins/McpRegistryClient.ts";
 import * as PluginManagerService from "./plugins/PluginManagerService.ts";
@@ -832,6 +833,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(OfficeAutomationBroker.OfficeAutomationBroker)({}),
   Layer.mock(OfficeFontService.OfficeFontService)({}),
   Layer.mock(OfficeRuntimeService.OfficeRuntimeService)({}),
+  Layer.mock(ComputerAutomationBroker.ComputerAutomationBroker)({}),
   Layer.mock(McpHubService.McpHubService)({}),
   Layer.mock(McpConnectorProposalService.McpConnectorProposalService)({}),
   Layer.mock(McpRegistryClient.McpRegistryClient)({}),

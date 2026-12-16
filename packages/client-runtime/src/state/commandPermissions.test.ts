@@ -9,6 +9,7 @@ import { vi } from "vite-plus/test";
 import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
+  AuthComputerOperateScope,
   AuthEnvironmentMaintainScope,
   AuthFilesystemWriteScope,
   AuthOrchestrationOperateScope,
@@ -165,6 +166,10 @@ describe("command permissions", () => {
     { method: WS_METHODS.botsChannelsDelete, scope: AuthSettingsWriteScope },
     { method: WS_METHODS.botsMemoryWrite, scope: AuthFilesystemWriteScope },
     { method: WS_METHODS.botsMemoryDelete, scope: AuthFilesystemWriteScope },
+    { method: WS_METHODS.computerEmergencyStop, scope: AuthComputerOperateScope },
+    { method: WS_METHODS.computerResume, scope: AuthComputerOperateScope },
+    { method: WS_METHODS.computerRespondApproval, scope: AuthComputerOperateScope },
+    { method: WS_METHODS.computerRevokeSessionGrants, scope: AuthComputerOperateScope },
   ])("requires the destination $scope grant for $method", ({ method, scope }) =>
     Effect.gen(function* () {
       const registry = yield* setup;

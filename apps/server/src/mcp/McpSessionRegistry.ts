@@ -20,6 +20,8 @@ export interface McpCredentialRequest {
   readonly browserToolsAvailable?: boolean;
   /** False omits the office capability wherever the token is honored. Defaults to full access. */
   readonly officeToolsAvailable?: boolean;
+  /** True grants the native desktop Computer Use capability. Defaults to false (opt-in). */
+  readonly computerToolsAvailable?: boolean;
   readonly capabilities?: ReadonlySet<McpInvocationContext.McpCapability>;
   /** When true, `capabilities` is used verbatim instead of merging default base capabilities. */
   readonly replaceCapabilities?: boolean;
@@ -133,9 +135,11 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
       const tokenHash = yield* hashToken(rawToken);
       const browserToolsAvailable = request.browserToolsAvailable ?? true;
       const officeToolsAvailable = request.officeToolsAvailable ?? true;
+      const computerToolsAvailable = request.computerToolsAvailable ?? false;
       const defaultOptionalCapabilities: Array<McpInvocationContext.McpCapability> = [
         ...(browserToolsAvailable ? (["preview"] as const) : []),
         ...(officeToolsAvailable ? (["office"] as const) : []),
+        ...(computerToolsAvailable ? (["computer"] as const) : []),
       ];
       const capabilities =
         request.replaceCapabilities === true && request.capabilities !== undefined

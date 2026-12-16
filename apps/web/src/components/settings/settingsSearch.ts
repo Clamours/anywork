@@ -28,6 +28,7 @@ export type SettingsPath =
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/office"
+  | "/settings/computer"
   | "/settings/devices"
   | "/settings/scheduled-tasks"
   | "/settings/source-control"
@@ -100,6 +101,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
   "/settings/office": msg("Microsoft Office"),
+  "/settings/computer": msg("Computer Use"),
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/source-control": msg("Source control & issues"),
@@ -143,7 +145,13 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   },
   {
     heading: msg("Agents"),
-    paths: ["/settings/providers", "/settings/threads", "/settings/browser", "/settings/office"],
+    paths: [
+      "/settings/providers",
+      "/settings/threads",
+      "/settings/browser",
+      "/settings/office",
+      "/settings/computer",
+    ],
   },
   {
     heading: msg("Connections"),
@@ -1048,6 +1056,50 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("sandbox seatbelt bubblewrap bwrap srt windows codex isolation offline")],
   },
   {
+    id: "computer-use-enabled",
+    title: msg("Enable Computer Use"),
+    to: "/settings/computer",
+    targetId: "computer-agent-access",
+    scope: "environment",
+    environmentOnly: true,
+    searchTerms: [
+      msg(
+        "computer use desktop automation cua-driver native apps gui click type emergency stop kill switch",
+      ),
+    ],
+  },
+  {
+    id: "computer-use-runtime",
+    title: msg("Driver & host status"),
+    to: "/settings/computer",
+    targetId: "computer-runtime",
+    scope: "environment",
+    environmentOnly: true,
+    searchTerms: [
+      msg(
+        "cua-driver accessibility screen recording macos tcc windows uia linux wayland x11 at-spi2",
+      ),
+    ],
+  },
+  {
+    id: "computer-use-policy",
+    title: msg("Delivery mode"),
+    to: "/settings/computer",
+    targetId: "computer-policy",
+    scope: "environment",
+    environmentOnly: true,
+    searchTerms: [msg("background foreground delivery allowlist blocklist desktop app policy")],
+  },
+  {
+    id: "computer-use-bots",
+    title: msg("Allow Computer Use in Bots"),
+    to: "/settings/computer",
+    targetId: "computer-policy",
+    scope: "environment",
+    environmentOnly: true,
+    searchTerms: [msg("computer use bots automation allowlist")],
+  },
+  {
     id: "device-sources",
     title: msg("Device sources"),
     to: "/settings/devices",
@@ -1433,6 +1485,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/threads": null,
   "/settings/browser": null,
   "/settings/office": null,
+  "/settings/computer": "environment",
   "/settings/devices": null,
   "/settings/source-control": "environment-defaults",
   "/settings/worktrees": "project-defaults",

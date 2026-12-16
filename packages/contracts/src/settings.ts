@@ -1,5 +1,10 @@
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
 import {
+  ComputerUseSettings,
+  ComputerUseSettingsPatch,
+  DEFAULT_COMPUTER_USE_SETTINGS,
+} from "./computer.ts";
+import {
   AuthOrchestrationOperateScope,
   AuthAccessWriteScope,
   AuthSettingsWriteScope,
@@ -1261,6 +1266,9 @@ export const ServerSettings = Schema.Struct({
 
   enableAgentBrowserAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   enableAgentOfficeAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  computerUse: ComputerUseSettings.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_COMPUTER_USE_SETTINGS)),
+  ),
   /** Lets clients reach this machine's loopback ports over `/api/preview/tunnel`. */
   enablePreviewTunnel: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   cloudSpeechCredentials: CloudSpeechCredentials.pipe(
@@ -1687,6 +1695,7 @@ export const ServerSettingsPatch = Schema.Struct({
   requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),
   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
   enableAgentOfficeAccess: Schema.optionalKey(Schema.Boolean),
+  computerUse: Schema.optionalKey(ComputerUseSettingsPatch),
   enablePreviewTunnel: Schema.optionalKey(Schema.Boolean),
   cloudSpeechCredentials: Schema.optionalKey(
     Schema.Struct({

@@ -16,6 +16,8 @@ import {
 } from "@electron/asar";
 
 import {
+  COMPUTER_DRIVER_BINARY_NAME_UNIX,
+  COMPUTER_DRIVER_BINARY_NAME_WIN,
   OFFICE_RUNTIME_ARCHIVE_HASH_NAME,
   OFFICE_RUNTIME_ARCHIVE_NAME,
   OFFICE_RUNTIME_ARCHIVE_TOP_DIR,
@@ -164,6 +166,13 @@ function irohTunnelExecutableName(platform: typeof BuildPlatform.Type): string {
   return platform === "win" ? "anywork-tunnel.exe" : "anywork-tunnel";
 }
 
+export function cuaDriverExecutableName(platform: typeof BuildPlatform.Type): string {
+  return platform === "win" ? COMPUTER_DRIVER_BINARY_NAME_WIN : COMPUTER_DRIVER_BINARY_NAME_UNIX;
+}
+
+export const bundlesCuaDriver = (input: { readonly binaryPath: string | undefined }): boolean =>
+  input.binaryPath !== undefined;
+
 const PLATFORM_CONFIG: Record<typeof BuildPlatform.Type, PlatformConfig> = {
   mac: {
     cliFlag: "--mac",
@@ -196,6 +205,7 @@ interface BuildCliInput {
   readonly mockUpdateServerPort: Option.Option<number>;
   readonly wslRuntime: Option.Option<string>;
   readonly officeRuntime: Option.Option<string>;
+  readonly cuaDriverBinary?: Option.Option<string>;
 }
 
 function detectHostBuildPlatform(hostPlatform: string): typeof BuildPlatform.Type | undefined {
@@ -749,6 +759,29 @@ export class OfficeRuntimeArchiveValidationError extends Schema.TaggedError<Offi
   }
 }
 
+export class CuaDriverBinaryMissingError extends Schema.TaggedError<CuaDriverBinaryMissingError>()(
+  "CuaDriverBinaryMissingError",
+  {
+    binaryPath: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `cua-driver binary not found at ${this.binaryPath}.`;
+  }
+}
+
+export class CuaDriverValidationError extends Schema.TaggedError<CuaDriverValidationError>()(
+  "CuaDriverValidationError",
+  {
+    resourcesDir: Schema.String,
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Invalid bundled cua-driver under ${this.resourcesDir}: ${this.reason}`;
+  }
+}
+
 export class WindowsServerSidecarPackError extends Schema.TaggedError<WindowsServerSidecarPackError>()(
   "WindowsServerSidecarPackError",
   {
@@ -991,6 +1024,7 @@ interface ResolvedBuildOptions {
   readonly mockUpdateServerPort: number | undefined;
   readonly wslRuntime: string | undefined;
   readonly officeRuntime: string | undefined;
+  readonly cuaDriverBinary: string | undefined;
 }
 
 interface StagePackageJson {
@@ -1687,6 +1721,7 @@ const BuildEnvConfig = Config.all({
   ),
   wslRuntime: Config.String("ANYWORK_DESKTOP_WSL_RUNTIME").pipe(Config.option),
   officeRuntime: Config.String("ANYWORK_DESKTOP_OFFICE_RUNTIME").pipe(Config.option),
+  cuaDriverBinary: Config.String("ANYWORK_DESKTOP_CUA_DRIVER").pipe(Config.option),
 });
 
 const MockUpdateServerPortSchema = Schema.NumberFromString.check(
@@ -1781,6 +1816,9 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     Option.getOrUndefined(input.wslRuntime) ?? Option.getOrUndefined(env.wslRuntime);
   const officeRuntime =
     Option.getOrUndefined(input.officeRuntime) ?? Option.getOrUndefined(env.officeRuntime);
+  const cuaDriverBinary =
+    Option.getOrUndefined(input.cuaDriverBinary ?? Option.none()) ??
+    Option.getOrUndefined(env.cuaDriverBinary);
 
   return {
     platform,
@@ -1796,6 +1834,7 @@ export const resolveBuildOptions = Effect.fn("resolveBuildOptions")(function* (
     mockUpdateServerPort,
     wslRuntime,
     officeRuntime,
+    cuaDriverBinary,
   } satisfies ResolvedBuildOptions;
 });
 
@@ -2558,6 +2597,56 @@ const stageIrohTunnel = Effect.fn("stageIrohTunnel")(function* (input: {
   }
 });
 
+export const stageCuaDriver = Effect.fn("stageCuaDriver")(function* (input: {
+  readonly sourceBinaryPath: string;
+  readonly stageResourcesDir: string;
+  readonly platform: typeof BuildPlatform.Type;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const stat = yield* fs.stat(input.sourceBinaryPath).pipe(Effect.orElseSucceed(() => null));
+  if (stat?.type !== "File") {
+    return yield* new CuaDriverBinaryMissingError({ binaryPath: input.sourceBinaryPath });
+  }
+  const executableName = cuaDriverExecutableName(input.platform);
+  const destinationDirectory = path.join(input.stageResourcesDir, "bin");
+  const destinationPath = path.join(destinationDirectory, executableName);
+  yield* fs.makeDirectory(destinationDirectory, { recursive: true });
+  yield* fs.copyFile(input.sourceBinaryPath, destinationPath);
+  if (input.platform !== "win") {
+    yield* fs.chmod(destinationPath, 0o755);
+  }
+  yield* Effect.log(`[desktop-artifact] Staged MIT cua-driver binary at ${destinationPath}.`);
+  return destinationPath;
+});
+
+export const validateBundledCuaDriver = Effect.fn("desktopArtifact.validateBundledCuaDriver")(
+  function* (input: {
+    readonly resourcesDir: string;
+    readonly targetPlatform: typeof BuildPlatform.Type;
+    readonly expectCuaDriver?: boolean;
+  }) {
+    if (input.expectCuaDriver !== true) return;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const executableName = cuaDriverExecutableName(input.targetPlatform);
+    const binaryPath = path.join(input.resourcesDir, "bin", executableName);
+    const stat = yield* fs.stat(binaryPath).pipe(Effect.orElseSucceed(() => null));
+    if (stat?.type !== "File") {
+      return yield* new CuaDriverValidationError({
+        resourcesDir: input.resourcesDir,
+        reason: `missing bin/${executableName}`,
+      });
+    }
+    if (Number(stat.size) <= 0) {
+      return yield* new CuaDriverValidationError({
+        resourcesDir: input.resourcesDir,
+        reason: `bin/${executableName} is empty`,
+      });
+    }
+  },
+);
+
 export const stageBrowserSecret = Effect.fn("stageBrowserSecret")(function* (input: {
   readonly repoRoot: string;
   readonly stageResourcesDir: string;
@@ -2954,7 +3043,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         NSCalendarsWriteOnlyAccessUsageDescription:
           "Tasks you run in AnyWork may need to add events to your calendars.",
         NSScreenCaptureUsageDescription:
-          "AnyWork captures the active window when you use the window capture shortcut.",
+          "AnyWork captures windows when you use the window capture shortcut or enable Computer Use.",
         NSCameraUsageDescription: "AnyWork lets workspace agents use the camera when authorized.",
         NSMicrophoneUsageDescription:
           "AnyWork uses the microphone for voice input and workspace agents.",
@@ -3621,6 +3710,7 @@ export const validateWindowsPackagedPayload = Effect.fn(
   readonly appVersion: string;
   readonly expectWslRuntime?: boolean;
   readonly expectOfficeRuntime?: boolean;
+  readonly expectCuaDriver?: boolean;
   readonly fileLimit?: number;
   readonly verbose?: boolean;
 }) {
@@ -3820,6 +3910,11 @@ export const validateWindowsPackagedPayload = Effect.fn(
       ? { expectOfficeRuntime: input.expectOfficeRuntime }
       : {}),
   });
+  yield* validateBundledCuaDriver({
+    resourcesDir,
+    targetPlatform: "win",
+    ...(input.expectCuaDriver !== undefined ? { expectCuaDriver: input.expectCuaDriver } : {}),
+  });
 
   const fileCount = yield* countPayloadFiles(packagedAppDir);
   if (fileCount > fileLimit) {
@@ -3857,6 +3952,7 @@ export const validateMacPackagedPayload = Effect.fn("desktopArtifact.validateMac
   function* (input: {
     readonly stageDistDir: string;
     readonly expectOfficeRuntime?: boolean;
+    readonly expectCuaDriver?: boolean;
     readonly verbose?: boolean;
   }) {
     const fs = yield* FileSystem.FileSystem;
@@ -3884,6 +3980,11 @@ export const validateMacPackagedPayload = Effect.fn("desktopArtifact.validateMac
           ? { expectOfficeRuntime: input.expectOfficeRuntime }
           : {}),
       });
+      yield* validateBundledCuaDriver({
+        resourcesDir: path.dirname(asarPath),
+        targetPlatform: "mac",
+        ...(input.expectCuaDriver !== undefined ? { expectCuaDriver: input.expectCuaDriver } : {}),
+      });
     }
     yield* Effect.log(
       `[desktop-artifact] Validated macOS payload (${String(asarPaths.length)} app bundle(s)).`,
@@ -3905,6 +4006,7 @@ export const validateLinuxPackagedPayload = Effect.fn(
 )(function* (input: {
   readonly stageDistDir: string;
   readonly expectOfficeRuntime?: boolean;
+  readonly expectCuaDriver?: boolean;
   readonly verbose?: boolean;
 }) {
   const fs = yield* FileSystem.FileSystem;
@@ -3923,6 +4025,11 @@ export const validateLinuxPackagedPayload = Effect.fn(
       ...(input.expectOfficeRuntime !== undefined
         ? { expectOfficeRuntime: input.expectOfficeRuntime }
         : {}),
+    });
+    yield* validateBundledCuaDriver({
+      resourcesDir: path.dirname(asarPath),
+      targetPlatform: "linux",
+      ...(input.expectCuaDriver !== undefined ? { expectCuaDriver: input.expectCuaDriver } : {}),
     });
   }
   yield* Effect.log(
@@ -4158,6 +4265,16 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     arch: options.arch,
     verbose: options.verbose,
   });
+  if (
+    options.cuaDriverBinary !== undefined &&
+    bundlesCuaDriver({ binaryPath: options.cuaDriverBinary })
+  ) {
+    yield* stageCuaDriver({
+      sourceBinaryPath: options.cuaDriverBinary,
+      stageResourcesDir,
+      platform: options.platform,
+    });
+  }
   if (options.platform === "linux") {
     for (const backend of ["kde", "hyprland"] as const)
       yield* stageLinuxCaptureHelper({
@@ -4457,6 +4574,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   }
 
   const expectOfficeRuntime = bundlesOfficeRuntime({ runtimeArchivePath: options.officeRuntime });
+  const expectCuaDriver = bundlesCuaDriver({ binaryPath: options.cuaDriverBinary });
   if (options.platform === "win") {
     yield* validateWindowsPackagedPayload({
       stageDistDir,
@@ -4468,6 +4586,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         runtimeArchivePath: options.wslRuntime,
       }),
       expectOfficeRuntime,
+      expectCuaDriver,
       verbose: options.verbose,
     });
   }
@@ -4480,6 +4599,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     yield* validateLinuxPackagedPayload({
       stageDistDir,
       expectOfficeRuntime,
+      expectCuaDriver,
       verbose: options.verbose,
     });
   }
@@ -4488,6 +4608,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     yield* validateMacPackagedPayload({
       stageDistDir,
       expectOfficeRuntime,
+      expectCuaDriver,
       verbose: options.verbose,
     });
   }
@@ -4620,6 +4741,12 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
   officeRuntime: Flag.String("office-runtime").pipe(
     Flag.withDescription(
       "Path to the pre-packaged Office Python runtime archive (office-runtime.tar.gz) to embed in desktop extraResources (env: ANYWORK_DESKTOP_OFFICE_RUNTIME).",
+    ),
+    Flag.optional,
+  ),
+  cuaDriverBinary: Flag.String("cua-driver-binary").pipe(
+    Flag.withDescription(
+      "Path to the MIT-licensed cua-driver executable to embed in desktop extraResources bin/ (env: ANYWORK_DESKTOP_CUA_DRIVER).",
     ),
     Flag.optional,
   ),

@@ -3502,6 +3502,7 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             effectiveMcpSession?.capabilities?.has("device") === true,
             yield* McpProviderSession.hasActiveOfficeTools(effectiveMcpSession),
             "deferred-proxy",
+            effectiveMcpSession?.capabilities?.has("computer") === true,
           );
           const agent =
             getModelSelectionStringOptionValue(turn.modelSelection, "agent") ??

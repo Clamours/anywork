@@ -9,6 +9,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthOfficeOperateScope,
+  AuthComputerOperateScope,
   AuthPreviewOperateScope,
   AuthProvidersManageScope,
   AuthRelayReadScope,
@@ -63,6 +64,11 @@ export const AUTH_SCOPE_OPTIONS: ReadonlyArray<{
     description: msg(
       "Connect Microsoft Office add-ins and let agents read or edit open documents.",
     ),
+  },
+  {
+    scope: AuthComputerOperateScope,
+    title: msg("Control desktop Computer Use"),
+    description: msg("Approve, pause, or stop native desktop automation sessions on this machine."),
   },
   {
     scope: AuthDiagnosticsReadScope,

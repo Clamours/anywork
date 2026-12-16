@@ -1,5 +1,6 @@
 // No T3 imports inside the string; resolve Pi and typebox from the user's Pi install.
 import {
+  T3_CODE_COMPUTER_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
   T3_WORK_OFFICE_TOOL_INSTRUCTIONS,
 } from "@t3tools/provider-core/server/orchestrationInstructions";
@@ -37,6 +38,7 @@ const NON_GIT_WORKSPACE_ENV = ${JSON.stringify(T3_PI_NON_GIT_WORKSPACE_ENV)};
 const EXTENSION_PATH_ENV = ${JSON.stringify(T3_PI_MCP_EXTENSION_PATH_ENV)};
 const ORCHESTRATION_INSTRUCTIONS = ${JSON.stringify(T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim())};
 const OFFICE_TOOL_INSTRUCTIONS = ${JSON.stringify(T3_WORK_OFFICE_TOOL_INSTRUCTIONS.trim())};
+const COMPUTER_TOOL_INSTRUCTIONS = ${JSON.stringify(T3_CODE_COMPUTER_TOOL_INSTRUCTIONS.trim())};
 const DELIVERABLE_PRESENTATION_INSTRUCTIONS = ${JSON.stringify(DELIVERABLE_PRESENTATION_INSTRUCTIONS)};
 const PULL_REQUEST_LINKING_INSTRUCTIONS = ${JSON.stringify(PULL_REQUEST_LINKING_INSTRUCTIONS)};
 const NON_GIT_WORKSPACE_INSTRUCTIONS = ${JSON.stringify(NON_GIT_WORKSPACE_INSTRUCTIONS)};
@@ -558,12 +560,14 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
   pi.on("before_agent_start", (event, ctx) => {
     reconcileDiscovery(ctx);
     const hasOfficeTools = catalog.some((tool) => tool.name === "office_status");
+    const hasComputerTools = catalog.some((tool) => tool.name === "computer_status");
     const pullRequestLinking = env(PULL_REQUEST_LINKING_ENV) !== "0";
     const nonGitWorkspace = env(NON_GIT_WORKSPACE_ENV) === "1";
     const instructions = [
       ORCHESTRATION_INSTRUCTIONS,
       DELIVERABLE_PRESENTATION_INSTRUCTIONS,
       ...(hasOfficeTools ? [OFFICE_TOOL_INSTRUCTIONS] : []),
+      ...(hasComputerTools ? [COMPUTER_TOOL_INSTRUCTIONS] : []),
       ...(pullRequestLinking ? [PULL_REQUEST_LINKING_INSTRUCTIONS] : []),
       ...(nonGitWorkspace ? [NON_GIT_WORKSPACE_INSTRUCTIONS] : []),
     ].join("\\n\\n");

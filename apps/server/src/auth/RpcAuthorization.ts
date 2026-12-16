@@ -226,6 +226,8 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.officeAutomationSubscribeHosts]: AuthOrchestrationReadScope,
   [WS_METHODS.officeRuntimeStatus]: AuthOrchestrationReadScope,
   [WS_METHODS.officeListSystemFonts]: AuthOrchestrationReadScope,
+  [WS_METHODS.computerRuntimeStatus]: AuthOrchestrationReadScope,
+  [WS_METHODS.computerSubscribeState]: AuthOrchestrationReadScope,
   [WS_METHODS.deviceConfigure]: AuthSettingsWriteScope,
   [WS_METHODS.deviceTestHost]: AuthSettingsWriteScope,
   [WS_METHODS.deviceEasAccount]: AuthSettingsWriteScope,

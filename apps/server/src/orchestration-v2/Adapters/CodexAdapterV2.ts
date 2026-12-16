@@ -817,6 +817,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly browserToolsAvailable?: boolean;
     readonly deviceToolsAvailable?: boolean;
     readonly officeToolsAvailable?: boolean;
+    readonly computerToolsAvailable?: boolean;
     /** False when the workspace is confirmed not to be inside a Git repository. */
     readonly pullRequestLinking?: boolean;
     /** True when the workspace is confirmed not to be inside a Git repository. */
@@ -879,6 +880,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
               browser: input.browserToolsAvailable ?? true,
               device: input.deviceToolsAvailable ?? false,
               office: input.officeToolsAvailable ?? false,
+              computer: input.computerToolsAvailable ?? false,
             },
           )
         : undefined;
@@ -7816,6 +7818,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
               deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,
               officeToolsAvailable: yield* McpProviderSession.hasActiveOfficeTools(mcpSession),
+              computerToolsAvailable: mcpSession?.capabilities?.has("computer") ?? false,
               pullRequestLinking: turnInput.runtimePolicy.isGitRepository !== false,
               nonGitWorkspace: turnInput.runtimePolicy.isGitRepository === false,
               omitServiceTier: adapterOptions.resolveRuntime !== undefined,

@@ -116,6 +116,12 @@ on:
         required: false
         default: true
         type: boolean
+      # Whether desktop installers embed the MIT-licensed cua-driver binary so
+      # Computer Use works out of the box without a separate install.
+      bundle_cua_driver:
+        required: false
+        default: true
+        type: boolean
       relay_url:
         required: false
         default: "https://api.connect.anywork.im"
@@ -658,6 +664,25 @@ jobs:
             --output "release-office-runtime/office-runtime.tar.gz" \
             --verbose
 
+      - name: Restore cached MIT cua-driver binary
+        id: cua_driver_cache
+        if: inputs.bundle_cua_driver
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: release-cua-driver
+          key: cua-driver-v1-${{ inputs.platform }}-${{ inputs.arch }}-${{ hashFiles('scripts/fetch-cua-driver.ts') }}
+
+      - name: Fetch bundled MIT cua-driver binary
+        if: inputs.bundle_cua_driver && steps.cua_driver_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/fetch-cua-driver.ts \
+            --platform "${{ inputs.platform }}" \
+            --arch "${{ inputs.arch }}" \
+            --output "release-cua-driver/cua-driver${{ inputs.platform == 'win' && '.exe' || '' }}" \
+            --verbose
+
       - name: Build desktop artifact
         shell: bash
         env:
@@ -695,6 +720,9 @@ jobs:
           )
           if [[ "${{ inputs.bundle_office_runtime }}" == "true" ]]; then
             args+=(--office-runtime "$GITHUB_WORKSPACE/release-office-runtime/office-runtime.tar.gz")
+          fi
+          if [[ "${{ inputs.bundle_cua_driver }}" == "true" ]]; then
+            args+=(--cua-driver-binary "$GITHUB_WORKSPACE/release-cua-driver/cua-driver${{ inputs.platform == 'win' && '.exe' || '' }}")
           fi
           if [[ -n "${{ inputs.verify_runner }}" ]]; then
             args+=(--keep-stage)

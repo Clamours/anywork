@@ -70,6 +70,7 @@ export * from "./previewCapture.ts";
 export * from "./officeAutomation.ts";
 export * from "./officeFonts.ts";
 export * from "./officeRuntime.ts";
+export * from "./computer.ts";
 export * from "./usage.ts";
 export * from "./scheduledTask.ts";
 export * from "./worktreeMcp.ts";

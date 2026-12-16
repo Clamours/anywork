@@ -1,11 +1,10 @@
 import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { useNavigation } from "@react-navigation/native";
 import { SettingsRow } from "./components/SettingsRow";
-import { AuthSettingsWriteScope } from "@t3tools/contracts";
-import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
-import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
-import { AppText as Text } from "../../components/ui/AppText";
 import {
+  AuthSettingsWriteScope,
+  managedCapabilityDenial,
+  type EnvironmentId,
   type ResponseStreamingMode,
   type ServerSettings,
   type ServerSettingsPatch,
@@ -14,8 +13,21 @@ import {
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type ProjectScopedServerSettingKey,
 } from "@t3tools/contracts";
+import { useAtomValue } from "@effect/atom-react";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { AsyncResult } from "effect/reactivity";
+import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
+import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { AppText as Text } from "../../components/ui/AppText";
+import { Button } from "../../components/ui/Button";
+import { computerEnvironment } from "../../state/computer";
+import { useAtomCommand } from "../../state/use-atom-command";
 import { useRef, useState } from "react";
-import { View } from "react-native";
+import { Alert, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import {
@@ -286,6 +298,24 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
       !PROJECT_SCOPED_SERVER_SETTING_KEYS.includes(
         key as (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number],
       ));
+  const firstComputerUseEnabled = displayTargets[0]?.settings.computerUse.enabled;
+  const computerUseEnabled =
+    firstComputerUseEnabled !== undefined &&
+    displayTargets.every(
+      (target) => target.settings.computerUse.enabled === firstComputerUseEnabled,
+    )
+      ? firstComputerUseEnabled
+      : null;
+  const computerUseManagedReason =
+    targets
+      .map((target) =>
+        managedCapabilityDenial(target.environment.serverConfig.managedPolicy, "computerUse"),
+      )
+      .find((reason) => reason !== undefined) ?? managed("computerUse", "computerUse.enabled");
+  const singleComputerUseEnvironmentId =
+    !projectSelected && targets.length === 1 && targets[0]?.settings.computerUse.enabled === true
+      ? targets[0].environment.environmentId
+      : null;
 
   return (
     <SettingsScreen title={m(PAGE_TITLES[props.page])} menus={[environmentMenu]}>
@@ -414,6 +444,32 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     onValueChange={(value) => write({ enableAgentOfficeAccess: value })}
                   />
                 </SettingsSection>
+                {projectSelected ? null : (
+                  <SettingsSection title={gt("Computer Use")}>
+                    <SettingsSwitchRow
+                      icon="desktopcomputer"
+                      label={gt("Agent desktop access")}
+                      subtitle={
+                        computerUseManagedReason !== undefined
+                          ? gt("{subtitle} {reason}", {
+                              subtitle: gt(
+                                "Allow agents to inspect and interact with native desktop apps on this environment.",
+                              ),
+                              reason: computerUseManagedReason,
+                            })
+                          : gt(
+                              "Allow agents to inspect and interact with native desktop apps on this environment.",
+                            )
+                      }
+                      value={computerUseEnabled}
+                      disabled={disabled || computerUseManagedReason !== undefined}
+                      onValueChange={(enabled) => write({ computerUse: { enabled } })}
+                    />
+                    {singleComputerUseEnvironmentId !== null ? (
+                      <ComputerUseLiveSettingsRow environmentId={singleComputerUseEnvironmentId} />
+                    ) : null}
+                  </SettingsSection>
+                )}
                 <UsageLimitSettingsRows write={write} pending={pendingWrites > 0} />
               </>
             ) : null}
@@ -648,5 +704,103 @@ function ManagedPolicyNotice(props: { readonly targets: readonly ScopedMobileSet
         here.
       </T>
     </Text>
+  );
+}
+
+function ComputerUseLiveSettingsRow(props: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const m = useMessages();
+  const stateResult = useAtomValue(computerEnvironment.stateForEnvironment(props.environmentId));
+  const rawState = AsyncResult.getOrElse(stateResult, () => null);
+  const brokerState =
+    rawState !== null &&
+    typeof rawState === "object" &&
+    "paused" in rawState &&
+    typeof rawState.paused === "boolean"
+      ? rawState
+      : null;
+
+  const emergencyStopCommand = useAtomCommand(computerEnvironment.emergencyStop, {
+    label: "computer-emergency-stop",
+    reportFailure: false,
+  });
+  const resumeCommand = useAtomCommand(computerEnvironment.resume, {
+    label: "computer-resume",
+    reportFailure: false,
+  });
+  const canEmergencyStop = useAtomValue(
+    computerEnvironment.emergencyStop.permissionAtom(props.environmentId),
+  );
+  const canResume = useAtomValue(computerEnvironment.resume.permissionAtom(props.environmentId));
+  const [busy, setBusy] = useState<"stop" | "resume" | null>(null);
+
+  if (brokerState === null) return null;
+
+  const activeLease = brokerState.activeLease;
+  const isPaused = activeLease === null && brokerState.paused;
+  if (activeLease === null && !isPaused) return null;
+
+  const handleEmergencyStop = async () => {
+    if (busy !== null) return;
+    setBusy("stop");
+    const result = await emergencyStopCommand({
+      environmentId: props.environmentId,
+      input: { reason: "Stopped from mobile settings" },
+    });
+    setBusy(null);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      Alert.alert(
+        gt("Could not stop Computer Use"),
+        errorDisplayMessage(squashAtomCommandFailure(result), m),
+      );
+    }
+  };
+
+  const handleResume = async () => {
+    if (busy !== null) return;
+    setBusy("resume");
+    const result = await resumeCommand({
+      environmentId: props.environmentId,
+      input: {},
+    });
+    setBusy(null);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      Alert.alert(
+        gt("Could not resume Computer Use"),
+        errorDisplayMessage(squashAtomCommandFailure(result), m),
+      );
+    }
+  };
+
+  return (
+    <View className="gap-2.5 border-t border-border px-4 py-3">
+      <Text className="font-t3-medium text-sm text-foreground">
+        {activeLease !== null
+          ? gt("Controlling {app}", { app: activeLease.appName ?? gt("the desktop") })
+          : gt("Computer Use paused")}
+      </Text>
+      {isPaused ? (
+        <Text className="font-sans text-xs text-foreground-secondary">
+          {brokerState.pauseReason ?? gt("Desktop automation is paused until you resume it.")}
+        </Text>
+      ) : null}
+      {activeLease !== null && canEmergencyStop ? (
+        <Button
+          label={busy === "stop" ? gt("Stopping...") : gt("Emergency stop")}
+          tone="danger"
+          disabled={busy !== null}
+          onPress={() => void handleEmergencyStop()}
+          fullWidth
+        />
+      ) : isPaused && canResume ? (
+        <Button
+          label={busy === "resume" ? gt("Resuming...") : gt("Resume")}
+          tone="secondary"
+          disabled={busy !== null}
+          onPress={() => void handleResume()}
+          fullWidth
+        />
+      ) : null}
+    </View>
   );
 }

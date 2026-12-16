@@ -174,6 +174,7 @@ import type {
   ThreadFeedLatestRun,
 } from "../../lib/threadActivity";
 import { PendingApprovalCard } from "./PendingApprovalCard";
+import { ComputerControlCard } from "./ComputerControlCard";
 import { ComposerErrorNotice } from "./ComposerErrorNotice";
 import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
@@ -1662,6 +1663,11 @@ function ThreadDetailBody(
                         />
                       </Animated.View>
                     ) : null}
+                    <ComputerControlCard
+                      environmentId={props.environmentId}
+                      threadId={props.selectedThreadDetailRef ? props.selectedThread.id : null}
+                      computerUseEnabled={props.serverConfig?.settings.computerUse.enabled === true}
+                    />
                     {props.activePendingApproval || props.activePendingUserInput ? (
                       <Animated.View
                         className="shrink-0 gap-3 px-4 pb-3"

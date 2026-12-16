@@ -105,6 +105,7 @@ export class ServerConfig extends Context.Service<
     readonly desktopBrowserControlFd?: number | undefined;
     readonly resourceMonitorPath?: string | undefined;
     readonly officeRuntimeArchivePath?: string | undefined;
+    readonly cuaDriverPath?: string | undefined;
     readonly autoBootstrapProjectFromCwd: boolean;
     readonly logWebSocketEvents: boolean;
     readonly tailscaleServeEnabled: boolean;
@@ -265,6 +266,7 @@ const makeTest = Effect.fn("ServerConfig.makeTest")(function* (
     desktopBrowserControlFd: undefined,
     resourceMonitorPath: undefined,
     officeRuntimeArchivePath: undefined,
+    cuaDriverPath: undefined,
     staticDir: undefined,
     devUrl,
     devAllowedOrigins: [],

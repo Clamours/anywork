@@ -2,6 +2,8 @@ import { assert, describe, it } from "@effect/vitest";
 
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
+  T3_CODE_COMPUTER_TOOL_INSTRUCTIONS,
+  T3_CODE_COMPUTER_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
@@ -190,5 +192,80 @@ describe("T3 device instructions", () => {
     assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "report_v2.docx");
     assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "~$*.docx");
     assert.include(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "preserving Undo and Track Changes");
+  });
+
+  it("delivers Computer Use instructions with ToolSearch variant and respects capability gates", () => {
+    for (const intent of [
+      "`preview_*`",
+      "`office_*`",
+      "`device_*`",
+      "`computer_status`",
+      "`computer_list_windows`",
+      "`computer_snapshot`",
+      "`elementToken`",
+      "`computer_release`",
+      "`request_secret`",
+      "`secretRef`",
+      "`osascript`",
+    ]) {
+      assert.include(T3_CODE_COMPUTER_TOOL_INSTRUCTIONS, intent);
+    }
+    assert.notInclude(T3_CODE_COMPUTER_TOOL_INSTRUCTIONS, "ToolSearch");
+    const loadLine =
+      " Load them with ToolSearch `select:mcp__t3-code__computer_status,mcp__t3-code__computer_list_windows,mcp__t3-code__computer_snapshot,mcp__t3-code__computer_act,mcp__t3-code__computer_wait,mcp__t3-code__computer_app,mcp__t3-code__computer_release`.";
+    assert.include(T3_CODE_COMPUTER_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH, loadLine);
+    assert.equal(
+      T3_CODE_COMPUTER_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH.replace(loadLine, ""),
+      T3_CODE_COMPUTER_TOOL_INSTRUCTIONS,
+    );
+
+    assert.include(
+      t3OrchestrationSystemPrompt(true, false, false, undefined, true),
+      T3_CODE_COMPUTER_TOOL_INSTRUCTIONS,
+    );
+    assert.notInclude(
+      t3OrchestrationSystemPrompt(true, false, false, undefined, false),
+      "## AnyWork Computer Use",
+    );
+
+    const midThread = t3OrchestrationPrompt({
+      prompt: "Click Export in Acme Studio.",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasComputerTools: true,
+      orchestrationDelivered: true,
+      deviceInstructionsDelivered: false,
+      computerInstructionsDelivered: false,
+    });
+    assert.include(midThread, T3_CODE_COMPUTER_TOOL_INSTRUCTIONS);
+    assert.notInclude(midThread, T3_CODE_ORCHESTRATION_INSTRUCTIONS.trim());
+    assert.equal(
+      t3OrchestrationPrompt({
+        prompt: "Click Export in Acme Studio.",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasComputerTools: true,
+        orchestrationDelivered: true,
+        deviceInstructionsDelivered: false,
+        computerInstructionsDelivered: true,
+      }),
+      "Click Export in Acme Studio.",
+    );
+
+    const baseState = {
+      interactionMode: "default",
+      hasT3Mcp: true,
+      hasBrowserTools: false,
+      hasDeviceTools: false,
+      hasOfficeTools: false,
+      hasComputerTools: false,
+    } as const;
+    const withComputer = t3AcpInstructionsBlock({
+      prompt: "Click Export in Acme Studio.",
+      state: { ...baseState, hasComputerTools: true },
+      previousState: baseState,
+    });
+    assert.isDefined(withComputer);
+    assert.include(withComputer!, T3_CODE_COMPUTER_TOOL_INSTRUCTIONS);
   });
 });

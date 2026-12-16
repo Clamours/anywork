@@ -119,7 +119,8 @@ export type ManagedCapability =
   | "connect"
   | "webhookTasks"
   | "browserCookieImport"
-  | "previewTunnel";
+  | "previewTunnel"
+  | "computerUse";
 
 function managedCapabilityDeniedMessage(
   organization: string,
@@ -153,6 +154,12 @@ function managedCapabilityDeniedMessage(
           "{organization}'s policy does not allow opening this machine's local servers on other devices.",
           { organization },
         ),
+      );
+    case "computerUse":
+      return resolve(
+        msg("{organization}'s policy does not allow native desktop Computer Use.", {
+          organization,
+        }),
       );
   }
 }

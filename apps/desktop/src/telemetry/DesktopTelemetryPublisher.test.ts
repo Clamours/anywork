@@ -125,6 +125,111 @@ describe("DesktopTelemetryPublisher", () => {
         assert.isDefined(closeFiber.pollUnsafe());
       }),
   );
+
+  it.effect(
+    "tracks computer automation active state per source, clears on disconnect, and emits emergency stops",
+    () =>
+      Effect.gen(function* () {
+        const layerPower = Layer.succeed(
+          ElectronPowerMonitor.ElectronPowerMonitor,
+          ElectronPowerMonitor.ElectronPowerMonitor.of({
+            isOnBatteryPower: Effect.succeed(false),
+            getSystemIdleTime: Effect.succeed(0),
+            getSystemIdleState: () => Effect.succeed("active"),
+            getCurrentThermalState: Effect.succeed("nominal"),
+            onSimpleEvent: () => Effect.void,
+            onThermalStateChange: () => Effect.void,
+            onSpeedLimitChange: () => Effect.void,
+          }),
+        );
+        const layer = DesktopTelemetryPublisher.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerElectronApp([]),
+              layerPower,
+              layerHistory,
+              Layer.succeed(DesktopShellEnvironment.DesktopShellEnvironment, {
+                installIntoProcess: Effect.succeed(true),
+                awaitDiscovery: Effect.succeed(true),
+                awaitUserShellDiscovery: Effect.succeed(true),
+                discoveryFinished: Effect.succeed(true),
+                updates: Stream.empty,
+              }),
+            ),
+          ),
+        );
+
+        const scope = yield* Scope.make();
+        const context = yield* Layer.buildWithScope(layer, scope);
+        const publisher = Context.get(context, DesktopTelemetryPublisher.DesktopTelemetryPublisher);
+
+        const subscription = yield* publisher.subscribeComputerAutomationState.pipe(
+          Scope.provide(scope),
+        );
+        assert.deepEqual(subscription.latest, { active: false, activeAppName: null });
+
+        const observedStates: Array<DesktopTelemetryPublisher.ComputerAutomationActiveState> = [];
+        const armedDeferred = yield* Deferred.make<void>();
+        const clearedDeferred = yield* Deferred.make<void>();
+        yield* subscription.changes.pipe(
+          Stream.runForEach((state) =>
+            Effect.sync(() => {
+              observedStates.push(state);
+            }).pipe(
+              Effect.andThen(
+                state.active
+                  ? Deferred.succeed(armedDeferred, undefined)
+                  : Deferred.succeed(clearedDeferred, undefined),
+              ),
+              Effect.asVoid,
+            ),
+          ),
+          Effect.forkIn(scope),
+        );
+
+        yield* publisher.handleControlForSource("primary", {
+          version: 1,
+          type: "setComputerAutomationActive",
+          active: true,
+          activeAppName: "Notes",
+        });
+        yield* Deferred.await(armedDeferred);
+
+        // Backend disconnect must automatically clear active state so shortcuts never stay armed.
+        yield* publisher.removeControlSource("primary");
+        yield* Deferred.await(clearedDeferred);
+
+        assert.deepEqual(observedStates, [
+          { active: true, activeAppName: "Notes" },
+          { active: false, activeAppName: null },
+        ]);
+
+        const mergedSubscribed = yield* Deferred.make<void>();
+        const emergencyStopEncoded = yield* Deferred.make<string>();
+        yield* publisher.encoded.pipe(
+          Stream.map((bytes) => new TextDecoder().decode(bytes)),
+          Stream.tap((line) =>
+            line.includes('"type":"desktopTelemetry"')
+              ? Deferred.succeed(mergedSubscribed, undefined)
+              : Effect.void,
+          ),
+          Stream.filter((line) => line.includes("computerEmergencyStop")),
+          Stream.runHead,
+          Effect.flatMap((line) =>
+            Option.isSome(line) ? Deferred.succeed(emergencyStopEncoded, line.value) : Effect.void,
+          ),
+          Effect.forkIn(scope),
+        );
+        // Wait until the merged stream has started pulling snapshots before publishing the event.
+        yield* Deferred.await(mergedSubscribed);
+        yield* publisher.publishComputerEmergencyStop("Shortcut pressed");
+        const emittedLine = yield* Deferred.await(emergencyStopEncoded);
+        assert.include(emittedLine, '"type":"computerEmergencyStop"');
+        assert.include(emittedLine, '"reason":"Shortcut pressed"');
+
+        yield* Scope.close(scope, Exit.void);
+      }),
+  );
 });
 
 describe("DesktopRendererHistory", () => {

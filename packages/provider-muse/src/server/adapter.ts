@@ -2202,6 +2202,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
               mcpSession?.capabilities?.has("device") === true,
               hasOfficeTools,
               "deferred-proxy",
+              mcpSession?.capabilities?.has("computer") === true,
             );
             const sendOrchestration =
               orchestrationInstructions !== undefined &&

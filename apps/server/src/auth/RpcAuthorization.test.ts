@@ -6,6 +6,7 @@ import {
   AuthProvidersManageScope,
   AuthSettingsWriteScope,
   AuthAccessWriteScope,
+  AuthComputerOperateScope,
   AuthOfficeOperateScope,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
@@ -1068,5 +1069,73 @@ it.effect("enforces stacked scopes on data migration RPCs before handlers execut
       "export",
       "execute",
     ]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("enforces dedicated computer:operate permission on Computer Use mutating RPCs", () =>
+  Effect.gen(function* () {
+    const group = WsRpcGroup.omit(
+      ...(Object.keys(RPC_REQUIRED_SCOPES) as Array<keyof typeof RPC_REQUIRED_SCOPES>).filter(
+        (
+          tag,
+        ): tag is Exclude<
+          keyof typeof RPC_REQUIRED_SCOPES,
+          typeof WS_METHODS.computerEmergencyStop
+        > => tag !== WS_METHODS.computerEmergencyStop,
+      ),
+    );
+    let handled = 0;
+    const handler = group.toLayerHandler(WS_METHODS.computerEmergencyStop, () =>
+      Effect.sync(() => {
+        handled++;
+        return {
+          enabled: false,
+          managedDeniedBy: null,
+          paused: true,
+          pauseReason: "Stopped by user",
+          activeLease: null,
+          pendingApprovals: [],
+          sessionGrants: [],
+          effectiveDeliveryMode: "foreground" as const,
+          updatedAt: "2026-12-16T00:00:00.000Z",
+        };
+      }),
+    );
+
+    const withoutComputerGrant = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.merge(
+          handler,
+          RpcAuthorization.layer([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]),
+        ),
+      ),
+    );
+    expect(
+      yield* withoutComputerGrant[WS_METHODS.computerEmergencyStop]({}).pipe(Effect.flip),
+    ).toMatchObject({
+      requiredPermission: AuthComputerOperateScope,
+      requiredScope: AuthOrchestrationOperateScope,
+    });
+    expect(handled).toBe(0);
+
+    const computerGranted = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handler, RpcAuthorization.layer([AuthComputerOperateScope]))),
+    );
+    yield* computerGranted[WS_METHODS.computerEmergencyStop]({});
+    expect(handled).toBe(1);
+
+    expect(requiredScopeForRpcMethod(WS_METHODS.computerResume)).toBe(AuthComputerOperateScope);
+    expect(requiredScopeForRpcMethod(WS_METHODS.computerRespondApproval)).toBe(
+      AuthComputerOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.computerRevokeSessionGrants)).toBe(
+      AuthComputerOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.computerRuntimeStatus)).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.computerSubscribeState)).toBe(
+      AuthOrchestrationReadScope,
+    );
   }).pipe(Effect.scoped),
 );

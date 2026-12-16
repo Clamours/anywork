@@ -54,6 +54,7 @@ import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.
 import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as BotStore from "../bots/BotStore.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as OfficeAutomationBroker from "../mcp/OfficeAutomationBroker.ts";
@@ -455,6 +456,7 @@ export const layerWithOptions = (
       const providerEventIngestor = yield* ProviderEventIngestor.ProviderEventIngestorV2;
       const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
       const agentScope = yield* AgentScope;
+      const managedPolicyOption = yield* Effect.serviceOption(ManagedPolicy.ManagedPolicy);
       const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
       // Labs flag, read live: Codex per turn (its shared session outlives a toggle), Claude per query.
       // Unreadable settings keep it off.
@@ -467,10 +469,26 @@ export const layerWithOptions = (
       const agentAccessSettings = Effect.fn("ProviderSessionManagerV2.agentAccessSettings")(
         function* (threadId: ThreadId) {
           if (Option.isNone(serverSettings)) {
-            return { browser: true, office: true, device: false, isolateNativeMcp: false };
+            return {
+              browser: true,
+              office: true,
+              device: false,
+              computer: false,
+              computerAllowInBots: false,
+              computerBotAllowlistReady: false,
+              isolateNativeMcp: false,
+            };
           }
           return yield* Effect.gen(function* () {
             const settings = yield* serverSettings.value.getSettings;
+            const computerPolicyDenied =
+              Option.isSome(managedPolicyOption) &&
+              ManagedPolicy.deniedBy(managedPolicyOption.value, "computerUse") !== undefined;
+            const computerEnabled = !computerPolicyDenied && settings.computerUse.enabled;
+            const computerAllowInBots = computerEnabled && settings.computerUse.allowInBots;
+            const computerBotAllowlistReady =
+              settings.computerUse.appPolicyMode === "allowlist" &&
+              settings.computerUse.allowedApps.length > 0;
             const thread = yield* projectionStore.getThread(threadId);
             const entries = Object.values(settings.projectSettingsOverrides);
             const browserOverridden = entries.some(
@@ -494,6 +512,9 @@ export const layerWithOptions = (
                     settings.enableDeviceSupport &&
                     !deviceOverridden &&
                     settings.enableAgentDeviceAccess,
+                  computer: computerEnabled,
+                  computerAllowInBots,
+                  computerBotAllowlistReady,
                   isolateNativeMcp: settings.isolateProviderMcpServers,
                 };
             }
@@ -502,18 +523,24 @@ export const layerWithOptions = (
               browser: effective.enableAgentBrowserAccess,
               office: effective.enableAgentOfficeAccess,
               device: settings.enableDeviceSupport && effective.enableAgentDeviceAccess,
+              computer: computerEnabled,
+              computerAllowInBots,
+              computerBotAllowlistReady,
               isolateNativeMcp: settings.isolateProviderMcpServers,
             };
           }).pipe(
             Effect.catch((cause) =>
               Effect.logWarning(
-                "Could not resolve agent access; withholding browser, office, and device tools.",
+                "Could not resolve agent access; withholding browser, office, computer, and device tools.",
                 { threadId, cause },
               ).pipe(
                 Effect.as({
                   browser: false,
                   office: false,
                   device: false,
+                  computer: false,
+                  computerAllowInBots: false,
+                  computerBotAllowlistReady: false,
                   isolateNativeMcp: true,
                 }),
               ),
@@ -615,6 +642,9 @@ export const layerWithOptions = (
                   browser: rawBrowserToolsAvailable,
                   office: rawOfficeToolsAvailable,
                   device: deviceToolsAvailable,
+                  computer: rawComputerToolsAvailable,
+                  computerAllowInBots,
+                  computerBotAllowlistReady,
                   isolateNativeMcp: rawIsolateNativeMcp,
                 } = yield* agentAccessSettings(threadId);
                 const botOpt = Option.isNone(botStoreOpt)
@@ -646,9 +676,14 @@ export const layerWithOptions = (
                 if (bot?.toolkitPolicy.worktree ?? true) capabilities.add("worktree");
                 if (bot?.toolkitPolicy.pullRequests ?? true) capabilities.add("pull-requests");
                 if (bot?.toolkitPolicy.issues ?? true) capabilities.add("issues");
+                const computerToolsAvailable =
+                  bot === undefined
+                    ? rawComputerToolsAvailable
+                    : computerAllowInBots && computerBotAllowlistReady;
                 if (browserToolsAvailable) capabilities.add("preview");
                 if (officeToolsAvailable) capabilities.add("office");
                 if (deviceToolsAvailable) capabilities.add("device");
+                if (computerToolsAvailable) capabilities.add("computer");
                 if (bot !== undefined) capabilities.add("bot-memory");
                 const backgroundWait = yield* registry.get(providerInstanceId).pipe(
                   Effect.flatMap((adapter) => adapter.getCapabilities()),

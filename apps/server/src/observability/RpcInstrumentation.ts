@@ -309,6 +309,12 @@ const RPC_AGGREGATES = {
   [WS_METHODS.botsChannelsUpsert]: "bots",
   [WS_METHODS.botsChannelsDelete]: "bots",
   [WS_METHODS.botsChannelsTest]: "bots",
+  [WS_METHODS.computerRuntimeStatus]: "computer",
+  [WS_METHODS.computerSubscribeState]: "computer",
+  [WS_METHODS.computerEmergencyStop]: "computer",
+  [WS_METHODS.computerResume]: "computer",
+  [WS_METHODS.computerRespondApproval]: "computer",
+  [WS_METHODS.computerRevokeSessionGrants]: "computer",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

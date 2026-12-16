@@ -96,6 +96,10 @@ import * as McpRegistryClient from "./plugins/McpRegistryClient.ts";
 import * as PluginManagerService from "./plugins/PluginManagerService.ts";
 import * as OfficeFontService from "./office/OfficeFontService.ts";
 import * as OfficeRuntimeService from "./office/OfficeRuntimeService.ts";
+import * as ComputerAutomationBroker from "./computer/ComputerAutomationBroker.ts";
+import * as ComputerRuntimeService from "./computer/ComputerRuntimeService.ts";
+import * as CuaDriverAdapter from "./computer/CuaDriverAdapter.ts";
+import * as DesktopComputerControlBridge from "./computer/DesktopComputerControlBridge.ts";
 import * as OsSandboxService from "./sandbox/OsSandboxService.ts";
 import { isServerBotsFeatureEnabled } from "./bots/botFeatureFlag.ts";
 import * as BotContextService from "./bots/BotContextService.ts";
@@ -315,6 +319,17 @@ const layerHostPowerMonitor = HostPowerMonitor.layer.pipe(
 
 // A fresh receiver layer would open a second reader on the desktop telemetry fd.
 const layerDesktopAppUpdate = DesktopAppUpdate.layer.pipe(
+  Layer.provide(layerDesktopTelemetryReceiver),
+);
+
+const layerComputerAutomationBroker = ComputerAutomationBroker.layer.pipe(
+  Layer.provide(CuaDriverAdapter.layer.pipe(Layer.provideMerge(ComputerRuntimeService.layer))),
+  Layer.provide(layerServerSettings),
+  Layer.provide(ManagedPolicy.layer),
+);
+
+const layerDesktopComputerControlBridge = DesktopComputerControlBridge.layer.pipe(
+  Layer.provide(layerComputerAutomationBroker),
   Layer.provide(layerDesktopTelemetryReceiver),
 );
 
@@ -982,6 +997,7 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
+  Layer.provide(layerComputerAutomationBroker),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
   Layer.provide(layerCommandReadiness),
   Layer.provide(ServerHttp.layerBrowserApiCors),
@@ -1468,6 +1484,7 @@ const layerMakeServer = Layer.unwrap(
       layerRoutes,
       layerHttpListening,
       layerDesktopReadySignal,
+      layerDesktopComputerControlBridge,
       layerRuntimeState.pipe(Layer.provide(layerLauncher)),
       layerTailscaleServe,
       layerCloudDesiredLinkReconcile,

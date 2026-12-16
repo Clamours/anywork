@@ -184,5 +184,20 @@ describe("summarizeT3ToolCalls", () => {
       label: "Made 51 edits in Word",
       failedCount: 0,
     });
+    expect(
+      summarizeT3ToolCalls("computer", [
+        completed({ action: "click" }, { ok: true }),
+        completed({ action: "type" }, { ok: true }),
+      ]),
+    ).toEqual({
+      label: "Used desktop controls 2 times",
+      failedCount: 0,
+    });
+    expect(
+      summarizeT3ToolCalls("computer", [completed({ action: "click" }, { isError: true })]),
+    ).toEqual({
+      label: "Tried to use desktop controls 1 time",
+      failedCount: 1,
+    });
   });
 });

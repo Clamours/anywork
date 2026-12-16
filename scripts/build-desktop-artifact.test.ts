@@ -58,6 +58,10 @@ import {
   stageBrowserSecret,
   stageOfficeAddinDist,
   stageOfficeRuntimeArchive,
+  stageCuaDriver,
+  validateBundledCuaDriver,
+  CuaDriverBinaryMissingError,
+  CuaDriverValidationError,
   OFFICE_RUNTIME_ARCHIVE_EXTRA_RESOURCE,
   OFFICE_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE,
   OfficeRuntimeArchiveValidationError,
@@ -2092,6 +2096,93 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       assert.equal(resolved.verbose, false);
       assert.equal(resolved.mockUpdates, false);
     }),
+  );
+
+  it.effect(
+    "stages and validates bundled MIT cua-driver binaries and updates macOS screen-capture usage copy",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-cua-driver-stage-" });
+        const sourceBinary = path.join(root, "cua-driver");
+        const stageResourcesDir = path.join(root, "resources");
+        yield* fs.writeFile(sourceBinary, new Uint8Array([0xcf, 0xfa, 0xed, 0xfe, 1, 2, 3, 4]));
+
+        const staged = yield* stageCuaDriver({
+          sourceBinaryPath: sourceBinary,
+          stageResourcesDir,
+          platform: "mac",
+        });
+        assert.equal(staged, path.join(stageResourcesDir, "bin", "cua-driver"));
+
+        yield* validateBundledCuaDriver({
+          resourcesDir: stageResourcesDir,
+          targetPlatform: "mac",
+          expectCuaDriver: true,
+        });
+
+        const missingWin = yield* Effect.flip(
+          validateBundledCuaDriver({
+            resourcesDir: stageResourcesDir,
+            targetPlatform: "win",
+            expectCuaDriver: true,
+          }),
+        );
+        assert.instanceOf(missingWin, CuaDriverValidationError);
+        assert.include(missingWin.reason, "bin/cua-driver.exe");
+
+        const missingSource = yield* Effect.flip(
+          stageCuaDriver({
+            sourceBinaryPath: path.join(root, "does-not-exist"),
+            stageResourcesDir,
+            platform: "mac",
+          }),
+        );
+        assert.instanceOf(missingSource, CuaDriverBinaryMissingError);
+
+        const resolved = yield* resolveBuildOptions({
+          platform: Option.some("mac"),
+          target: Option.none(),
+          arch: Option.some("arm64"),
+          buildVersion: Option.none(),
+          outputDir: Option.none(),
+          skipBuild: Option.none(),
+          keepStage: Option.none(),
+          signed: Option.none(),
+          verbose: Option.none(),
+          mockUpdates: Option.none(),
+          mockUpdateServerPort: Option.none(),
+          wslRuntime: Option.none(),
+          officeRuntime: Option.none(),
+          cuaDriverBinary: Option.none(),
+        }).pipe(
+          Effect.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({
+                env: { ANYWORK_DESKTOP_CUA_DRIVER: sourceBinary },
+              }),
+            ),
+          ),
+        );
+        assert.equal(resolved.cuaDriverBinary, sourceBinary);
+
+        const macConfig = yield* createBuildConfig(
+          "mac",
+          "dmg",
+          "0.1.12",
+          false,
+          false,
+          undefined,
+          undefined,
+          false,
+          "arm64",
+          false,
+        );
+        const extendInfo = (macConfig.mac as { readonly extendInfo: Record<string, unknown> })
+          .extendInfo;
+        assert.include(String(extendInfo.NSScreenCaptureUsageDescription), "Computer Use");
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });
 

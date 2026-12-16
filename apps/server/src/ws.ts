@@ -241,6 +241,7 @@ import * as McpRegistryClient from "./plugins/McpRegistryClient.ts";
 import * as PluginManagerService from "./plugins/PluginManagerService.ts";
 import * as OfficeFontService from "./office/OfficeFontService.ts";
 import * as OfficeRuntimeService from "./office/OfficeRuntimeService.ts";
+import * as ComputerAutomationBroker from "./computer/ComputerAutomationBroker.ts";
 import * as BotNotificationService from "./bots/BotNotificationService.ts";
 import * as BotService from "./bots/BotService.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
@@ -1557,6 +1558,7 @@ export const layerWsRpc = (
       const officeAutomationBroker = yield* OfficeAutomationBroker.OfficeAutomationBroker;
       const officeFonts = yield* OfficeFontService.OfficeFontService;
       const officeRuntime = yield* OfficeRuntimeService.OfficeRuntimeService;
+      const computerAutomationBroker = yield* ComputerAutomationBroker.ComputerAutomationBroker;
       const mcpHub = yield* McpHubService.McpHubService;
       const mcpConnectorProposals = yield* McpConnectorProposalService.McpConnectorProposalService;
       const mcpRegistry = yield* McpRegistryClient.McpRegistryClient;
@@ -3489,6 +3491,17 @@ export const layerWsRpc = (
         [WS_METHODS.officeRuntimeRemoveSkills]: () => officeRuntime.removeSkills(),
         [WS_METHODS.officeRuntimeSetupSandbox]: (input) => officeRuntime.setupSandbox(input),
         [WS_METHODS.officeListSystemFonts]: () => officeFonts.listFaces,
+        [WS_METHODS.computerRuntimeStatus]: (input) =>
+          computerAutomationBroker.getRuntimeStatus(input),
+        [WS_METHODS.computerSubscribeState]: () =>
+          Stream.unwrap(computerAutomationBroker.subscribeState),
+        [WS_METHODS.computerEmergencyStop]: (input) =>
+          computerAutomationBroker.emergencyStop(input),
+        [WS_METHODS.computerResume]: () => computerAutomationBroker.resume,
+        [WS_METHODS.computerRespondApproval]: (input) =>
+          computerAutomationBroker.respondApproval(input),
+        [WS_METHODS.computerRevokeSessionGrants]: (input) =>
+          computerAutomationBroker.revokeSessionGrants(input),
         [WS_METHODS.pluginsConnectorsList]: () => mcpHub.list(),
         [WS_METHODS.pluginsConnectorsSubscribe]: () => mcpHub.subscribeList(),
         [WS_METHODS.pluginsConnectorsUpsert]: (input) => mcpHub.upsert(input),
@@ -3859,6 +3872,7 @@ export const layer = Layer.unwrap(
     const reviewGuides = yield* PullRequestReviewGuideService.PullRequestReviewGuideService;
     const peerLinks = yield* PeerLinks.PeerLinks;
     const peerLinkRequests = yield* PeerLinkRequests.PeerLinkRequests;
+    const computerAutomationBroker = yield* ComputerAutomationBroker.ComputerAutomationBroker;
     const sql = yield* SqlClient.SqlClient;
     return HttpRouter.add(
       "GET",
@@ -3958,6 +3972,12 @@ export const layer = Layer.unwrap(
               ),
               Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
               Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
+              Layer.provide(
+                Layer.succeed(
+                  ComputerAutomationBroker.ComputerAutomationBroker,
+                  computerAutomationBroker,
+                ),
+              ),
               Layer.provide(
                 SourceControlDiscovery.layer.pipe(
                   Layer.provide(

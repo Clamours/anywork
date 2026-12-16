@@ -1115,6 +1115,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           readonly orchestration: boolean;
           readonly device: boolean;
           readonly office: boolean;
+          readonly computer: boolean;
           readonly toolExposure: McpProviderSession.McpToolExposureMode | undefined;
           readonly backgroundWait: boolean;
           readonly runtime: string | undefined;
@@ -2487,6 +2488,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                   orchestration: false,
                   device: false,
                   office: false,
+                  computer: false,
                   toolExposure: undefined,
                   backgroundWait: false,
                   runtime: undefined,
@@ -2851,10 +2853,12 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
           mcpServers: Record<string, McpServerConfig> | undefined,
           hasDeviceTools: boolean,
           hasOfficeTools: boolean,
+          hasComputerTools: boolean,
           delivered: {
             readonly orchestration: boolean;
             readonly device: boolean;
             readonly office: boolean;
+            readonly computer: boolean;
             readonly toolExposure: McpProviderSession.McpToolExposureMode | undefined;
             readonly backgroundWait: boolean;
             readonly runtime: string | undefined;
@@ -2881,10 +2885,12 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             hasT3Mcp: mcpServers !== undefined,
             hasDeviceTools,
             hasOfficeTools,
+            hasComputerTools,
             toolExposure: "deferred-proxy",
             orchestrationDelivered: delivered.orchestration,
             deviceInstructionsDelivered: delivered.device,
             officeInstructionsDelivered: delivered.office,
+            computerInstructionsDelivered: delivered.computer,
             toolExposureDelivered: delivered.toolExposure,
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
             providerInstructionsDelivered: delivered.backgroundWait,
@@ -2974,6 +2980,8 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             const hasOfficeTools =
               mcpServers !== undefined &&
               (yield* McpProviderSession.hasActiveOfficeTools(mcpSession));
+            const hasComputerTools =
+              mcpServers !== undefined && mcpSession?.capabilities?.has("computer") === true;
             const known = yield* Ref.get(told);
             // A conversation this process has not sent to was told on its first run.
             const delivered =
@@ -2983,6 +2991,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                     orchestration: turnInput.nativeThreadHasTurns ?? turnInput.runOrdinal > 1,
                     device: false,
                     office: false,
+                    computer: false,
                     toolExposure: undefined,
                     backgroundWait: false,
                     runtime: undefined,
@@ -3034,6 +3043,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                       mcpServers,
                       hasDeviceTools,
                       hasOfficeTools,
+                      hasComputerTools,
                       delivered,
                       dropped?.text,
                     );
@@ -3082,6 +3092,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 orchestration: !compacted && (delivered.orchestration || mcpServers !== undefined),
                 device: !compacted && hasDeviceTools,
                 office: !compacted && hasOfficeTools,
+                computer: !compacted && hasComputerTools,
                 toolExposure: compacted
                   ? undefined
                   : mcpServers !== undefined
@@ -3602,6 +3613,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                     orchestration: false,
                     device: false,
                     office: false,
+                    computer: false,
                     toolExposure: undefined,
                     backgroundWait: false,
                     runtime: undefined,

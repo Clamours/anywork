@@ -3,6 +3,7 @@ import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeI
 
 import {
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
+  T3_CODE_COMPUTER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_SECTIONS,
   T3_WORK_OFFICE_TOOL_INSTRUCTIONS,
@@ -15,13 +16,14 @@ export interface T3CodeToolAvailability {
   readonly browser: boolean;
   readonly device: boolean;
   readonly office?: boolean;
+  readonly computer?: boolean;
 }
 
 const normalizeAvailability = (
   availability: boolean | T3CodeToolAvailability,
 ): T3CodeToolAvailability =>
   typeof availability === "boolean"
-    ? { browser: availability, device: false, office: false }
+    ? { browser: availability, device: false, office: false, computer: false }
     : availability;
 
 /** Instructions for unavailable tools would steer the model away from its remaining automation. */
@@ -51,7 +53,8 @@ export function buildCodexAdditionalContext(
   runtime: CodexRuntimeInfo,
   toolsAvailable: boolean | T3CodeToolAvailability = true,
 ): Record<string, V2TurnStartParams__AdditionalContextEntry> {
-  const tools = toolInstructions(toolsAvailable);
+  const availability = normalizeAvailability(toolsAvailable);
+  const tools = toolInstructions(availability);
   // Split values to fit per-entry caps; number keys because Codex emits them in key order.
   return {
     ...Object.fromEntries(
@@ -65,5 +68,13 @@ export function buildCodexAdditionalContext(
       value: buildRuntimeInstructions({ harness: "Codex", ...runtime }),
     },
     ...(tools ? { t3_code_tools: { kind: "application", value: tools } } : {}),
+    ...(availability.computer
+      ? {
+          t3_code_computer: {
+            kind: "application",
+            value: T3_CODE_COMPUTER_TOOL_INSTRUCTIONS,
+          },
+        }
+      : {}),
   };
 }
