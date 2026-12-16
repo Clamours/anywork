@@ -228,49 +228,17 @@ repositories whose checkout settings changed.
 
 ## Storage cleanup
 
-Open **Settings → Worktrees → Cleanup** to enable automatic cleanup on one machine or all connected
-environments. Policies are off by default and run on the server at startup, when changed, and
-hourly. Offline machines keep their existing policies.
+Open **Settings → Storage** on web and desktop to inspect disk usage by category (old tool versions,
+worktrees, active tools and runtimes, chat data, caches, browser captures and logs, and other app
+data) and manually remove old tool versions, rebuildable caches, archived logs, expired pending
+uploads, saved browser captures, or clean idle worktrees.
 
-Select a project to set **Automatic worktree cleanup** to **Inherit**, **Off**, or **Custom**.
-Inherit follows each machine's rules; Off keeps that project's worktrees until you remove them
-manually. Custom applies separate worktree rules to the selected project or checkout. Browser
-captures and log retention remain machine-wide.
-
-Worktrees can be removed after a chosen number of inactive days, after
-merging, or when they have no commits beyond the default branch and their thread is
-archived. In repositories without remotes,
-unchanged-worktree cleanup compares against the branch checked out in the project workspace;
-if that checkout has a detached HEAD, the worktree is kept. Only T3-managed worktrees are eligible.
-Active sessions and shared worktrees prevent removal. **Keep worktrees with local changes** defaults
-to **Uncommitted changes**, which protects tracked edits and untracked files but deletes ignored
-files such as `.env` and build output. **Any local files** also protects ignored files other than
-`node_modules`. **Edited tracked files** protects only tracked edits and allows untracked and
-ignored files to be deleted. Branches and thread history stay; starting another turn recreates the checkout.
-Merge cleanup requires a merged pull request whose commits are included in the remote default
-branch. A squash or rebase merge on GitHub also counts when the pull request targeted the default
-branch and the worktree is still at the pull request's last commit.
-
-Enable **Delete worktrees with deleted threads** to remove safe worktrees after their last
-thread is deleted, including archived threads and worktrees left by earlier deletions. The
-server waits for sessions and terminals to stop and retries skipped worktrees after restart.
-Existing prompts for deleting a worktree manually remain available when this policy is off.
-
-Choose **Delete now** to run the enabled rules immediately. The latest results show which
-worktrees were removed or kept and why, plus any failures.
-Results also list folders in the worktree folder that no thread uses, with their sizes; cleanup never removes them, so remove them manually if you want.
-
-The inactive retention period also applies to the folders of
-[threads without a project](./thread-sidebar.md#start-without-a-project). Those folders are not
-Git repositories, so their files are deleted with them and cannot be recovered; the thread stays,
-and its next turn starts in a new, empty folder. A folder is kept when it has a Git repository
-anywhere inside it or when its thread has an enabled scheduled task. Every file in such a folder
-counts as untracked, so only **Edited tracked files** removes a folder that holds anything other
-than `node_modules`; the other two rules remove only empty folders. Folders that no thread uses
-are listed here too.
-
-Browser captures and rotated logs have separate retention periods. Expired capture links stop
-working. Current logs, message attachments, and browser profiles are kept.
+Deleting a worktree from **Settings → Storage** only removes managed linked Git worktrees that have
+no uncommitted changes, open terminals, or active sessions. Branches and thread history stay;
+starting another turn recreates the checkout. Chat data (conversation database, uploaded
+attachments, and no-project thread folders) and current logs are kept protected from bulk deletion;
+active no-project thread folders link directly to their thread so you can review or manage their
+files in place.
 
 ## Project icons
 

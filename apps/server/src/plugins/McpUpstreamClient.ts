@@ -8,6 +8,7 @@ import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -819,22 +820,27 @@ export const connectStdioUpstreamMcp = Effect.fn("McpUpstreamClient.connectStdio
   let nextId = 1;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
+  const outgoing = yield* Queue.unbounded<Uint8Array>();
+  const stdinError = yield* Ref.make<PluginError | null>(null);
 
   const writeLine = Effect.fn("McpUpstreamClient.stdioWriteLine")(function* (
     payload: unknown,
   ): Effect.fn.Return<void, PluginError> {
+    const existingError = yield* Ref.get(stdinError);
+    if (existingError !== null) {
+      return yield* existingError;
+    }
     const encoded = encoder.encode(`${JSON.stringify(payload)}\n`);
-    yield* Stream.make(encoded).pipe(
-      Stream.run(handle.stdin),
-      Effect.mapError(
-        (cause) =>
-          new PluginError({
-            code: "transport_error",
-            message: `Failed writing to stdio MCP server '${options.command}'.`,
-            cause,
-          }),
-      ),
-    );
+    const accepted = yield* Queue.offer(outgoing, encoded);
+    if (!accepted) {
+      const failure =
+        (yield* Ref.get(stdinError)) ??
+        new PluginError({
+          code: "transport_error",
+          message: `Failed writing to stdio MCP server '${options.command}'.`,
+        });
+      return yield* failure;
+    }
   });
 
   const stderrLines = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -906,6 +912,7 @@ export const connectStdioUpstreamMcp = Effect.fn("McpUpstreamClient.connectStdio
         for (const deferred of waiters.values()) {
           yield* Deferred.fail(deferred, failure).pipe(Effect.ignore);
         }
+        yield* Queue.shutdown(outgoing).pipe(Effect.ignore);
         if (options.onClosed) {
           yield* options.onClosed().pipe(Effect.ignore);
         }
@@ -914,10 +921,39 @@ export const connectStdioUpstreamMcp = Effect.fn("McpUpstreamClient.connectStdio
     Effect.forkScoped,
   );
 
+  // Keep stdin open across requests; Stream.make(...).pipe(Stream.run(handle.stdin)) closes stdin after the first line.
+  const stdinFiber = yield* Stream.fromQueue(outgoing).pipe(
+    Stream.run(handle.stdin),
+    Effect.catchCause((cause) =>
+      Effect.gen(function* () {
+        const failure = new PluginError({
+          code: "transport_error",
+          message: `Failed writing to stdio MCP server '${options.command}'.`,
+          cause: Cause.squash(cause),
+        });
+        yield* Ref.update(stdinError, (existing) => existing ?? failure);
+        yield* Queue.shutdown(outgoing).pipe(Effect.ignore);
+        const waiters = yield* Ref.getAndSet(pending, new Map());
+        for (const deferred of waiters.values()) {
+          yield* Deferred.fail(deferred, failure).pipe(Effect.ignore);
+        }
+      }),
+    ),
+    Effect.forkScoped,
+  );
+
   yield* Effect.addFinalizer(() =>
-    Effect.all([Fiber.interrupt(stdoutFiber), Fiber.interrupt(stderrFiber)], {
-      concurrency: "unbounded",
-    }).pipe(Effect.ignore),
+    Queue.shutdown(outgoing).pipe(
+      Effect.ignore,
+      Effect.andThen(
+        Effect.all(
+          [Fiber.interrupt(stdinFiber), Fiber.interrupt(stdoutFiber), Fiber.interrupt(stderrFiber)],
+          {
+            concurrency: "unbounded",
+          },
+        ).pipe(Effect.ignore),
+      ),
+    ),
   );
 
   const rpcCall = Effect.fn("McpUpstreamClient.stdioRpcCall")(function* (

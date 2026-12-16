@@ -154,8 +154,11 @@ describe("command permissions", () => {
   );
 
   it.effect.each([
-    { method: WS_METHODS.serverRunStorageCleanup, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.serverCleanStorage, scope: AuthSettingsWriteScope },
     { method: WS_METHODS.serverReclaimDatabaseSpace, scope: AuthEnvironmentMaintainScope },
+    { method: WS_METHODS.migrationEstimate, scope: AuthEnvironmentMaintainScope },
+    { method: WS_METHODS.migrationInitUpload, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.migrationPreflightImport, scope: AuthSettingsWriteScope },
     { method: WS_METHODS.botsUpsert, scope: AuthSettingsWriteScope },
     { method: WS_METHODS.botsDelete, scope: AuthSettingsWriteScope },
     { method: WS_METHODS.botsChannelsUpsert, scope: AuthSettingsWriteScope },
@@ -613,5 +616,69 @@ it.effect("rejects protected unary and streamed RPCs outside a guarded command",
     }).pipe(Stream.runDrain, Effect.provideService(EnvironmentSupervisor, supervisor), Effect.flip);
     expect(streamed._tag).toBe("EnvironmentAuthorizationError");
     expect(writes).toBe(0);
+  }),
+);
+
+it.effect("enforces stacked scopes for migration export and import based on credentials", () =>
+  Effect.gen(function* () {
+    const registry = yield* setup;
+    const exportCmd = createCommandPermissions(runtime, WS_METHODS.migrationCreateExport);
+    const importCmd = createCommandPermissions(runtime, WS_METHODS.migrationExecuteImport);
+
+    const exportPlain = {
+      includeAttachments: true,
+      includeManagedWorkspaces: true,
+      includeCredentials: false,
+    };
+    const exportSecrets = { ...exportPlain, includeCredentials: true, passphrase: "secret" };
+    const importPlain = { uploadId: "u1", includeCredentials: false };
+    const importSecrets = { uploadId: "u1", includeCredentials: true };
+    const importImplicitSecrets = { uploadId: "u1", passphrase: "secret" };
+
+    const setScopes = (scopes: ReadonlyArray<NonNullable<AuthSessionState["scopes"]>[number]>) =>
+      registry.set(
+        sessions(env),
+        AsyncResult.success({
+          ...grant(false),
+          scopes: [...scopes],
+          permissions: [...scopes],
+        }),
+      );
+
+    // Maintain alone permits plain export, denies credential export and all imports.
+    setScopes([AuthEnvironmentMaintainScope]);
+    expect(registry.get(exportCmd.permissionAtom(env, exportPlain))).toBe(true);
+    yield* exportCmd.authorize(registry, env, exportPlain);
+    expect(registry.get(exportCmd.permissionAtom(env, exportSecrets))).toBe(false);
+    expect(
+      (yield* exportCmd.authorize(registry, env, exportSecrets).pipe(Effect.flip))
+        .requiredPermission,
+    ).toBe(AuthProvidersManageScope);
+    expect(registry.get(importCmd.permissionAtom(env, importPlain))).toBe(false);
+
+    // Maintain + ProvidersManage permits credential export.
+    setScopes([AuthEnvironmentMaintainScope, AuthProvidersManageScope]);
+    expect(registry.get(exportCmd.permissionAtom(env, exportSecrets))).toBe(true);
+    yield* exportCmd.authorize(registry, env, exportSecrets);
+
+    // SettingsWrite alone permits plain import, denies credential import (explicit or implicit via passphrase).
+    setScopes([AuthSettingsWriteScope]);
+    expect(registry.get(importCmd.permissionAtom(env, importPlain))).toBe(true);
+    yield* importCmd.authorize(registry, env, importPlain);
+    expect(registry.get(importCmd.permissionAtom(env, importSecrets))).toBe(false);
+    expect(
+      (yield* importCmd.authorize(registry, env, importSecrets).pipe(Effect.flip))
+        .requiredPermission,
+    ).toBe(AuthProvidersManageScope);
+    expect(registry.get(importCmd.permissionAtom(env, importImplicitSecrets))).toBe(false);
+    expect(
+      (yield* importCmd.authorize(registry, env, importImplicitSecrets).pipe(Effect.flip))
+        .requiredPermission,
+    ).toBe(AuthProvidersManageScope);
+
+    // SettingsWrite + ProvidersManage permits credential import.
+    setScopes([AuthSettingsWriteScope, AuthProvidersManageScope]);
+    expect(registry.get(importCmd.permissionAtom(env, importSecrets))).toBe(true);
+    yield* importCmd.authorize(registry, env, importSecrets);
   }),
 );

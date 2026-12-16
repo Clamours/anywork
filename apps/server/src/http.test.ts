@@ -11,12 +11,20 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
 import * as References from "effect/References";
+import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
-import { HttpClient, HttpClientRequest, HttpRouter, HttpServerResponse } from "effect/http";
+import {
+  HttpBody,
+  HttpClient,
+  HttpClientRequest,
+  HttpRouter,
+  HttpServerResponse,
+} from "effect/http";
 import { ASSET_ROUTE_PREFIX } from "./assets/AssetAccess.ts";
 import { ATTACHMENT_UPLOAD_ROUTE_PREFIX } from "./assets/AttachmentUpload.ts";
 import { openMediaFile } from "./assets/MediaFile.ts";
@@ -28,10 +36,17 @@ import {
   injectMcpAppThemeBootstrap,
   MCP_APP_MAX_HTML_BYTES,
 } from "@t3tools/shared/mcpApp";
-import { ORCHESTRATION_PROTOCOL_HEADER } from "@t3tools/contracts";
+import {
+  DATA_MIGRATION_DOWNLOAD_ROUTE_PREFIX,
+  DATA_MIGRATION_UPLOAD_ROUTE_PREFIX,
+  MigrationError,
+  ORCHESTRATION_PROTOCOL_HEADER,
+} from "@t3tools/contracts";
 import { FILE_PREVIEW_SCROLL_SCRIPT } from "@t3tools/shared/htmlRender";
 
 import * as ServerConfig from "./config.ts";
+import { browserApiCorsAllowedMethods } from "./httpCors.ts";
+import * as DataMigrationService from "./migration/DataMigrationService.ts";
 
 import { assetResponseHeaders, assetFileResponse, downloadContentDisposition } from "./http.ts";
 import * as ServerHttp from "./http.ts";
@@ -212,6 +227,16 @@ describe("untraced requests", () => {
             HttpServerResponse.empty(),
           );
           yield* router.add("POST", `${WEBHOOK_ROUTE_PREFIX}/*`, HttpServerResponse.empty());
+          yield* router.add(
+            "GET",
+            `${DATA_MIGRATION_DOWNLOAD_ROUTE_PREFIX}/*`,
+            HttpServerResponse.empty(),
+          );
+          yield* router.add(
+            "PUT",
+            `${DATA_MIGRATION_UPLOAD_ROUTE_PREFIX}/*`,
+            HttpServerResponse.empty(),
+          );
           yield* router.add("GET", "/api/environment", HttpServerResponse.empty());
         }),
       ).pipe(Layer.provide(ServerHttp.layerUnloggedSignedRequests));
@@ -232,6 +257,8 @@ describe("untraced requests", () => {
         HttpClientRequest.post(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/payload.signature`),
         HttpClientRequest.post(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/payload.signature?v=1`),
         HttpClientRequest.post(`${WEBHOOK_ROUTE_PREFIX}/task-1/webhook-token`),
+        HttpClientRequest.get(`${DATA_MIGRATION_DOWNLOAD_ROUTE_PREFIX}/secret-download-token`),
+        HttpClientRequest.put(`${DATA_MIGRATION_UPLOAD_ROUTE_PREFIX}/secret-upload-id/0`),
         HttpClientRequest.head(`${ASSET_ROUTE_PREFIX}/payload.signature/image.png`),
       ]) {
         expect((yield* client.execute(request)).status).toBe(204);
@@ -946,4 +973,145 @@ describe("downloadContentDisposition", () => {
       `attachment; filename="bad_name.pdf"; filename*=UTF-8''bad%EF%BF%BDname.pdf`,
     );
   });
+});
+
+describe("migration HTTP routes", () => {
+  it.effect("serves download tickets with no-store + Range and streams chunked PUT uploads", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mig-http-" });
+      const archivePath = path.join(dir, "sample.anywork-backup");
+      const payload = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x11, 0x22, 0x33, 0x44]);
+      yield* fs.writeFile(archivePath, payload);
+
+      const receivedChunks: Array<{ uploadId: string; chunkIndex: number; bytes: Uint8Array }> = [];
+
+      const stubMigration = Layer.succeed(DataMigrationService.DataMigrationService, {
+        estimate: () => Effect.die("unused"),
+        createExport: () => Effect.die("unused"),
+        exportToFile: () => Effect.die("unused"),
+        resolveDownloadTicket: (token) =>
+          Effect.succeed(
+            token === "valid-token"
+              ? Option.some({
+                  filePath: archivePath,
+                  fileName: "sample.anywork-backup",
+                  bytes: payload.byteLength,
+                })
+              : Option.none(),
+          ),
+        initUpload: () => Effect.die("unused"),
+        receiveUploadChunk: ({ uploadId, chunkIndex, bodyStream }) =>
+          Effect.gen(function* () {
+            if (uploadId !== "upload-1") {
+              return yield* new MigrationError({
+                code: "not_found",
+                detail: "Unknown upload session.",
+              });
+            }
+            const parts = yield* bodyStream.pipe(
+              Stream.mapError(
+                () =>
+                  new MigrationError({
+                    code: "internal_error",
+                    detail: "Failed reading stream.",
+                  }),
+              ),
+              Stream.runCollect,
+            );
+            const total = parts.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+            const merged = new Uint8Array(total);
+            let offset = 0;
+            for (const chunk of parts) {
+              merged.set(chunk, offset);
+              offset += chunk.byteLength;
+            }
+            receivedChunks.push({ uploadId, chunkIndex, bytes: merged });
+            return {
+              ok: true as const,
+              receivedChunks: 1,
+              totalChunks: 1,
+              assembled: true,
+            };
+          }),
+        preflightImport: () => Effect.die("unused"),
+        preflightArchiveFile: () => Effect.die("unused"),
+        executeImport: () => Effect.die("unused"),
+        executeArchiveImport: () => Effect.die("unused"),
+      });
+
+      const layerApp = Layer.merge(
+        ServerHttp.layerMigrationDownloadRoute,
+        ServerHttp.layerMigrationUploadRoute,
+      ).pipe(Layer.provideMerge(NodeHttpPlatform.layer));
+
+      const services = yield* Layer.build(
+        HttpRouter.serve(layerApp, { disableListenLog: true, disableLogger: true }).pipe(
+          Layer.provideMerge(stubMigration),
+          Layer.provideMerge(Layer.succeed(FileSystem.FileSystem, fs)),
+          Layer.provideMerge(NodeHttpServer.layerTest),
+        ),
+      );
+      const client = Context.get(services, HttpClient.HttpClient);
+
+      expect(browserApiCorsAllowedMethods).toContain("PUT");
+
+      const fullDownload = yield* client.execute(
+        HttpClientRequest.get(`${DATA_MIGRATION_DOWNLOAD_ROUTE_PREFIX}/valid-token`),
+      );
+      expect(fullDownload.status).toBe(200);
+      expect(fullDownload.headers["cache-control"]).toBe("private, no-store");
+      expect(fullDownload.headers["content-disposition"]).toBe(
+        'attachment; filename="sample.anywork-backup"',
+      );
+      expect(new Uint8Array(yield* fullDownload.arrayBuffer)).toEqual(payload);
+
+      const rangedDownload = yield* client.execute(
+        HttpClientRequest.get(`${DATA_MIGRATION_DOWNLOAD_ROUTE_PREFIX}/valid-token`, {
+          headers: { range: "bytes=0-3" },
+        }),
+      );
+      expect(rangedDownload.status).toBe(206);
+      expect(rangedDownload.headers["cache-control"]).toBe("private, no-store");
+      expect(rangedDownload.headers["content-range"]).toBe("bytes 0-3/8");
+      expect(new Uint8Array(yield* rangedDownload.arrayBuffer)).toEqual(payload.slice(0, 4));
+
+      const missingDownload = yield* client.execute(
+        HttpClientRequest.get(`${DATA_MIGRATION_DOWNLOAD_ROUTE_PREFIX}/unknown-token`),
+      );
+      expect(missingDownload.status).toBe(404);
+
+      const uploadBody = new Uint8Array([1, 2, 3, 4, 5, 6]);
+      const uploadRes = yield* client.execute(
+        HttpClientRequest.put(`${DATA_MIGRATION_UPLOAD_ROUTE_PREFIX}/upload-1/0`, {
+          body: HttpBody.uint8Array(uploadBody, "application/octet-stream"),
+        }),
+      );
+      expect(uploadRes.status).toBe(200);
+      expect(uploadRes.headers["cache-control"]).toBe("private, no-store");
+      expect(yield* uploadRes.json).toEqual({
+        ok: true,
+        receivedChunks: 1,
+        totalChunks: 1,
+        assembled: true,
+      });
+      expect(receivedChunks).toHaveLength(1);
+      expect(receivedChunks[0]?.bytes).toEqual(uploadBody);
+
+      const badChunkIndex = yield* client.execute(
+        HttpClientRequest.put(`${DATA_MIGRATION_UPLOAD_ROUTE_PREFIX}/upload-1/abc`, {
+          body: HttpBody.uint8Array(uploadBody, "application/octet-stream"),
+        }),
+      );
+      expect(badChunkIndex.status).toBe(400);
+
+      const unknownUpload = yield* client.execute(
+        HttpClientRequest.put(`${DATA_MIGRATION_UPLOAD_ROUTE_PREFIX}/missing/0`, {
+          body: HttpBody.uint8Array(uploadBody, "application/octet-stream"),
+        }),
+      );
+      expect(unknownUpload.status).toBe(404);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

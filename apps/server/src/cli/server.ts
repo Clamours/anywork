@@ -33,7 +33,7 @@ const runServerCommand = Effect.fn("server.runServerCommand")(function* (
     runServer.pipe(Effect.provideService(ServerConfig.ServerConfig, config)),
     awaitServiceLauncherStop().pipe(Effect.andThen(Effect.interrupt)),
   ).pipe(
-    // Settings' Reclaim stops the server; repair once the database is closed, before the restart.
+    // Settings' Reclaim stops the server; run offline work once SQLite is closed, before restart.
     Effect.ensuring(
       DatabaseMaintenance.runRequestedReclaim(config.dbPath).pipe(
         Effect.provide(DatabaseMaintenance.layer),

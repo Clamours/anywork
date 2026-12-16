@@ -48,7 +48,9 @@ Agents install under `tools/<agent-id>/<version>/` inside T3 home. T3 Code verif
 provides one; entries without a checksum retain the Registry's HTTPS distribution guarantee.
 Registry `npx` and `uvx` packages use T3-owned npm prefixes and Python tool directories at the exact
 version published by the Registry. Their commands are available in a new server terminal for
-sign-in and direct use. Removing an agent's last provider instance removes T3-managed binary files
+sign-in and direct use. Older versions of an agent are pruned automatically after a newer version
+installs once no running session uses them, and any remaining old versions can be removed in
+**Settings → Storage**. Removing an agent's last provider instance removes T3-managed binary files
 but keeps package installs. To use an existing local binary, set **Executable override** explicitly.
 
 ## Signing in

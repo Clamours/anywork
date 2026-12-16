@@ -426,6 +426,7 @@ export class PluginManagerService extends Context.Service<
     readonly refreshPackage: (
       input: PluginPackageRefreshInput,
     ) => Effect.Effect<PluginPackageView, PluginError>;
+    readonly resyncFromDisk?: () => Effect.Effect<void>;
   }
 >()("t3/plugins/PluginManagerService") {}
 
@@ -2798,6 +2799,54 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
     yield* scheduleAutoOrganize();
   }
 
+  const resyncFromDisk: NonNullable<PluginManagerService["Service"]["resyncFromDisk"]> = Effect.fn(
+    "PluginManagerService.resyncFromDisk",
+  )(function* () {
+    yield* loadRegistry;
+    invalidateListCaches();
+    const currentRegistry = yield* Ref.get(registryRef);
+    const disabledPersonal = new Set(currentRegistry.disabledPersonalSkills);
+    const personalEntries = yield* fileSystem
+      .readDirectory(personalSkillsRoot)
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+    for (const slug of personalEntries) {
+      if (!SKILL_SLUG_PATTERN.test(slug)) continue;
+      const skillDir = path.join(personalSkillsRoot, slug);
+      const info = yield* fileSystem.lstat(skillDir).pipe(Effect.orElseSucceed(() => undefined));
+      if (info?.type !== "Directory") continue;
+      const activeFile = path.join(skillDir, ACTIVE_SKILL_FILENAME);
+      const hasActive = yield* fileSystem
+        .exists(activeFile)
+        .pipe(Effect.orElseSucceed(() => false));
+      const enabled = hasActive && !disabledPersonal.has(slug);
+      yield* projectSkillToProviders({
+        scope: "personal",
+        isPluginSkill: false,
+        slug,
+        enabled,
+        sourceDir: skillDir,
+      });
+    }
+    for (const pkg of currentRegistry.packages) {
+      if (pkg.scope !== "personal") continue;
+      for (const skill of pkg.skills) {
+        const skillDir = path.join(packagesRoot, pkg.id, "skills", skill.slug);
+        const exists = yield* fileSystem
+          .exists(path.join(skillDir, ACTIVE_SKILL_FILENAME))
+          .pipe(Effect.orElseSucceed(() => false));
+        if (!exists) continue;
+        yield* projectSkillToProviders({
+          scope: "personal",
+          isPluginSkill: true,
+          slug: skill.slug,
+          enabled: pkg.enabled && skill.enabled,
+          sourceDir: skillDir,
+        });
+      }
+    }
+    yield* scheduleProviderSkillsRefresh();
+  });
+
   return PluginManagerService.of({
     listSkills,
     getSkill,
@@ -2810,6 +2859,7 @@ const make = Effect.fn("PluginManagerService.make")(function* (options: PluginMa
     setPackageEnabled,
     deletePackage,
     refreshPackage,
+    resyncFromDisk,
   });
 });
 

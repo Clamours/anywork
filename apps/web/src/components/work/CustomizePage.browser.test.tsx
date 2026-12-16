@@ -418,6 +418,7 @@ vi.mock("../../composerDraftStore", async () => {
 vi.mock("../../state/plugins", () => ({
   pluginsEnvironment: {
     listConnectors: () => connectorsAtom,
+    connectorsLive: () => connectorsAtom,
     listPackages: () => packagesAtom,
     listSkills: () => skillsAtom,
     getSkill: noopCommand,
@@ -425,6 +426,7 @@ vi.mock("../../state/plugins", () => ({
     deleteSkill: noopCommand,
     setSkillEnabled: setSkillEnabledCommand,
     upsertConnector: upsertConnectorCommand,
+    approveConnectorProposal: noopCommand,
     deleteConnector: noopCommand,
     setConnectorEnabled: noopCommand,
     refreshConnectors: noopCommand,

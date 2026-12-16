@@ -1947,7 +1947,7 @@ function ComposerPromptEditorTiptapInner(
             {isEmpty && contextRecords.size === 0 && placeholder ? (
               <div
                 className={cn(
-                  "pointer-events-none absolute inset-0 leading-relaxed text-placeholder",
+                  "pointer-events-none absolute inset-0 select-none leading-relaxed text-placeholder",
                   placeholderClassName,
                 )}
               >

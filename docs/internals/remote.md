@@ -44,16 +44,16 @@ Preflight includes authorization so a route that answers but rejects this
 client never costs a working session; a route that still fails afterwards is
 held back for a cooldown so a flaky network cannot bounce the connection.
 
-A connected server reports the LAN and tailnet addresses it is bound to, and the
-client saves them as learned routes. A learned route reuses the credential of
-the route it was learned over: the T3 Connect access token, which is not bound
-to an origin because each DPoP proof names the URL it signs, or the paired
-bearer token. A paired token only learns a plain HTTP address off the tailnet
-when it was itself paired over plain HTTP, so a token paired over HTTPS never
-starts travelling unencrypted. Learned routes the server stops reporting are
-dropped, which is how a changed LAN address replaces the old one; routes the
-user saved are never touched. The reported addresses are hints like any advertised endpoint, so a
-learned route still has to answer as this environment before it is used.
+A connected server reports its Tailscale addresses (`kind: "tailnet"`, such as its
+Tailscale Serve HTTPS URL or a bound tailnet interface), and the client saves them
+as learned routes. LAN HTTP addresses are not auto-discovered or learned; direct
+LAN transport rides the Iroh peer-to-peer tunnel instead. A learned route reuses the
+credential of the route it was learned over: the T3 Connect access token, which is
+not bound to an origin because each DPoP proof names the URL it signs, or the paired
+bearer token. Learned routes the server stops reporting (including legacy learned LAN
+routes) are dropped; routes the user saved are never touched. The reported addresses
+are hints like any advertised endpoint, so a learned route still has to answer as
+this environment before it is used.
 
 A background service with no configured host is what makes this work for
 headless machines. It listens on every IPv4 interface and closes each

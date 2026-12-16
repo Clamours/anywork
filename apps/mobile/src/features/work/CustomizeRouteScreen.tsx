@@ -353,7 +353,7 @@ function CustomizeEnvironmentBody(props: {
   const spaceRoots = envProjects.map((project) => project.workspaceRoot);
 
   const connectorsQuery = useEnvironmentQuery(
-    pluginsEnvironment.listConnectors({ environmentId, input: {} }),
+    pluginsEnvironment.connectorsLive({ environmentId, input: {} }),
   );
   const packagesQuery = useEnvironmentQuery(
     pluginsEnvironment.listPackages({ environmentId, input: { spaceRoots } }),

@@ -920,7 +920,9 @@ export const make = Effect.gen(function* () {
         if (assertion.iroh === null || assertion.iroh.endpointId === null) {
           return Option.none<AuthorizedRemoteEnvironment>();
         }
-        const directAddrs = (assertion.iroh.lanHints ?? []).filter((hint) =>
+        const directAddrs = [
+          ...new Set([...(assertion.iroh.directAddrs ?? []), ...(assertion.iroh.lanHints ?? [])]),
+        ].filter((hint) =>
           /^(?:\d{1,3}(?:\.\d{1,3}){3}|\[[0-9a-fA-F:]+\]):\d{1,5}$/.test(hint.trim()),
         );
         const forward = yield* p2pGateway.ensureForward({

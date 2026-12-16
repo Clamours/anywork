@@ -58,7 +58,7 @@ const VIRTUAL_INTERFACE =
  */
 const LINUX_CONTAINER_INTERFACE = /^(ve-|vb-|vz-)/;
 
-export const isVirtualInterface = (name: string, platform: NodeJS.Platform): boolean =>
+const isVirtualInterface = (name: string, platform: NodeJS.Platform): boolean =>
   VIRTUAL_INTERFACE.test(name) || (platform === "linux" && LINUX_CONTAINER_INTERFACE.test(name));
 
 /**

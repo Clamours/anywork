@@ -12,7 +12,6 @@ import {
   type ServerSettings,
   type T3ProjectFile,
   type ThreadEnvMode,
-  type WorktreeCleanupRules,
 } from "@t3tools/contracts";
 import { readCustomModelEntries } from "./model.ts";
 import { normalizeProjectPathForComparison } from "./path.ts";
@@ -235,34 +234,4 @@ export function clearProjectSettingsOverrides(
   const next = { ...current };
   for (const key of keys) delete next[key];
   return Object.keys(next).length === 0 ? null : next;
-}
-
-export function resolveWorktreeCleanup(
-  settings: ServerSettings,
-  projectId: ProjectId | null,
-): WorktreeCleanupRules {
-  const policy = resolveProjectSettings(settings, projectId).settings.worktreeCleanup;
-  if (policy?.mode === "custom") return policy.rules;
-  if (policy?.mode === "off")
-    return {
-      worktreeKeepWhen: settings.storageCleanup.worktreeKeepWhen,
-      worktreeAfterDays: null,
-      worktreeOnMerge: false,
-      worktreeOnDelete: false,
-      worktreeUnchanged: false,
-    };
-  const {
-    worktreeKeepWhen,
-    worktreeAfterDays,
-    worktreeOnMerge,
-    worktreeOnDelete,
-    worktreeUnchanged,
-  } = settings.storageCleanup;
-  return {
-    worktreeKeepWhen,
-    worktreeAfterDays,
-    worktreeOnMerge,
-    worktreeOnDelete,
-    worktreeUnchanged,
-  };
 }

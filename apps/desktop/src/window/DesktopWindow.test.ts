@@ -190,7 +190,6 @@ const layerDesktopServerExposure = Layer.succeed(DesktopServerExposure.DesktopSe
     tailscaleServePort: 443,
   }),
   configureFromSettings: () => Effect.die("unexpected configureFromSettings"),
-  setMode: () => Effect.die("unexpected setMode"),
   setTailscaleServeEnabled: () => Effect.die("unexpected setTailscaleServeEnabled"),
   getAdvertisedEndpoints: Effect.die("unexpected getAdvertisedEndpoints"),
 } satisfies DesktopServerExposure.DesktopServerExposure["Service"]);
@@ -279,7 +278,6 @@ function layerTest(input: {
         }
         return { settings: desktopSettings, changed };
       }),
-    setServerExposureMode: () => Effect.die("unexpected server exposure update"),
     setTailscaleServe: () => Effect.die("unexpected Tailscale Serve update"),
     setWslBackendEnabled: () => Effect.die("unexpected WSL backend toggle"),
     setWslDistro: () => Effect.die("unexpected WSL distro change"),
@@ -1533,11 +1531,11 @@ describe("DesktopWindow", () => {
         );
 
         const { template } = yield* Deferred.await(popup);
-        const copyEmail = template.find((item) => item.label === "Copy Email Address");
-        assert.isDefined(
-          copyEmail,
-          `no "Copy Email Address" item in ${JSON.stringify(template.map((item) => item.label ?? item.role ?? item.type))}`,
+        assert.deepEqual(
+          template.map((item) => item.label ?? item.role ?? item.type),
+          ["Copy Email Address"],
         );
+        const copyEmail = template.find((item) => item.label === "Copy Email Address");
         copyEmail?.click?.(
           {} as Electron.MenuItem,
           fakeWindow.window,
@@ -1546,6 +1544,125 @@ describe("DesktopWindow", () => {
         assert.equal(yield* Deferred.await(copied), "restaurant@example.com");
       }).pipe(Effect.provide(layer));
     }),
+  );
+
+  it.effect(
+    "suppresses blank-area context menus in the app window while preserving editable, selection, and guest menus",
+    () =>
+      Effect.gen(function* () {
+        const fakeWindow = makeFakeBrowserWindow();
+        const createCount = yield* Ref.make(0);
+        const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+        const popups: Array<ElectronMenu.ElectronMenuTemplateInput> = [];
+        const layer = layerTest({
+          window: fakeWindow.window,
+          createCount,
+          mainWindow,
+          onPopupTemplate: (input) =>
+            Effect.sync(() => {
+              popups.push(input);
+            }),
+        });
+
+        yield* Effect.gen(function* () {
+          const desktopWindow = yield* DesktopWindow.DesktopWindow;
+          yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+
+          const contextMenu = fakeWindow.webContentsListeners.get("context-menu");
+          const didAttachWebview = fakeWindow.webContentsListeners.get("did-attach-webview");
+          if (!contextMenu || !didAttachWebview) {
+            return yield* Effect.die(
+              "context-menu or did-attach-webview listener was not registered",
+            );
+          }
+
+          // Blank non-editable area in the app window: no menu opens.
+          contextMenu(
+            { preventDefault: vi.fn() },
+            {
+              isEditable: false,
+              linkURL: "",
+              misspelledWord: "",
+              dictionarySuggestions: [],
+              mediaType: "none",
+              selectionText: "",
+              editFlags: { canCut: false, canCopy: false, canPaste: false, canSelectAll: true },
+            },
+          );
+          yield* Effect.promise(() => Promise.resolve());
+          assert.equal(popups.length, 0);
+
+          // Non-editable selected text in the app window: Copy only (no Cut, Paste, or Select All).
+          contextMenu(
+            { preventDefault: vi.fn() },
+            {
+              isEditable: false,
+              linkURL: "",
+              misspelledWord: "",
+              dictionarySuggestions: [],
+              mediaType: "none",
+              selectionText: "selected reply",
+              editFlags: { canCut: false, canCopy: true, canPaste: false, canSelectAll: true },
+            },
+          );
+          yield* Effect.promise(() => Promise.resolve());
+          assert.deepEqual(
+            popups.at(-1)?.template.map((item) => item.role ?? item.type),
+            ["copy"],
+          );
+
+          // Editable input in the app window: full editing actions including Select All.
+          contextMenu(
+            { preventDefault: vi.fn() },
+            {
+              isEditable: true,
+              linkURL: "",
+              misspelledWord: "",
+              dictionarySuggestions: [],
+              mediaType: "none",
+              selectionText: "",
+              editFlags: { canCut: false, canCopy: false, canPaste: true, canSelectAll: true },
+            },
+          );
+          yield* Effect.promise(() => Promise.resolve());
+          assert.deepEqual(
+            popups.at(-1)?.template.map((item) => item.role ?? item.type),
+            ["cut", "copy", "paste", "selectAll"],
+          );
+
+          // Attached preview webview guest: Select All stays available for the isolated webpage.
+          const guestListeners = new Map<string, (...args: readonly unknown[]) => void>();
+          const guestContents = {
+            focus: vi.fn(),
+            isDestroyed: vi.fn(() => false),
+            on: vi.fn((eventName: string, listener: (...args: readonly unknown[]) => void) => {
+              guestListeners.set(eventName, listener);
+            }),
+          };
+          didAttachWebview({}, guestContents);
+          const guestContextMenu = guestListeners.get("context-menu");
+          if (!guestContextMenu) {
+            return yield* Effect.die("guest context-menu listener was not registered");
+          }
+          guestContextMenu(
+            { preventDefault: vi.fn() },
+            {
+              isEditable: false,
+              linkURL: "",
+              misspelledWord: "",
+              dictionarySuggestions: [],
+              mediaType: "none",
+              selectionText: "",
+              editFlags: { canCut: false, canCopy: false, canPaste: false, canSelectAll: true },
+            },
+          );
+          yield* Effect.promise(() => Promise.resolve());
+          assert.deepEqual(
+            popups.at(-1)?.template.map((item) => item.role ?? item.type),
+            ["selectAll"],
+          );
+        }).pipe(Effect.provide(layer));
+      }),
   );
 
   it.effect(

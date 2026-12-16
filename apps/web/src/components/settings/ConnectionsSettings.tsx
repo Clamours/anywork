@@ -19,7 +19,6 @@ import {
   type AuthPairingLink,
   type AuthPairingCredentialResult,
   type AdvertisedEndpoint,
-  type DesktopServerExposureState,
   type DesktopWslState,
   EnvironmentId,
   resolveEnvironmentMachineKind,
@@ -35,7 +34,6 @@ import {
   applyWslEnableSelection,
   connectDeviceName,
   isWslSettingsRowVisible,
-  missingTailscaleEndpointDescription,
   resolveLocalVersionStatusLabel,
   resolveTailscaleServeBaseUrl,
 } from "./ConnectionsSettings.logic";
@@ -80,7 +78,6 @@ import { Button } from "../ui/button";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { type ServerClientSessionRecord } from "~/environments/primary";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
-import { useUiStateStore } from "~/uiStateStore";
 import {
   resolveServerConfigVersionMismatch,
   resolveServerSelfUpdateCapability,
@@ -125,17 +122,9 @@ import {
   sortDesktopClientSessions,
   toDesktopPairingLinkRecord,
   toDesktopClientSessionRecord,
-  selectPairingEndpoint,
-  isServerNetworkAccessible,
   isTailscaleHttpsEndpoint,
-  endpointDefaultPreferenceKey,
 } from "./ConnectionsSettings.logic";
-import {
-  AdvertisedEndpointListRow,
-  AuthorizedClientsHeaderAction,
-  NetworkAccessDescription,
-  PairingClientsList,
-} from "./AuthorizedClientsSettings";
+import { AuthorizedClientsHeaderAction, PairingClientsList } from "./AuthorizedClientsSettings";
 import { ITEM_ROW_CLASSNAME } from "./itemRows";
 import {
   CloudLinkRow,
@@ -273,14 +262,13 @@ function ConnectionsSettingsContent({
   });
   const primaryEnvironmentId = primaryEnvironment?.environmentId ?? null;
   const accessEnvironment = useEnvironment(accessEnvironmentId);
-  // Desktop network, Tailscale, and WSL controls change the backend this app spawned.
+  // Desktop Tailscale and WSL controls change the backend this app spawned.
   const isPrimaryAccess =
     accessEnvironmentId !== null && accessEnvironmentId === primaryEnvironmentId;
   const accessSessionState = useEnvironmentSessionState(accessEnvironmentId);
   const currentSessionScopes = accessSessionState.data?.authenticated
     ? (accessSessionState.data.permissions ?? accessSessionState.data.scopes ?? null)
     : null;
-  const currentAuthPolicy = desktopBridge ? null : (accessSessionState.data?.auth.policy ?? null);
   const savedEnvironments = environments.filter(
     (environment) => environment.entry.target._tag !== "PrimaryConnectionTarget",
   );
@@ -358,7 +346,6 @@ function ConnectionsSettingsContent({
   };
   const [removingSavedEnvironmentId, setRemovingSavedEnvironmentId] =
     useState<EnvironmentId | null>(null);
-  const [isUpdatingDesktopServerExposure, setIsUpdatingDesktopServerExposure] = useState(false);
   const [isUpdatingTailscaleServe, setIsUpdatingTailscaleServe] = useState(false);
   const [isUpdatingWslBackend, setIsUpdatingWslBackend] = useState(false);
   const [desktopWslMutationError, setDesktopWslMutationError] = useState<string | null>(null);
@@ -375,9 +362,6 @@ function ConnectionsSettingsContent({
   const [tailscaleServePortInput, setTailscaleServePortInput] = useState(
     String(DEFAULT_TAILSCALE_SERVE_PORT),
   );
-  const [pendingDesktopServerExposureMode, setPendingDesktopServerExposureMode] = useState<
-    DesktopServerExposureState["mode"] | null
-  >(null);
   const primaryServerConfig = primaryEnvironment?.serverConfig ?? null;
   // Turning remote access off stays possible; only the way in is managed.
   const remoteClientsDenial = managedCapabilityDenial(
@@ -388,13 +372,6 @@ function ConnectionsSettingsContent({
   const primaryVersionMismatch = resolveServerConfigVersionMismatch(primaryServerConfig, m);
   const primaryServerUpdateState = useAtomValue(
     serverEnvironment.updateStateAtom(primaryEnvironmentId),
-  );
-  const [isAdvertisedEndpointListExpanded, setIsAdvertisedEndpointListExpanded] = useState(false);
-  const defaultAdvertisedEndpointKey = useUiStateStore(
-    (state) => state.defaultAdvertisedEndpointKey,
-  );
-  const setDefaultAdvertisedEndpointKey = useUiStateStore(
-    (state) => state.setDefaultAdvertisedEndpointKey,
   );
   const canReadAccess = useEnvironmentScope(accessEnvironmentId, AuthAccessReadScope);
   const canWriteAccess = useEnvironmentScope(accessEnvironmentId, AuthAccessWriteScope);
@@ -457,12 +434,6 @@ function ConnectionsSettingsContent({
       ),
     );
   })();
-  const isLocalBackendNetworkAccessible = desktopBridge
-    ? desktopServerExposureState?.mode === "network-accessible"
-    : isServerNetworkAccessible({
-        authPolicy: currentAuthPolicy,
-        directEndpoints: accessEnvironment?.serverConfig?.directEndpoints,
-      });
   const trimmedTailscaleServePortInput = tailscaleServePortInput.trim();
   const parsedTailscaleServePort = Number(trimmedTailscaleServePortInput);
   const isTailscaleServePortValid =
@@ -476,44 +447,6 @@ function ConnectionsSettingsContent({
     parsedTailscaleServePort,
     isTailscaleServePortValid,
   );
-
-  const handleDesktopServerExposureChange = async (checked: boolean) => {
-    if (
-      !desktopBridge ||
-      primaryEnvironmentId === null ||
-      !readEnvironmentScope(primaryEnvironmentId, AuthEnvironmentMaintainScope)
-    )
-      return;
-    setIsUpdatingDesktopServerExposure(true);
-    setDesktopServerExposureMutationError(null);
-    try {
-      await desktopBridge.setServerExposureMode(checked ? "network-accessible" : "local-only");
-      refreshDesktopNetworkAccessState();
-      setPendingDesktopServerExposureMode(null);
-      setIsUpdatingDesktopServerExposure(false);
-    } catch (error) {
-      const message =
-        error instanceof Error
-          ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
-          : gt("Failed to update network exposure.");
-      setPendingDesktopServerExposureMode(null);
-      setDesktopServerExposureMutationError(message);
-      toastManager.add(
-        stackedThreadToast({
-          type: "error",
-          title: gt("Could not update network access"),
-          description: message,
-        }),
-      );
-      setIsUpdatingDesktopServerExposure(false);
-    }
-  };
-
-  const handleConfirmDesktopServerExposureChange = () => {
-    if (pendingDesktopServerExposureMode === null) return;
-    const checked = pendingDesktopServerExposureMode === "network-accessible";
-    void handleDesktopServerExposureChange(checked);
-  };
 
   const handleConfirmTailscaleServeSetup = async () => {
     if (
@@ -806,56 +739,10 @@ function ConnectionsSettingsContent({
     }
   };
   const tailscaleHttpsEndpoint = desktopAdvertisedEndpoints.find(isTailscaleHttpsEndpoint) ?? null;
-  const visibleDesktopNetworkAdvertisedEndpoints = isLocalBackendNetworkAccessible
-    ? desktopAdvertisedEndpoints.filter((endpoint) => !isTailscaleHttpsEndpoint(endpoint))
-    : [];
-  const visibleDesktopAdvertisedEndpoints = tailscaleHttpsEndpoint
-    ? [...visibleDesktopNetworkAdvertisedEndpoints, tailscaleHttpsEndpoint]
-    : visibleDesktopNetworkAdvertisedEndpoints;
-  const defaultDesktopNetworkAdvertisedEndpoint = selectPairingEndpoint(
-    visibleDesktopNetworkAdvertisedEndpoints,
-    defaultAdvertisedEndpointKey,
+  const visibleDesktopAdvertisedEndpoints = desktopAdvertisedEndpoints.filter(
+    (endpoint) => endpoint.reachability !== "loopback",
   );
-  const defaultDesktopAdvertisedEndpoint =
-    defaultDesktopNetworkAdvertisedEndpoint ??
-    selectPairingEndpoint(
-      tailscaleHttpsEndpoint ? [tailscaleHttpsEndpoint] : [],
-      defaultAdvertisedEndpointKey,
-    );
-  const defaultDesktopAdvertisedEndpointKey = defaultDesktopAdvertisedEndpoint
-    ? endpointDefaultPreferenceKey(defaultDesktopAdvertisedEndpoint)
-    : null;
-  const handleSetDefaultAdvertisedEndpoint = (endpoint: AdvertisedEndpoint) => {
-    setDefaultAdvertisedEndpointKey(endpointDefaultPreferenceKey(endpoint));
-  };
 
-  const renderNetworkAccessToggle = () => (
-    <Switch
-      checked={desktopServerExposureState?.mode === "network-accessible"}
-      disabled={!desktopServerExposureState || isUpdatingDesktopServerExposure}
-      onCheckedChange={(checked) => {
-        setPendingDesktopServerExposureMode(checked ? "network-accessible" : "local-only");
-      }}
-      aria-label={gt("Enable network access")}
-    />
-  );
-  const renderEndpointRows = () =>
-    isAdvertisedEndpointListExpanded
-      ? visibleDesktopNetworkAdvertisedEndpoints.map((endpoint) => {
-          const endpointKey = endpointDefaultPreferenceKey(endpoint);
-          return (
-            <AdvertisedEndpointListRow
-              key={endpoint.id}
-              endpoint={endpoint}
-              isDefault={endpointKey === defaultDesktopAdvertisedEndpointKey}
-              onSetDefault={handleSetDefaultAdvertisedEndpoint}
-              onSetupTailscaleServe={handleStartTailscaleServeSetup}
-              onDisableTailscaleServe={handleStartTailscaleServeDisable}
-              isUpdatingTailscaleServe={isUpdatingTailscaleServe}
-            />
-          );
-        })
-      : null;
   const applyWslSettingChange = async (apply: () => Promise<DesktopWslState>) => {
     if (
       !desktopBridge ||
@@ -1115,7 +1002,12 @@ function ConnectionsSettingsContent({
           ? tailscaleHttpsEndpoint.status === "available"
             ? tailscaleHttpsEndpoint.httpBaseUrl
             : gt("Use Tailscale Serve to expose this backend through a MagicDNS HTTPS URL.")
-          : missingTailscaleEndpointDescription(desktopServerExposureState, m)
+          : gt("Start Tailscale to set up HTTPS access through MagicDNS.")
+      }
+      status={
+        desktopServerExposureError ? (
+          <span className="block text-destructive">{desktopServerExposureError}</span>
+        ) : null
       }
       control={
         tailscaleHttpsEndpoint ? (
@@ -1145,9 +1037,7 @@ function ConnectionsSettingsContent({
   ) => (
     <PairingClientsList
       servedByEnvironment={isPrimaryAccess}
-      endpointUrl={desktopServerExposureState?.endpointUrl}
       endpoints={visibleDesktopAdvertisedEndpoints}
-      defaultEndpointKey={defaultDesktopAdvertisedEndpointKey}
       isLoading={isLoadingDesktopAccessManagement}
       pairingLinks={pairingLinks}
       createdPairingCredentials={createdPairingCredentials}
@@ -1170,83 +1060,6 @@ function ConnectionsSettingsContent({
       {renderPairingClientsList(visibleDesktopPairingLinks, desktopClientSessions)}
     </>
   );
-  const renderNetworkAccessRow = () => (
-    <SettingsRow
-      title={searchableSetting("network-access").title}
-      description={
-        isLocalBackendNetworkAccessible ? (
-          <NetworkAccessDescription
-            endpoint={defaultDesktopNetworkAdvertisedEndpoint}
-            hiddenEndpointCount={Math.max(visibleDesktopNetworkAdvertisedEndpoints.length - 1, 0)}
-            expanded={isAdvertisedEndpointListExpanded}
-            onToggleExpanded={() => setIsAdvertisedEndpointListExpanded((expanded) => !expanded)}
-            fallback={
-              desktopServerExposureState?.endpointUrl
-                ? gt("Reachable at {url}", { url: desktopServerExposureState.endpointUrl })
-                : desktopServerExposureState?.advertisedHost
-                  ? gt("Exposed on all interfaces. Pairing links use {host}.", {
-                      host: desktopServerExposureState.advertisedHost,
-                    })
-                  : gt("Exposed on all interfaces.")
-            }
-          />
-        ) : desktopServerExposureState ? (
-          gt("Limited to this machine.")
-        ) : (
-          gt("Loading…")
-        )
-      }
-      status={
-        desktopServerExposureError ? (
-          <span className="block text-destructive">{desktopServerExposureError}</span>
-        ) : null
-      }
-      control={renderNetworkAccessToggle()}
-      managed={isLocalBackendNetworkAccessible ? undefined : remoteClientsDenial}
-    />
-  );
-  const renderDisabledNetworkAccessRow = () => (
-    <SettingsRow
-      title={searchableSetting("network-access").title}
-      description={
-        desktopBridge
-          ? gt("This connection cannot view or change network exposure.")
-          : isLocalBackendNetworkAccessible
-            ? gt(
-                "Remote access is already configured. Change network exposure where the server starts.",
-              )
-            : currentAuthPolicy === "loopback-browser"
-              ? gt(
-                  "Only this machine can connect. Restart with a non-loopback host for remote pairing.",
-                )
-              : gt("Network exposure information is unavailable.")
-      }
-      control={
-        !desktopBridge &&
-        (currentAuthPolicy === "remote-reachable" || currentAuthPolicy === "loopback-browser") ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <span className="inline-flex">
-                  <Switch
-                    checked={isLocalBackendNetworkAccessible}
-                    disabled
-                    aria-label={gt("Enable network access")}
-                  />
-                </span>
-              }
-            />
-            <TooltipPopup side="top">
-              <T>
-                Network exposure changes restart the backend and must be controlled where the server
-                process is launched.
-              </T>
-            </TooltipPopup>
-          </Tooltip>
-        ) : undefined
-      }
-    />
-  );
 
   const accessServerConfig = accessEnvironment?.serverConfig ?? null;
   const accessPolicy = accessServerConfig?.managedPolicy;
@@ -1256,9 +1069,6 @@ function ConnectionsSettingsContent({
       ? gt("Managed by {organization}.", { organization: accessPolicy.organization })
       : undefined);
   const localAccessSummaryParts: Array<string> = [];
-  if (canManageLocalBackend && isLocalBackendNetworkAccessible) {
-    localAccessSummaryParts.push(gt("Network access on"));
-  }
   if (canManageLocalBackend && desktopBridge && tailscaleHttpsEndpoint?.status === "available") {
     localAccessSummaryParts.push("Tailscale HTTPS");
   }
@@ -1276,7 +1086,7 @@ function ConnectionsSettingsContent({
       ? localAccessSummaryParts.join(" · ")
       : gt("This machine only");
   const hasLocalAdvancedAccess =
-    canManageLocalBackend ||
+    (canManageLocalBackend && Boolean(desktopBridge)) ||
     Boolean(accessServerConfig?.environment.capabilities.previewTunnelSetting) ||
     accessEnvironment !== null;
   const cloudConfigured = hasCloudPublicConfig();
@@ -1415,13 +1225,9 @@ function ConnectionsSettingsContent({
             >
               {canManageLocalBackend && desktopBridge ? (
                 <>
-                  {renderNetworkAccessRow()}
-                  {renderEndpointRows()}
                   {renderTailscaleRow()}
                   {renderWslRow()}
                 </>
-              ) : canManageLocalBackend ? (
-                renderDisabledNetworkAccessRow()
               ) : null}
               {accessServerConfig?.environment.capabilities.previewTunnelSetting ? (
                 <SettingsRow
@@ -1516,60 +1322,6 @@ function ConnectionsSettingsContent({
             onClose={() => setPendingConnectRevoke(null)}
             requireApproval={requireConnectApproval}
           />
-          <AlertDialog
-            open={pendingDesktopServerExposureMode !== null && canManageLocalBackend}
-            onOpenChange={(open) => {
-              if (!open && !isUpdatingDesktopServerExposure)
-                setPendingDesktopServerExposureMode(null);
-            }}
-          >
-            <AlertDialogPopup>
-              <AlertDialogHeader>
-                <AlertDialogTitle>
-                  {pendingDesktopServerExposureMode === "network-accessible"
-                    ? gt("Enable network access?")
-                    : gt("Disable network access?")}
-                </AlertDialogTitle>
-                <AlertDialogDescription>
-                  {pendingDesktopServerExposureMode === "network-accessible"
-                    ? gt(
-                        "Let your other devices connect to AnyWork over the network. Pair devices to give them access. AnyWork will restart.",
-                      )
-                    : gt(
-                        "Devices connected over your local network will disconnect. Existing tunnels, such as AnyWork Connect or Tailscale HTTPS, keep working. AnyWork will restart.",
-                      )}
-                </AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogClose
-                  disabled={isUpdatingDesktopServerExposure}
-                  render={<Button variant="outline" disabled={isUpdatingDesktopServerExposure} />}
-                >
-                  <span className="[text-box:trim-both_cap_alphabetic]">
-                    <T>Cancel</T>
-                  </span>
-                </AlertDialogClose>
-                <Button
-                  variant="default"
-                  onClick={handleConfirmDesktopServerExposureChange}
-                  disabled={
-                    !canManageLocalBackend ||
-                    pendingDesktopServerExposureMode === null ||
-                    isUpdatingDesktopServerExposure
-                  }
-                >
-                  {isUpdatingDesktopServerExposure && <Spinner size="sm" />}
-                  <span className="[text-box:trim-both_cap_alphabetic]">
-                    {isUpdatingDesktopServerExposure
-                      ? gt("Restarting…")
-                      : pendingDesktopServerExposureMode === "network-accessible"
-                        ? gt("Restart and enable")
-                        : gt("Restart and disable")}
-                  </span>
-                </Button>
-              </AlertDialogFooter>
-            </AlertDialogPopup>
-          </AlertDialog>
           <AlertDialog
             open={isWslConfirmDialogOpen && canManageLocalBackend}
             onOpenChange={(open) => {

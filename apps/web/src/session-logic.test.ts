@@ -1465,6 +1465,48 @@ describe("HTML renders in the timeline", () => {
     );
   });
 
+  it("extracts completed t3_connector_propose calls into standalone approval card entries", () => {
+    const proposal = {
+      proposalId: "connector:apple-mail",
+      id: "apple-mail",
+      name: "Apple Mail",
+      reason: "Connect locally installed Apple Mail MCP",
+      transport: {
+        kind: "stdio" as const,
+        command: "/opt/homebrew/bin/node",
+        args: ["/opt/homebrew/lib/node_modules/apple-mail-mcp/build/index.js"],
+      },
+    };
+    const propose = (
+      status: OrchestrationV2TurnItem["status"],
+      output?: unknown,
+    ): OrchestrationV2TurnItem => ({
+      ...base("connector-propose-1", 2),
+      status,
+      type: "dynamic_tool",
+      toolName: "mcp__t3-code__t3_connector_propose",
+      input: { name: proposal.name, transport: proposal.transport },
+      ...(output === undefined ? {} : { output }),
+    });
+    const entries = turn(
+      propose("completed", { structuredContent: { connectorProposal: proposal }, content: [] }),
+    );
+    expect(entries.find((entry) => entry.kind === "connector-proposal")).toMatchObject({
+      id: "connector-propose-1",
+      runId,
+      proposal,
+    });
+    expect(rowsFor(entries, false)).toEqual([
+      "message",
+      "turn-fold",
+      "connector-proposal",
+      "message",
+    ]);
+    expect(turn(propose("running")).some((entry) => entry.kind === "connector-proposal")).toBe(
+      false,
+    );
+  });
+
   it("hosts a captured MCP app after its tool row, from any provider's tool", () => {
     const mcpApp = {
       attachmentId: "render-thread-app-html",

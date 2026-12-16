@@ -146,6 +146,7 @@ interface MakeInstanceInput {
     DesktopTelemetryPublisher.DesktopTelemetryPublisher["Service"]
   >;
   readonly pruneRuntimes?: (distro: string | null, runtimeId: string) => Effect.Effect<void>;
+  readonly fileSystemLayer?: Layer.Layer<FileSystem.FileSystem>;
 }
 
 function makeTestInstance(input: MakeInstanceInput) {
@@ -158,9 +159,10 @@ function makeTestInstance(input: MakeInstanceInput) {
     ...input.backendOutputLog,
   };
   const layerServices = Layer.mergeAll(
-    FileSystem.layerNoop({
-      exists: () => Effect.succeed(true),
-    }),
+    input.fileSystemLayer ??
+      FileSystem.layerNoop({
+        exists: () => Effect.succeed(true),
+      }),
     input.spawnerLayer,
     input.httpClientLayer ?? layerHealthyHttpClient,
     Layer.succeed(DesktopObservability.DesktopBackendOutputLogFactory, {

@@ -59,6 +59,7 @@ import {
   isCompactionCommandMessage,
   isOrchestrationV2WorkActive,
   type MessageId,
+  type McpConnectorProposal,
   type OrchestrationV2IdleCompaction,
   type ScheduledTaskProposal,
   type OrchestrationV2ThreadContentChangeEntry,
@@ -74,6 +75,7 @@ import {
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/shell";
 import type { ToolCallVisibility } from "@t3tools/contracts/settings";
 import { resolveT3McpToolDefinition } from "@t3tools/shared/t3McpToolPresentation";
+import { mcpConnectorProposalsEqual } from "@t3tools/shared/connectorProposal";
 import {
   extractPresentedDeliverablesFromToolOutput,
   isPresentFilesToolName,
@@ -226,7 +228,8 @@ export function timelineEntryRunId(entry: TimelineEntry): RunId | null {
     entry.kind === "html-render" ||
     entry.kind === "mcp-app" ||
     entry.kind === "sent-message" ||
-    entry.kind === "scheduled-task-proposal"
+    entry.kind === "scheduled-task-proposal" ||
+    entry.kind === "connector-proposal"
   ) {
     return entry.runId;
   }
@@ -830,6 +833,12 @@ type MessagesTimelineRowContent =
       proposal: ScheduledTaskProposal;
     }
   | {
+      kind: "connector-proposal";
+      id: string;
+      createdAt: string;
+      proposal: McpConnectorProposal;
+    }
+  | {
       kind: "mcp-app";
       id: string;
       createdAt: string;
@@ -1027,6 +1036,7 @@ function deriveSupersededAttemptFolds(
       entry.kind === "mcp-app" ||
       entry.kind === "sent-message" ||
       entry.kind === "scheduled-task-proposal" ||
+      entry.kind === "connector-proposal" ||
       timelineEntryIsPersistentResourceCard(entry) ||
       liveSubagentEntryIds.has(entry.id) ||
       (entry.kind === "work" && entry.entry.itemType === "system_notice")
@@ -1827,7 +1837,8 @@ export function deriveMessagesTimelineRows(
     if (
       (entry.kind === "html-render" ||
         entry.kind === "mcp-app" ||
-        entry.kind === "scheduled-task-proposal") &&
+        entry.kind === "scheduled-task-proposal" ||
+        entry.kind === "connector-proposal") &&
       entry.runId !== null
     ) {
       embeddedResultRunIds.add(entry.runId);
@@ -2492,6 +2503,16 @@ export function deriveMessagesTimelineRows(
       continue;
     }
 
+    if (timelineEntry.kind === "connector-proposal") {
+      nextRows.push({
+        kind: "connector-proposal",
+        id: timelineEntry.id,
+        createdAt: timelineEntry.createdAt,
+        proposal: timelineEntry.proposal,
+      });
+      continue;
+    }
+
     if (timelineEntry.kind === "mcp-app") {
       nextRows.push({
         kind: "mcp-app",
@@ -3119,6 +3140,11 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
     case "scheduled-task-proposal": {
       const bp = b as typeof a;
       return a.createdAt === bp.createdAt && scheduledTaskProposalsEqual(a.proposal, bp.proposal);
+    }
+
+    case "connector-proposal": {
+      const bc = b as typeof a;
+      return a.createdAt === bc.createdAt && mcpConnectorProposalsEqual(a.proposal, bc.proposal);
     }
 
     case "mcp-app": {

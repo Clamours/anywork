@@ -281,6 +281,7 @@ export class ScheduledTaskService extends Context.Service<
   {
     readonly list: () => Effect.Effect<ScheduledTaskListResult, ScheduledTaskError>;
     readonly subscribeList: () => Stream.Stream<ScheduledTaskListResult, ScheduledTaskError>;
+    readonly notifyChanged?: () => Effect.Effect<void>;
     readonly upsert: (
       input: ScheduledTaskUpsertInput,
     ) => Effect.Effect<ScheduledTaskMutationResult, ScheduledTaskError>;
@@ -3198,9 +3199,14 @@ export const layer = Layer.effect(
       } satisfies ScheduledTaskListRunsResult;
     });
 
+    const notifyChangedPublic = Effect.fn("ScheduledTaskService.notifyChanged")(function* () {
+      yield* notifyChanged;
+    });
+
     return ScheduledTaskService.of({
       list,
       subscribeList,
+      notifyChanged: notifyChangedPublic,
       upsert,
       setEnabled,
       delete: deleteTask,

@@ -6,6 +6,7 @@ import { mcpAppFromToolItem } from "@t3tools/shared/toolOutput";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { NodeServices } from "@effect/platform-node";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -13,6 +14,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -1418,4 +1420,56 @@ describe("McpHubService", () => {
       );
     },
   );
+
+  it.effect("streams live connector snapshots through subscribeList when connectors change", () => {
+    const { fetchImpl } = createInMemoryUpstreamFetch();
+    const testLayer = McpHubService.layerWithOptions({ fetchImplementation: fetchImpl }).pipe(
+      Layer.provideMerge(McpOAuthClient.layer),
+      Layer.provideMerge(ServerSecretStore.layer),
+      Layer.provideMerge(
+        ServerConfig.ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-hub-sub-" }),
+      ),
+      Layer.provideMerge(FetchHttpClient.layer),
+      Layer.provideMerge(NodeCrypto.layer),
+      Layer.provideMerge(NodeServices.layer),
+    );
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const hub = yield* McpHubService.McpHubService;
+        const connectorId = decodeConnectorId("live-notion");
+        const subscribed = yield* Deferred.make<void>();
+        const collectedFiber = yield* hub.subscribeList().pipe(
+          Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+          Stream.filter((snapshot) =>
+            snapshot.connectors.some(
+              (connector) => connector.id === connectorId && connector.status === "connected",
+            ),
+          ),
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+
+        yield* Deferred.await(subscribed);
+        yield* hub.upsert({
+          id: connectorId,
+          name: "Live Notion",
+          enabled: true,
+          transport: {
+            kind: "http",
+            url: "https://mcp.notion.com/mcp",
+            authMode: "none",
+            headers: {},
+          },
+        });
+
+        const snapshots = yield* Fiber.join(collectedFiber);
+        expect(snapshots.length).toBe(1);
+        const added = snapshots[0]?.connectors.find((c) => c.id === connectorId);
+        expect(added?.status).toBe("connected");
+        expect(added?.toolCount).toBe(1);
+      }).pipe(Effect.provide(testLayer)),
+    );
+  });
 });

@@ -293,6 +293,8 @@ export function mergeLearnedRoutes(input: {
   const reported = new Map<string, URL>();
   const tailscaleOrigins = new Set<string>();
   for (const endpoint of input.reported) {
+    // Only auto-learn Tailscale routes; LAN discovery is handled by Iroh P2P instead.
+    if (endpoint.kind !== "tailnet") continue;
     let url: URL;
     try {
       url = new URL(endpoint.httpBaseUrl);
@@ -304,7 +306,7 @@ export function mergeLearnedRoutes(input: {
     // A loopback address names whichever device opens it, never the server.
     if (isLocalLoopbackHost(url.hostname)) continue;
     reported.set(url.origin, url);
-    if (endpoint.kind === "tailnet") tailscaleOrigins.add(url.origin);
+    tailscaleOrigins.add(url.origin);
   }
   const normalized = (url: string) => url.replace(/\/+$/, "");
   const known = new Set(

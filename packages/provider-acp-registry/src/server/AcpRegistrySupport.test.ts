@@ -11,11 +11,13 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { SpawnExecutableResolution } from "@t3tools/shared/shell";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -936,6 +938,7 @@ describe("AcpRegistrySupport", () => {
       expect(yield* fileSystem.readFileString(resolved.spawn.command)).toBe(
         "#!/bin/sh\necho 1.2.4\n",
       );
+      expect(yield* fileSystem.exists(`${cacheDir}/tools/example-agent/1.2.3`)).toBe(false);
 
       expect(yield* resolver.uninstallManagedBinary({ agentId: agent.id })).toMatchObject({
         removed: true,
@@ -2224,5 +2227,118 @@ describe("acpRegistryManagedBinaryDirectories", () => {
       });
       expect(missing).toEqual([]);
     }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect(
+    "lists installed versions, protects active leases, ignores dedicated tool dirs, and prunes obsolete versions",
+    () => {
+      const makeBinaryAgent = (version: string) => ({
+        ...makeAgent({
+          binary: {
+            "linux-x86_64": {
+              archive: `https://registry.test/devin-${version}.bin`,
+              cmd: "./bin/devin",
+            },
+          },
+        }),
+        id: "devin",
+        name: "Devin",
+        version,
+      });
+      let agent = makeBinaryAgent("3000.15.14");
+      return Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const cacheDir = yield* fileSystem.makeTempDirectoryScoped({
+          prefix: "t3-acp-registry-prune-",
+        });
+        const toolsDir = path.join(cacheDir, "tools");
+        const instanceId = ProviderInstanceId.make("acp_devin");
+        const resolver = yield* AcpRegistrySupport.makeAcpRegistryCatalog({
+          cacheDir,
+          toolsDir,
+          registryUrl,
+        }).pipe(
+          Effect.provide(
+            TestProviderHost.layer({
+              settings: {
+                ...DEFAULT_SERVER_SETTINGS,
+                providerInstances: {
+                  [instanceId]: {
+                    driver: ProviderDriverKind.make("acpRegistry"),
+                    enabled: true,
+                    config: { source: "registry", agentId: "devin" },
+                  },
+                },
+              },
+            }),
+          ),
+        );
+
+        // Dedicated non-ACP-registry directories inside tools/ must never be listed or deleted.
+        const codexFile = path.join(toolsDir, "codex", "0.1.0", "bin", "codex");
+        yield* fileSystem.makeDirectory(path.dirname(codexFile), { recursive: true });
+        yield* fileSystem.writeFileString(codexFile, "#!/bin/sh\n");
+
+        // Hold an active session lease on 3000.15.14 while upgrading to 3000.17.16.
+        const oldSessionScope = yield* Scope.make();
+        yield* resolver
+          .resolve(settings({ agentId: "devin" }), "/workspace", {})
+          .pipe(Scope.provide(oldSessionScope));
+
+        agent = makeBinaryAgent("3000.17.16");
+        yield* TestClock.adjust("6 minutes");
+        yield* resolver.search({ query: "devin" });
+        yield* resolver.resolve(settings({ agentId: "devin" }), "/workspace", {});
+
+        // Because 3000.15.14 is still leased, post-install pruning kept it as in_use.
+        expect(yield* fileSystem.exists(path.join(toolsDir, "devin", "3000.15.14"))).toBe(true);
+        const whileLeased = yield* resolver.listInstalledVersions();
+        expect(whileLeased.map((entry) => [entry.agentId, entry.version, entry.status])).toEqual([
+          ["devin", "3000.17.16", "active"],
+          ["devin", "3000.15.14", "in_use"],
+        ]);
+
+        const skippedResult = yield* resolver.pruneObsoleteVersions({
+          agentId: "devin",
+          version: "3000.15.14",
+        });
+        expect(skippedResult.removed).toEqual([]);
+        expect(skippedResult.skipped).toHaveLength(1);
+        expect(skippedResult.skipped[0]?.reason).toBe("Active session");
+
+        // Releasing the old session scope allows pruning 3000.15.14 without touching 3000.17.16 or codex.
+        yield* Scope.close(oldSessionScope, Exit.void);
+        const afterRelease = yield* resolver.listInstalledVersions();
+        expect(afterRelease.map((entry) => [entry.agentId, entry.version, entry.status])).toEqual([
+          ["devin", "3000.17.16", "active"],
+          ["devin", "3000.15.14", "obsolete"],
+        ]);
+
+        const pruned = yield* resolver.pruneObsoleteVersions();
+        expect(pruned.removed.map((entry) => `${entry.agentId}@${entry.version}`)).toEqual([
+          "devin@3000.15.14",
+        ]);
+        expect(yield* fileSystem.exists(path.join(toolsDir, "devin", "3000.15.14"))).toBe(false);
+        expect(yield* fileSystem.exists(path.join(toolsDir, "devin", "3000.17.16"))).toBe(true);
+        expect(yield* fileSystem.exists(codexFile)).toBe(true);
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          layerResolver((request) =>
+            Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  request.url === registryUrl
+                    ? makeRegistry(agent)
+                    : `#!/bin/sh\necho ${agent.version}\n`,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
   );
 });

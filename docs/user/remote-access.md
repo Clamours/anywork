@@ -79,11 +79,9 @@ examples.
 
 Use direct pairing when the other device can reach the host's network address.
 
-On a desktop host, open **Settings → Sharing & access**, enable **Network access**,
-then create a pairing link using an address the other device can reach. Changing
-network access restarts the desktop app. You can turn it off in the same place.
+On a desktop host, the local server listens on loopback only. Use **AnyWork Connect** (which upgrades to direct LAN peer-to-peer on desktop and mobile), **Tailscale HTTPS** under **Settings → Sharing & access**, or **SSH** to reach it from other devices.
 
-For a command-line host, choose the local network in `t3 up`, or run:
+For a command-line host (or behind a self-hosted reverse proxy using `--host`), choose the local network in `t3 up`, or run:
 
 ```bash
 t3 up --lan
@@ -134,15 +132,11 @@ Pairing again over an address the machine already has still works. A new route
 is placed by speed, in that order, and you can reorder routes at any time.
 
 While connected through T3 Connect or a paired address, T3 Code also learns the
-machine's current LAN and Tailscale addresses and adds them as routes, so
-pairing once through T3 Connect is enough to use the LAN at home. When the
-machine's LAN address changes, for example after it joins another Wi-Fi network,
-the learned route follows it. The machine must allow network access for its LAN
-address to be learned: **Network access** in the desktop app, or the
-[local network](./background-service.md#local-network-access) choice in `t3 up`.
-You can reorder a learned route, but not remove it; it
+machine's current Tailscale addresses (such as its **Tailscale HTTPS** MagicDNS URL)
+and adds them as routes. You can reorder a learned route, but not remove it; it
 goes away with the route it was learned through, or when the machine stops
-reporting that address.
+reporting that address. Direct LAN connections for desktop and mobile devices are
+handled by T3 Connect's peer-to-peer tunnel rather than LAN HTTP route discovery.
 
 T3 Code connects over the first route that answers. Away from home, a LAN
 address that does not answer is checked briefly and skipped. It is only tried

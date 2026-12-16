@@ -173,6 +173,7 @@ export const RelayIrohEndpointInfo = Schema.Struct({
   relayUrl: Schema.NullOr(TrimmedNonEmptyString),
   online: Schema.Boolean,
   lastHeartbeatAt: Schema.NullOr(TrimmedNonEmptyString),
+  directAddrs: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   lanHints: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   capabilities: RelayGatewayCapabilities,
 });

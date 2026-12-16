@@ -98,11 +98,6 @@ function formatValue(
     }
     if ("model" in value && typeof value.model === "string") return value.model;
     if ("mode" in value && typeof value.mode === "string") {
-      if (key === "worktreeCleanup") {
-        return value.mode === "off"
-          ? resolve(msg("Off", { $context: "setting value" }))
-          : resolve(msg("Custom", { $context: "setting value" }));
-      }
       return key === "sourceControlWritingStyle"
         ? (() => {
             const label = WRITING_STYLE_LABELS[value.mode];

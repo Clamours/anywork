@@ -265,6 +265,7 @@ function entryRunId(entry: TimelineEntry): RunId | null {
     case "html-render":
     case "sent-message":
     case "scheduled-task-proposal":
+    case "connector-proposal":
     case "mcp-app":
       return entry.runId;
     case "event":

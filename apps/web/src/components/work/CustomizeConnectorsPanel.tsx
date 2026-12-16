@@ -232,7 +232,7 @@ export function CustomizeConnectorsPanel({
     .map((space) => space.workspaceRoot);
 
   const connectorsQuery = useEnvironmentQuery(
-    environmentId ? pluginsEnvironment.listConnectors({ environmentId, input: {} }) : null,
+    environmentId ? pluginsEnvironment.connectorsLive({ environmentId, input: {} }) : null,
   );
 
   const canManage =

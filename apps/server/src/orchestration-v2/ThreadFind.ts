@@ -10,6 +10,7 @@ import {
 import { searchableMessageSegments, searchablePlanSegments } from "@t3tools/shared/threadFindText";
 import { countThreadSearchOccurrences } from "@t3tools/shared/threadSearch";
 import {
+  connectorProposalFromToolItem,
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
   scheduledTaskProposalFromToolItem,
@@ -440,7 +441,9 @@ export const makeThreadFind = Effect.fn("makeThreadFind")(function* (
           if (
             item.type === "dynamic_tool" &&
             ((item.status === "completed" &&
-              (htmlRenderFromToolItem(item) || scheduledTaskProposalFromToolItem(item))) ||
+              (htmlRenderFromToolItem(item) ||
+                scheduledTaskProposalFromToolItem(item) ||
+                connectorProposalFromToolItem(item))) ||
               mcpAppFromToolItem(item))
           )
             embeddedResultRunIds.add(item.runId);

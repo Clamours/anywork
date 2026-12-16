@@ -836,6 +836,7 @@ export function notificationChildThreadId(
       return source.childThreadId;
     case "command":
     case "monitor":
+    case "connector":
     case "background_task":
     case "system":
       return undefined;

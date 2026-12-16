@@ -98,7 +98,8 @@ function isBotBubbleRow(row: MessagesTimelineRow): boolean {
   return (
     (row.kind === "message" && row.message.role === "assistant") ||
     row.kind === "sent-message" ||
-    row.kind === "scheduled-task-proposal"
+    row.kind === "scheduled-task-proposal" ||
+    row.kind === "connector-proposal"
   );
 }
 
@@ -123,7 +124,9 @@ export function deriveBotTimelineDecorations(input: {
   const sentMessageRunIds = new Map<string, RunId>();
   for (const entry of timelineEntries) {
     if (
-      (entry.kind === "sent-message" || entry.kind === "scheduled-task-proposal") &&
+      (entry.kind === "sent-message" ||
+        entry.kind === "scheduled-task-proposal" ||
+        entry.kind === "connector-proposal") &&
       entry.runId !== null
     ) {
       sentMessageRunIds.set(entry.id, entry.runId);
@@ -235,7 +238,9 @@ export function deriveBotTimelineDecorations(input: {
       const runId =
         row.kind === "message" && row.showAssistantMeta
           ? (row.message.runId ?? null)
-          : row.kind === "sent-message" || row.kind === "scheduled-task-proposal"
+          : row.kind === "sent-message" ||
+              row.kind === "scheduled-task-proposal" ||
+              row.kind === "connector-proposal"
             ? (sentMessageRunIds.get(row.id) ?? null)
             : null;
       if (runId !== null && !attachedBadgeRuns.has(runId)) {

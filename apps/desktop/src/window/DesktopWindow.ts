@@ -650,95 +650,126 @@ export const make = Effect.gen(function* () {
     const installContextMenu = (
       ownerWindow: Electron.BrowserWindow,
       contents: Electron.WebContents,
+      options: { readonly isGuest: boolean },
     ): void => {
       if (contextMenuContents.has(contents)) return;
       contextMenuContents.add(contents);
       contents.on("context-menu", (event, params) => {
         event.preventDefault();
         if (contents.isDestroyed() || ownerWindow.isDestroyed()) return;
-        // Right-clicking a guest may leave native editing roles targeting the host renderer.
-        contents.focus();
 
-        const menuTemplate: Electron.MenuItemConstructorOptions[] = [];
+        const sections: Electron.MenuItemConstructorOptions[][] = [];
 
         if (params.misspelledWord) {
-          for (const suggestion of params.dictionarySuggestions.slice(0, 5)) {
-            menuTemplate.push({
-              label: suggestion,
-              click: () => {
-                if (!contents.isDestroyed()) contents.replaceMisspelling(suggestion);
-              },
-            });
-          }
-          if (params.dictionarySuggestions.length === 0) {
-            menuTemplate.push({ label: m(msg("No suggestions")), enabled: false });
-          }
-          menuTemplate.push({ type: "separator" });
+          const suggestions: Electron.MenuItemConstructorOptions[] =
+            params.dictionarySuggestions.length > 0
+              ? params.dictionarySuggestions.slice(0, 5).map((suggestion) => ({
+                  label: suggestion,
+                  click: () => {
+                    if (!contents.isDestroyed()) contents.replaceMisspelling(suggestion);
+                  },
+                }))
+              : [{ label: m(msg("No suggestions")), enabled: false }];
+          sections.push(suggestions);
         }
 
         if (Option.isSome(ElectronShell.parseSafeExternalUrl(params.linkURL))) {
-          menuTemplate.push(
+          sections.push([
             {
               label: m(msg("Copy Link")),
               click: () => {
                 void runPromise(electronShell.copyText(params.linkURL));
               },
             },
-            { type: "separator" },
-          );
+          ]);
         }
 
         const mailtoAddress = parseMailtoAddress(params.linkURL);
         if (Option.isSome(mailtoAddress)) {
-          menuTemplate.push(
+          sections.push([
             {
               label: m(msg("Copy Email Address")),
               click: () => {
                 void runPromise(electronShell.copyText(mailtoAddress.value));
               },
             },
-            { type: "separator" },
-          );
+          ]);
         }
 
         if (params.mediaType === "image") {
-          menuTemplate.push({
-            label: m(msg("Copy Image")),
-            click: () => {
-              void runPromise(
-                Effect.tryPromise({
-                  try: () => copyContextMenuImage(contents, params),
-                  catch: (cause) => new ContextMenuImageCopyError({ cause }),
-                }).pipe(Effect.catch(() => logWindowWarning("failed to copy context-menu image"))),
-              );
+          sections.push([
+            {
+              label: m(msg("Copy Image")),
+              click: () => {
+                void runPromise(
+                  Effect.tryPromise({
+                    try: () => copyContextMenuImage(contents, params),
+                    catch: (cause) => new ContextMenuImageCopyError({ cause }),
+                  }).pipe(
+                    Effect.catch(() => logWindowWarning("failed to copy context-menu image")),
+                  ),
+                );
+              },
             },
-          });
-          menuTemplate.push({ type: "separator" });
+          ]);
         }
 
-        menuTemplate.push(
-          {
-            role: "cut",
-            label: m(msg("Cut", { $context: "Edit menu item" })),
-            enabled: params.editFlags.canCut,
-          },
-          {
-            role: "copy",
-            label: m(msg("Copy", { $context: "Edit menu item" })),
-            enabled: params.editFlags.canCopy,
-          },
-          {
-            role: "paste",
-            label: m(msg("Paste", { $context: "Edit menu item" })),
-            enabled: params.editFlags.canPaste,
-          },
-          {
-            role: "selectAll",
-            label: m(msg("Select All", { $context: "Edit menu item" })),
-            enabled: params.editFlags.canSelectAll,
-          },
-        );
+        const editItems: Electron.MenuItemConstructorOptions[] = [];
+        if (params.isEditable) {
+          editItems.push(
+            {
+              role: "cut",
+              label: m(msg("Cut", { $context: "Edit menu item" })),
+              enabled: params.editFlags.canCut,
+            },
+            {
+              role: "copy",
+              label: m(msg("Copy", { $context: "Edit menu item" })),
+              enabled: params.editFlags.canCopy,
+            },
+            {
+              role: "paste",
+              label: m(msg("Paste", { $context: "Edit menu item" })),
+              enabled: params.editFlags.canPaste,
+            },
+            {
+              role: "selectAll",
+              label: m(msg("Select All", { $context: "Edit menu item" })),
+              enabled: params.editFlags.canSelectAll,
+            },
+          );
+        } else {
+          if (params.editFlags.canCopy) {
+            editItems.push({
+              role: "copy",
+              label: m(msg("Copy", { $context: "Edit menu item" })),
+              enabled: true,
+            });
+          }
+          // Whole-document Select All makes sense only inside an isolated preview guest; in the
+          // app window it selects across unrelated panes and chrome.
+          if (options.isGuest && params.editFlags.canSelectAll) {
+            editItems.push({
+              role: "selectAll",
+              label: m(msg("Select All", { $context: "Edit menu item" })),
+              enabled: true,
+            });
+          }
+        }
+        if (editItems.length > 0) {
+          sections.push(editItems);
+        }
 
+        if (sections.length === 0) return;
+
+        const menuTemplate: Electron.MenuItemConstructorOptions[] = [];
+        for (const [index, section] of sections.entries()) {
+          if (index > 0) menuTemplate.push({ type: "separator" });
+          menuTemplate.push(...section);
+        }
+
+        // Right-clicking a guest may leave native editing roles targeting the host renderer.
+        contents.focus();
         void runPromise(
           electronMenu.popupTemplate({
             window: ownerWindow,
@@ -748,12 +779,12 @@ export const make = Effect.gen(function* () {
         );
       });
       contents.on("did-create-window", (popup) => {
-        installContextMenu(popup, popup.webContents);
+        installContextMenu(popup, popup.webContents, { isGuest: true });
       });
     };
-    installContextMenu(window, window.webContents);
+    installContextMenu(window, window.webContents, { isGuest: false });
     window.webContents.on("did-attach-webview", (_event, contents) => {
-      installContextMenu(window, contents);
+      installContextMenu(window, contents, { isGuest: true });
       void runPromise(previewManager.prepareWebview(contents));
     });
 

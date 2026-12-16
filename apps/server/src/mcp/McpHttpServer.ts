@@ -54,6 +54,8 @@ import {
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
 import { isMcpHubProxyToolName } from "@t3tools/shared/mcpHub";
 import * as McpHubService from "../plugins/McpHubService.ts";
+import { ConnectorToolkit } from "./toolkits/connector/tools.ts";
+import * as ConnectorHandlers from "./toolkits/connector/handlers.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import * as PreviewControlsHandlers from "./toolkits/previewControls/handlers.ts";
 import { EnvironmentToolkit } from "./toolkits/environment/tools.ts";
@@ -1316,6 +1318,8 @@ const layerOfficeDocumentToolkit = toolkitRegistration(
 
 const layerDeliverableToolkit = toolkitRegistration(DeliverableToolkit, DeliverableHandlers.layer);
 
+const layerConnectorToolkit = toolkitRegistration(ConnectorToolkit, ConnectorHandlers.layer);
+
 /**
  * `McpServer` for in-process calls, which provide `McpInvocationContext`
  * around `callTool` as the auth middleware does for each /mcp request.
@@ -1351,6 +1355,7 @@ export const layerTools = Layer.mergeAll(
   layerOfficeToolkit,
   layerOfficeDocumentToolkit,
   layerDeliverableToolkit,
+  layerConnectorToolkit,
   layerOrchestratorToolkit,
   layerThreadToolkit,
   layerAttachmentToolkit,

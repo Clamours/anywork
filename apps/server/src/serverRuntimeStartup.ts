@@ -31,6 +31,8 @@ import * as ServerConfig from "./config.ts";
 import * as ServiceLauncherClient from "./cloud/serviceLauncherClient.ts";
 import { flushCompileCache } from "./compileCache.ts";
 import * as Keybindings from "./keybindings.ts";
+import * as DataMigrationService from "./migration/DataMigrationService.ts";
+import * as PluginManagerService from "./plugins/PluginManagerService.ts";
 import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as EffectWorker from "./orchestration-v2/EffectWorker.ts";
 import * as LegacyV1ThreadImporter from "./orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
@@ -461,6 +463,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
   const random = yield* SecureRandom.SecureRandom;
   const launcher = yield* ServiceLauncherClient.ServiceLauncherClient;
+  const pluginManagerOpt = yield* Effect.serviceOption(PluginManagerService.PluginManagerService);
 
   const commandGate = yield* makeCommandGate;
   const httpListening = yield* Deferred.make<void>();
@@ -524,6 +527,14 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           }),
         ),
       ),
+    );
+
+    yield* runStartupPhase(
+      "migration.post-boot",
+      DataMigrationService.runPostBootMigrationTasks({
+        config: serverConfig,
+        pluginManagerOpt,
+      }),
     );
 
     const welcomeBase = yield* resolveWelcomeBase;

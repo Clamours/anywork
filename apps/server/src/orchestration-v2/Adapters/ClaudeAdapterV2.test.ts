@@ -1985,6 +1985,39 @@ describe("ClaudeAdapterV2 resumeThread", () => {
           }),
         );
         assert.equal(missingImport._tag, "ProviderAdapterResumeThreadError");
+
+        // A migrated thread requiring a local transcript falls back on Turn 1 when missing,
+        // while resuming natively when the transcript exists on disk.
+        const missingMigrated = yield* Effect.flip(
+          runtime.resumeThread({
+            providerThread: { ...missing, id: providerThread.id },
+            requireTranscriptOnDisk: true,
+          }),
+        );
+        assert.equal(missingMigrated._tag, "ProviderAdapterResumeThreadError");
+
+        const savedMigrated = yield* runtime.resumeThread({
+          providerThread: {
+            ...providerThread,
+            nativeThreadRef: {
+              driver: ClaudeAdapterV2.CLAUDE_PROVIDER,
+              nativeId: "native-thread-saved",
+              strength: "strong",
+            },
+          },
+          requireTranscriptOnDisk: true,
+        });
+        assert.equal(savedMigrated.nativeThreadRef?.nativeId, "native-thread-saved");
+
+        // Missing ~/.claude/projects directory altogether is also treated as missing transcript.
+        yield* fileSystem.remove(path.join(configDir, "projects"), { recursive: true });
+        const missingProjectsDir = yield* Effect.flip(
+          runtime.resumeThread({
+            providerThread: { ...missing, id: providerThread.id },
+            requireTranscriptOnDisk: true,
+          }),
+        );
+        assert.equal(missingProjectsDir._tag, "ProviderAdapterResumeThreadError");
       }),
     ).pipe(
       Effect.provide(

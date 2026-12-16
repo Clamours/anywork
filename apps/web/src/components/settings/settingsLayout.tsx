@@ -337,7 +337,7 @@ export function SettingsRow({
   /** Saved on this device, so a project cannot override it and the row is read-only there. */
   devicePreference?: boolean;
   settingKeys?: readonly (keyof ServerSettings)[];
-  /** Dot paths inside a setting, such as `storageCleanup.logsAfterDays`, an administrator can lock. */
+  /** Dot paths inside a setting, such as `backgroundActivity.profile`, an administrator can lock. */
   managedPaths?: readonly string[];
   mixed?: boolean;
   /** Why an administrator's policy turns this row's control off, from the contract's denial helpers. */

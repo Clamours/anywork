@@ -2871,7 +2871,7 @@ describe("EnvironmentSupervisor routes", () => {
               directEndpoints:
                 discovery !== "initial"
                   ? []
-                  : [{ kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" }],
+                  : [{ kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" }],
             } as unknown as ServerConfig),
         });
         const current = yield* Ref.make(relayEntry);
@@ -2928,7 +2928,7 @@ describe("EnvironmentSupervisor routes", () => {
           "BearerConnectionTarget",
         );
         expect(yield* Ref.get(learned)).toEqual([
-          `learned:${TARGET.environmentId}:${discovery !== "initial" ? "https://fixture.tail1234.ts.net" : "http://192.168.1.10:3773"}`,
+          `learned:${TARGET.environmentId}:${discovery !== "initial" ? "https://fixture.tail1234.ts.net" : "http://100.101.102.103:3773"}`,
         ]);
       }),
   );

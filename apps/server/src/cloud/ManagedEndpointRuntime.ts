@@ -382,14 +382,22 @@ export const make = Effect.gen(function* () {
       yield* Ref.set(localOriginRef, origin);
     }),
     readIrohInfo: Ref.get(activeIrohRef).pipe(
-      Effect.map((active) => {
-        if (!active || !active.sidecar.isRunning()) return null;
-        return active.sidecar.info.relayUrl
-          ? active.sidecar.info
-          : {
-              ...active.sidecar.info,
-              relayUrl: active.config.relayUrls?.[0] ?? null,
-            };
+      Effect.flatMap((active) => {
+        if (!active || !active.sidecar.isRunning()) return Effect.succeed(null);
+        return Effect.tryPromise({
+          try: () => active.sidecar.readHealth(),
+          catch: () => active.sidecar.info,
+        }).pipe(
+          Effect.orElseSucceed(() => active.sidecar.info),
+          Effect.map((currentInfo) =>
+            currentInfo.relayUrl
+              ? currentInfo
+              : {
+                  ...currentInfo,
+                  relayUrl: active.config.relayUrls?.[0] ?? null,
+                },
+          ),
+        );
       }),
     ),
     syncIrohPolicy: Effect.fn("CloudManagedEndpointRuntime.syncIrohPolicy")(function* (policy) {

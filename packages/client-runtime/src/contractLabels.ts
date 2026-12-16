@@ -8,6 +8,7 @@ import {
   managedCapabilityDenial as contractsManagedCapabilityDenial,
   managedUpdatesDenial as contractsManagedUpdatesDenial,
   type ManagedPolicySummary,
+  type OrchestrationV2Notification,
   type ProjectCloneSnapshot,
   type ProjectCloneStage,
   type RuntimeMode,
@@ -282,4 +283,28 @@ export function sourceControlInstallHintText(
 ): string {
   const known = INSTALL_HINTS.find((entry) => mFallback(entry) === hint);
   return known === undefined ? hint : resolve(known);
+}
+
+/** @public Localized display summary for a thread notification item. */
+export function notificationSummaryLabel(
+  item: Pick<OrchestrationV2Notification, "source" | "outcome" | "summary">,
+  resolve: MFunctionType = mFallback,
+): string {
+  if (item.source.kind === "connector") {
+    const name = item.source.connectorName;
+    if (item.outcome === "failed") {
+      return resolve(msg("Failed to connect {name}", { name }));
+    }
+    const toolCount = item.source.toolCount;
+    if (toolCount !== undefined && toolCount > 0) {
+      return resolve(
+        msg("Connected {name} ({count} tools)", {
+          name,
+          count: toolCount,
+        }),
+      );
+    }
+    return resolve(msg("Connected {name}", { name }));
+  }
+  return item.summary;
 }

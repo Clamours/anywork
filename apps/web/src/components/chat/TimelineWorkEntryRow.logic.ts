@@ -167,6 +167,8 @@ export function workEntryIconName(workEntry: TimelineWorkEntry): WorkEntryIconNa
         return "terminal";
       case "monitor":
         return "eye";
+      case "connector":
+        return "check";
       case "background_task":
         return "zap";
       case "system":

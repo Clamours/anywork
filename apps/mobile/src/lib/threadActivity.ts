@@ -3,6 +3,7 @@ import type {
   ThreadPendingUserInput,
 } from "@t3tools/client-runtime/state/thread-requests";
 import { linkRequestTargetName } from "@t3tools/client-runtime/link-request";
+import { notificationSummaryLabel } from "@t3tools/client-runtime/contract-labels";
 import { answersBeforeSignOffs } from "@t3tools/client-runtime/turn-fold-replies";
 import { turnItemIsWorkspacePreparation } from "@t3tools/client-runtime/state/turn-item-presentation";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
@@ -64,6 +65,7 @@ import type {
   OrchestrationV2UserMessageInputIntent,
   RunAttemptId,
   ScheduledTaskId,
+  McpConnectorProposal,
   ScheduledTaskProposal,
   ThreadOfficeDocument,
   TurnItemId,
@@ -110,6 +112,7 @@ import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
 import {
   compactDynamicToolOutput,
+  connectorProposalFromToolItem,
   htmlRenderFromToolItem,
   scheduledTaskProposalFromToolItem,
   sentMessageFromToolItem,
@@ -246,6 +249,13 @@ type RawThreadFeedEntry =
       readonly proposal: ScheduledTaskProposal;
     }
   | {
+      readonly type: "connector-proposal";
+      readonly id: string;
+      readonly createdAt: string;
+      readonly runId: RunId | null;
+      readonly proposal: McpConnectorProposal;
+    }
+  | {
       readonly type: "mcp-app";
       readonly id: string;
       readonly createdAt: string;
@@ -264,7 +274,15 @@ export type ThreadFeedEntry = ThreadFeedEntryContent & {
 type ThreadFeedEntryContent =
   | Extract<
       RawThreadFeedEntry,
-      { type: "message" | "html-render" | "sent-message" | "scheduled-task-proposal" | "mcp-app" }
+      {
+        type:
+          | "message"
+          | "html-render"
+          | "sent-message"
+          | "scheduled-task-proposal"
+          | "connector-proposal"
+          | "mcp-app";
+      }
     >
   | {
       readonly type: "activity-group";
@@ -603,6 +621,7 @@ function itemIcon(item: OrchestrationV2TurnItem): ThreadFeedActivity["icon"] {
         return "command";
       case "monitor":
         return "eye";
+      case "connector":
       case "background_task":
       case "system":
         return "zap";
@@ -709,7 +728,7 @@ function itemSummary(
   toolPresentation: T3McpToolPresentation | null,
   resolve: MessageResolver,
 ): string {
-  if (item.type === "notification") return item.summary;
+  if (item.type === "notification") return notificationSummaryLabel(item, resolve);
   if (item.type === "system_notice") return item.message;
   if (item.type === "compaction") return contextCompactionLabel(item, resolve);
   const title =
@@ -1335,6 +1354,7 @@ function feedEntryFoldRunId(entry: ThreadFeedEntry, runlessKey: RunId | null): R
     entry.type === "html-render" ||
     entry.type === "sent-message" ||
     entry.type === "scheduled-task-proposal" ||
+    entry.type === "connector-proposal" ||
     entry.type === "mcp-app"
     ? (entry.runId ?? runlessKey)
     : null;
@@ -1648,6 +1668,7 @@ function staysOutOfFold(entry: ThreadFeedEntry): boolean {
     entry.type === "html-render" ||
     entry.type === "sent-message" ||
     entry.type === "scheduled-task-proposal" ||
+    entry.type === "connector-proposal" ||
     entry.type === "mcp-app" ||
     (entry.type === "activity-group" &&
       entry.activities.some(
@@ -2998,6 +3019,23 @@ export function buildThreadFeed(
         createdAt,
         runId: item.runId,
         proposal: scheduledTaskProposal,
+      };
+      projectedEntriesCache.set(row, { attemptId, locale, entries: [entry] });
+      entries.push(entry);
+      entryRows.push(index);
+      continue;
+    }
+    const connectorProposal =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? connectorProposalFromToolItem(item)
+        : undefined;
+    if (connectorProposal !== undefined) {
+      const entry: RawThreadFeedEntry = {
+        type: "connector-proposal",
+        id: `connector-proposal:${row.visibility}:${row.sourceThreadId}:${row.sourceItemId}`,
+        createdAt,
+        runId: item.runId,
+        proposal: connectorProposal,
       };
       projectedEntriesCache.set(row, { attemptId, locale, entries: [entry] });
       entries.push(entry);

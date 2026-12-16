@@ -188,7 +188,6 @@
   "src/sourceControl/SourceControlProviderRegistry.test.ts": 0.5,
   "src/sourceControl/githubStackRebase.test.ts": 1.5,
   "src/startupAccess.test.ts": 0.5,
-  "src/storageCleanup.test.ts": 1.4,
   "src/terminal/Manager.test.ts": 0.9,
   "src/terminal/OutputProtocol.test.ts": 0.9,
   "src/textGeneration/AntigravityTextGeneration.test.ts": 0.5,

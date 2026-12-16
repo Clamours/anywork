@@ -144,6 +144,7 @@ describe("IrohRegistry & PostgresWebhookQueue", () => {
           payload: {
             irohEndpointId: HOST_ENDPOINT_ID,
             preferredRelayUrl: "https://relay-sg.connect.anywork.im",
+            directAddrs: ["192.168.1.20:54321"],
             lanHints: ["http://192.168.1.20:3773/"],
             capabilities: { webhooks: true, guestLinks: true, hostedWeb: false },
           },
@@ -154,13 +155,19 @@ describe("IrohRegistry & PostgresWebhookQueue", () => {
         expect(hb.hasPendingWebhooks).toBe(false);
         expect(yield* registry.checkRelayAccess(HOST_ENDPOINT_ID)).toBe(true);
 
+        const userInfo = yield* registry.getIrohInfoForUser({
+          userId: "user-1",
+          environmentId: "env-1",
+        });
+        expect(userInfo?.directAddrs).toEqual(["192.168.1.20:54321"]);
+
         const route = yield* registry.resolveGatewayRoute("0123456789abcdef");
         expect(route).toEqual({
           endpointKey: "0123456789abcdef",
           environmentId: "env-1",
           irohEndpointId: HOST_ENDPOINT_ID,
           relayUrl: "https://relay-sg.connect.anywork.im",
-          directAddrs: [],
+          directAddrs: ["192.168.1.20:54321"],
           holdWebhooksWhileOffline: true,
           capabilities: { webhooks: true, guestLinks: true, hostedWeb: false },
         });

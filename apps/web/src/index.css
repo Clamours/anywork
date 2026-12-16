@@ -728,6 +728,10 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   body {
     @apply text-foreground relative;
   }
+  button,
+  [data-surface-subheader] {
+    user-select: none;
+  }
 }
 
 @layer components {

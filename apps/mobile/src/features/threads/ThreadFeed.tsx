@@ -59,6 +59,7 @@ import {
 import { GuestBubbleTint, GuestMessageName } from "./guestMessageStyle";
 import { ThreadGuestPendingMessage, useThreadGuestShare } from "./ThreadGuestShareBar";
 import { LinkRequestCard } from "./LinkRequestCard";
+import { ConnectorProposalCard } from "./ConnectorProposalCard";
 import { ScheduledTaskProposalCard } from "./ScheduledTaskProposalCard";
 import { SecretRequestCard } from "./SecretRequestCard";
 import { AppActivityIndicator } from "../../components/ui/AppActivityIndicator";
@@ -2187,6 +2188,17 @@ function renderFeedEntry(
   if (entry.type === "scheduled-task-proposal") {
     return (
       <ScheduledTaskProposalCard environmentId={props.environmentId} proposal={entry.proposal} />
+    );
+  }
+
+  if (entry.type === "connector-proposal") {
+    return (
+      <ConnectorProposalCard
+        environmentId={props.environmentId}
+        proposal={entry.proposal}
+        threadId={props.threadId}
+        iconColor={iconSubtleColor}
+      />
     );
   }
 

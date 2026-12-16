@@ -64,6 +64,8 @@ function catalogWithInspection(
     inspect: () => Effect.succeed(inspection),
     resolve: () => Effect.die("unused resolve"),
     uninstallManagedBinary: () => Effect.die("unused uninstall"),
+    listInstalledVersions: () => Effect.succeed([]),
+    pruneObsoleteVersions: () => Effect.succeed({ removed: [], skipped: [] }),
   };
 }
 

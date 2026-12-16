@@ -516,6 +516,41 @@ export type AcpRegistryInspection =
       readonly documentationUrl?: string;
     };
 
+const NON_ACP_REGISTRY_TOOL_DIRECTORIES: ReadonlySet<string> = new Set([
+  "codex",
+  "antigravity-acp",
+  "chrome-headless-shell",
+]);
+
+export interface AcpRegistryInstalledVersion {
+  readonly agentId: string;
+  readonly displayName: string;
+  readonly version: string;
+  readonly directoryName: string;
+  readonly installPath: string;
+  readonly distribution: AcpRegistryDistributionKind | "unknown";
+  readonly status: "active" | "in_use" | "obsolete";
+  readonly protectedReason: string | null;
+}
+
+export interface AcpRegistryPruneObsoleteInput {
+  readonly agentId?: string;
+  readonly version?: string;
+}
+
+export interface AcpRegistryPruneObsoleteResult {
+  readonly removed: ReadonlyArray<{
+    readonly agentId: string;
+    readonly version: string;
+    readonly installPath: string;
+  }>;
+  readonly skipped: ReadonlyArray<{
+    readonly agentId: string;
+    readonly version: string;
+    readonly reason: string;
+  }>;
+}
+
 export class AcpRegistryCatalog extends Context.Service<
   AcpRegistryCatalog,
   {
@@ -537,6 +572,13 @@ export class AcpRegistryCatalog extends Context.Service<
     readonly uninstallManagedBinary: (
       input: AcpRegistryManagedBinaryUninstallInput,
     ) => Effect.Effect<AcpRegistryManagedBinaryUninstallResult, AcpRegistryError>;
+    readonly listInstalledVersions: () => Effect.Effect<
+      ReadonlyArray<AcpRegistryInstalledVersion>,
+      AcpRegistryError
+    >;
+    readonly pruneObsoleteVersions: (
+      input?: AcpRegistryPruneObsoleteInput,
+    ) => Effect.Effect<AcpRegistryPruneObsoleteResult, AcpRegistryError>;
   }
 >()("@t3tools/provider-acp-registry/server/AcpRegistrySupport/AcpRegistryCatalog") {}
 
@@ -701,6 +743,27 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     return permit.withPermits(1);
   };
   const preparedBinaryReservations = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+  const activeVersionLeases = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+  const versionLeaseKey = (agentId: string, versionDirName: string) =>
+    `${agentId}\0${versionDirName}`;
+  const acquireVersionLease = (agentId: string, version: string) => {
+    const key = versionLeaseKey(agentId, encodeURIComponent(version));
+    return Effect.acquireRelease(
+      Ref.update(activeVersionLeases, (current) => {
+        const next = new Map(current);
+        next.set(key, (next.get(key) ?? 0) + 1);
+        return next;
+      }),
+      () =>
+        Ref.update(activeVersionLeases, (current) => {
+          const count = current.get(key) ?? 0;
+          const next = new Map(current);
+          if (count <= 1) next.delete(key);
+          else next.set(key, count - 1);
+          return next;
+        }),
+    );
+  };
 
   const runtimeTempDir = input.runtimeTempDir;
   if (runtimeTempDir !== undefined) {
@@ -1379,29 +1442,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       });
     }
 
-    if (distribution === "npx") {
-      const installed = yield* discoverNpmGlobalPackage(
-        agent,
-        packageSpec,
-        managerPath,
-        packageEnvironment,
-      );
-      if (Option.isNone(installed)) {
-        return yield* new AcpRegistryError({
-          reason: "install_failed",
-          detail: `ACP Registry installed ${packageSpec}, but could not resolve its global command.`,
-        });
-      }
-      yield* writePackageReceipt(installed.value);
-      return installed.value;
-    }
-
-    const installed = yield* discoverUvGlobalPackage(
-      agent,
-      packageSpec,
-      managerPath,
-      packageEnvironment,
-    );
+    const installed = yield* discover();
     if (Option.isNone(installed)) {
       return yield* new AcpRegistryError({
         reason: "install_failed",
@@ -1409,6 +1450,9 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       });
     }
     yield* writePackageReceipt(installed.value);
+    yield* pruneObsoleteForAgentUnlocked(agent.id, {
+      keepVersionDirName: encodeURIComponent(agent.version),
+    });
     return installed.value;
   });
 
@@ -1689,7 +1733,11 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       yield* assertExecutableInRoot(extractionRoot, stagedExecutable, { makeExecutable: true });
       yield* fileSystem.remove(installRoot, { recursive: true, force: true });
       yield* fileSystem.rename(extractionRoot, installRoot);
-      return yield* assertExecutableInRoot(installRoot, executablePath);
+      const verifiedExecutable = yield* assertExecutableInRoot(installRoot, executablePath);
+      yield* pruneObsoleteForAgentUnlocked(agent.id, {
+        keepVersionDirName: encodeURIComponent(agent.version),
+      });
+      return verifiedExecutable;
     }).pipe(
       Effect.scoped,
       Effect.ensuring(fileSystem.remove(lockPath, { force: true }).pipe(Effect.ignore)),
@@ -1997,6 +2045,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
             effectiveEnvironment,
           ),
         );
+        yield* acquireVersionLease(agent.id, agent.version);
         command = installed.executablePath;
         args = distribution.args;
         commandBinDirectory = installed.binDirectory;
@@ -2007,6 +2056,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
             Effect.tap(() => consumePreparedBinaryReservation(agent.id)),
           ),
         );
+        yield* acquireVersionLease(agent.id, agent.version);
         args = distribution.args;
       }
 
@@ -2035,6 +2085,394 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
       } satisfies ResolvedAcpRegistryAgent;
     },
   );
+
+  const readCachedRegistryAgents = Effect.gen(function* () {
+    const inMemory = yield* Ref.get(registryRef);
+    if (inMemory !== undefined) return inMemory.agents;
+    const cached = yield* readCachedRegistry;
+    return Option.isSome(cached) ? cached.value.agents : [];
+  });
+
+  const decodeVersionDirectoryName = (directoryName: string) => {
+    try {
+      return decodeURIComponent(directoryName);
+    } catch {
+      return directoryName;
+    }
+  };
+
+  const referencedRegistryAgentIds = (
+    providerInstances: Readonly<
+      Record<string, { readonly driver: string; readonly config?: unknown }>
+    >,
+  ): ReadonlySet<string> => {
+    const ids = new Set<string>();
+    for (const instance of Object.values(providerInstances)) {
+      if (
+        instance.driver !== "acpRegistry" ||
+        instance.config === null ||
+        typeof instance.config !== "object"
+      )
+        continue;
+      const config = instance.config as Record<string, unknown>;
+      if (config.source !== "local" && typeof config.agentId === "string") {
+        const trimmed = config.agentId.trim();
+        if (trimmed.length > 0) ids.add(trimmed);
+      }
+    }
+    return ids;
+  };
+
+  const detectVersionDistribution = Effect.fn("AcpRegistryCatalog.detectVersionDistribution")(
+    function* (versionRoot: string): Effect.fn.Return<AcpRegistryDistributionKind | "unknown"> {
+      const entries = yield* fileSystem
+        .readDirectory(versionRoot)
+        .pipe(Effect.orElseSucceed((): Array<string> => []));
+      if (entries.some((entry) => /^(?:darwin|linux|windows)-(?:aarch64|x86_64)$/u.test(entry))) {
+        return "binary";
+      }
+      if (entries.includes("npm")) return "npx";
+      if (entries.includes("python")) return "uvx";
+      return "unknown";
+    },
+  );
+
+  const isDirectSubdirectory = Effect.fn("AcpRegistryCatalog.isDirectSubdirectory")(function* (
+    parentRealPath: string,
+    childPath: string,
+  ) {
+    const stat = yield* fileSystem.lstat(childPath).pipe(Effect.option);
+    if (Option.isNone(stat) || stat.value.type !== "Directory") return Option.none<string>();
+    const childRealPath = yield* fileSystem.realPath(childPath).pipe(Effect.option);
+    if (Option.isNone(childRealPath)) return Option.none<string>();
+    const expected = path.join(parentRealPath, path.basename(childPath));
+    const relative = path.relative(parentRealPath, childRealPath.value);
+    if (
+      childRealPath.value !== expected ||
+      relative === "" ||
+      relative === ".." ||
+      relative.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relative)
+    ) {
+      return Option.none<string>();
+    }
+    return childRealPath;
+  });
+
+  const inspectAgentInstalledVersions = Effect.fn(
+    "AcpRegistryCatalog.inspectAgentInstalledVersions",
+  )(function* (input: {
+    readonly installsRootReal: string;
+    readonly agentId: string;
+    readonly cachedAgent: AcpRegistryAgent | undefined;
+    readonly referenced: boolean;
+    readonly keepVersionDirName?: string;
+  }) {
+    const agentRoot = path.join(input.installsRootReal, input.agentId);
+    const agentReal = yield* isDirectSubdirectory(input.installsRootReal, agentRoot);
+    if (Option.isNone(agentReal)) return [] as Array<AcpRegistryInstalledVersion>;
+
+    const rawEntries = yield* fileSystem
+      .readDirectory(agentReal.value)
+      .pipe(Effect.orElseSucceed((): Array<string> => []));
+    const versionDirs: Array<{ readonly dirName: string; readonly realPath: string }> = [];
+    for (const entry of rawEntries) {
+      if (entry.startsWith(".")) continue;
+      const versionReal = yield* isDirectSubdirectory(
+        agentReal.value,
+        path.join(agentReal.value, entry),
+      );
+      if (Option.isSome(versionReal)) {
+        versionDirs.push({ dirName: entry, realPath: versionReal.value });
+      }
+    }
+    if (versionDirs.length === 0) return [] as Array<AcpRegistryInstalledVersion>;
+
+    versionDirs.sort((left, right) =>
+      right.dirName.localeCompare(left.dirName, undefined, { numeric: true }),
+    );
+    const leases = yield* Ref.get(activeVersionLeases);
+    const hasReservation = yield* hasPreparedBinaryReservation(input.agentId);
+    const cachedVersionDirName =
+      input.cachedAgent === undefined ? undefined : encodeURIComponent(input.cachedAgent.version);
+    const activeVersionDirName =
+      input.keepVersionDirName !== undefined
+        ? input.keepVersionDirName
+        : input.referenced
+          ? cachedVersionDirName !== undefined &&
+            versionDirs.some((entry) => entry.dirName === cachedVersionDirName)
+            ? cachedVersionDirName
+            : versionDirs[0]!.dirName
+          : undefined;
+
+    const results: Array<AcpRegistryInstalledVersion> = [];
+    const displayName = input.cachedAgent?.name ?? input.agentId;
+    for (const entry of versionDirs) {
+      const version = decodeVersionDirectoryName(entry.dirName);
+      const distribution = yield* detectVersionDistribution(entry.realPath);
+      const leaseCount = leases.get(versionLeaseKey(input.agentId, entry.dirName)) ?? 0;
+      let status: AcpRegistryInstalledVersion["status"];
+      let protectedReason: string | null = null;
+      if (activeVersionDirName !== undefined && entry.dirName === activeVersionDirName) {
+        status = "active";
+      } else if (leaseCount > 0) {
+        status = "in_use";
+        protectedReason = "Active session";
+      } else if (hasReservation) {
+        status = "in_use";
+        protectedReason = "Installation in progress";
+      } else {
+        status = "obsolete";
+      }
+      results.push({
+        agentId: input.agentId,
+        displayName,
+        version,
+        directoryName: entry.dirName,
+        installPath: entry.realPath,
+        distribution,
+        status,
+        protectedReason,
+      });
+    }
+    return results;
+  });
+
+  const removeStalePackageReceiptsForVersion = Effect.fn(
+    "AcpRegistryCatalog.removeStalePackageReceiptsForVersion",
+  )(function* (agentId: string, versionDirPath: string) {
+    const receiptFiles = yield* fileSystem
+      .readDirectory(packageReceiptsDirectory)
+      .pipe(Effect.orElseSucceed((): Array<string> => []));
+    const prefix = `${versionDirPath}${path.sep}`;
+    for (const receiptFile of receiptFiles) {
+      const receiptPath = path.join(packageReceiptsDirectory, receiptFile);
+      const receipt = yield* fileSystem.readFileString(receiptPath).pipe(
+        Effect.map(decodePackageInstallReceipt),
+        Effect.orElseSucceed(() => Option.none()),
+      );
+      if (
+        Option.isSome(receipt) &&
+        receipt.value.agentId === agentId &&
+        (receipt.value.binDirectory === versionDirPath ||
+          receipt.value.binDirectory.startsWith(prefix))
+      ) {
+        yield* fileSystem.remove(receiptPath, { force: true }).pipe(Effect.ignore);
+      }
+    }
+  });
+
+  const pruneObsoleteForAgentUnlocked = Effect.fn(
+    "AcpRegistryCatalog.pruneObsoleteForAgentUnlocked",
+  )(function* (
+    agentId: string,
+    options?: {
+      readonly version?: string;
+      readonly keepVersionDirName?: string;
+      readonly referencedAgentIds?: ReadonlySet<string>;
+      readonly cachedAgentsById?: ReadonlyMap<string, AcpRegistryAgent>;
+    },
+  ) {
+    const removed: Array<{
+      readonly agentId: string;
+      readonly version: string;
+      readonly installPath: string;
+    }> = [];
+    const skipped: Array<{
+      readonly agentId: string;
+      readonly version: string;
+      readonly reason: string;
+    }> = [];
+    if (NON_ACP_REGISTRY_TOOL_DIRECTORIES.has(agentId)) {
+      return { removed, skipped };
+    }
+    const installsRootReal = yield* fileSystem.realPath(installsDirectory).pipe(Effect.option);
+    if (Option.isNone(installsRootReal)) return { removed, skipped };
+
+    const referencedIds =
+      options?.referencedAgentIds ??
+      referencedRegistryAgentIds(
+        yield* hostSettings.get.pipe(
+          Effect.map((settings) => settings.providerInstances),
+          Effect.orElseSucceed(() => ({})),
+        ),
+      );
+    const cachedAgentsById =
+      options?.cachedAgentsById ??
+      new Map((yield* readCachedRegistryAgents).map((agent) => [agent.id, agent] as const));
+    const versions = yield* inspectAgentInstalledVersions({
+      installsRootReal: installsRootReal.value,
+      agentId,
+      cachedAgent: cachedAgentsById.get(agentId),
+      referenced: referencedIds.has(agentId),
+      ...(options?.keepVersionDirName === undefined
+        ? {}
+        : { keepVersionDirName: options.keepVersionDirName }),
+    });
+    const targetVersions =
+      options?.version === undefined
+        ? versions
+        : versions.filter(
+            (entry) =>
+              entry.version === options.version ||
+              entry.directoryName === options.version ||
+              entry.directoryName === encodeURIComponent(options.version!),
+          );
+
+    const agentRealPath = path.join(installsRootReal.value, agentId);
+    for (const entry of targetVersions) {
+      if (entry.status === "active") {
+        if (options?.version !== undefined) {
+          skipped.push({
+            agentId: entry.agentId,
+            version: entry.version,
+            reason: "Currently active version",
+          });
+        }
+        continue;
+      }
+      if (entry.status === "in_use") {
+        skipped.push({
+          agentId: entry.agentId,
+          version: entry.version,
+          reason: entry.protectedReason ?? "Version is currently in use",
+        });
+        continue;
+      }
+      const verified = yield* isDirectSubdirectory(agentRealPath, entry.installPath);
+      if (Option.isNone(verified)) {
+        skipped.push({
+          agentId: entry.agentId,
+          version: entry.version,
+          reason: "Directory is outside the managed tools root",
+        });
+        continue;
+      }
+      const removal = yield* fileSystem
+        .remove(verified.value, { recursive: true, force: true })
+        .pipe(Effect.result);
+      if (removal._tag === "Failure") {
+        skipped.push({
+          agentId: entry.agentId,
+          version: entry.version,
+          reason: "Could not remove version directory",
+        });
+        continue;
+      }
+      yield* removeStalePackageReceiptsForVersion(entry.agentId, verified.value);
+      removed.push({
+        agentId: entry.agentId,
+        version: entry.version,
+        installPath: verified.value,
+      });
+    }
+
+    if (removed.length > 0) {
+      const remaining = yield* fileSystem
+        .readDirectory(agentRealPath)
+        .pipe(Effect.orElseSucceed(() => ["keep"]));
+      if (remaining.length === 0) {
+        yield* fileSystem
+          .remove(agentRealPath, { recursive: true, force: true })
+          .pipe(Effect.ignore);
+      }
+    }
+    return { removed, skipped };
+  });
+
+  const listInstalledVersions: AcpRegistryCatalog["Service"]["listInstalledVersions"] = Effect.fn(
+    "AcpRegistryCatalog.listInstalledVersions",
+  )(function* () {
+    const installsRootReal = yield* fileSystem.realPath(installsDirectory).pipe(Effect.option);
+    if (Option.isNone(installsRootReal)) return [];
+
+    const referencedIds = referencedRegistryAgentIds(
+      yield* hostSettings.get.pipe(
+        Effect.map((settings) => settings.providerInstances),
+        Effect.orElseSucceed(() => ({})),
+      ),
+    );
+    const cachedAgentsById = new Map(
+      (yield* readCachedRegistryAgents).map((agent) => [agent.id, agent] as const),
+    );
+    const entries = (yield* fileSystem
+      .readDirectory(installsRootReal.value)
+      .pipe(Effect.orElseSucceed((): Array<string> => []))).toSorted();
+    const installed: Array<AcpRegistryInstalledVersion> = [];
+    for (const agentId of entries) {
+      if (agentId.startsWith(".") || NON_ACP_REGISTRY_TOOL_DIRECTORIES.has(agentId)) continue;
+      if (Option.isNone(yield* decodeBoundedAgentId(agentId).pipe(Effect.option))) continue;
+      const versions = yield* inspectAgentInstalledVersions({
+        installsRootReal: installsRootReal.value,
+        agentId,
+        cachedAgent: cachedAgentsById.get(agentId),
+        referenced: referencedIds.has(agentId),
+      });
+      installed.push(...versions);
+    }
+    return installed;
+  });
+
+  const pruneObsoleteVersions: AcpRegistryCatalog["Service"]["pruneObsoleteVersions"] = Effect.fn(
+    "AcpRegistryCatalog.pruneObsoleteVersions",
+  )(function* (input) {
+    if (input?.agentId !== undefined) {
+      const safeAgentId = yield* decodeBoundedAgentId(input.agentId).pipe(
+        Effect.mapError(
+          (cause) =>
+            new AcpRegistryError({
+              reason: "install_failed",
+              detail: "ACP Registry prune received an invalid agent ID.",
+              cause,
+            }),
+        ),
+      );
+      return yield* withInstallPermit(safeAgentId)(
+        pruneObsoleteForAgentUnlocked(
+          safeAgentId,
+          input.version === undefined ? undefined : { version: input.version },
+        ),
+      );
+    }
+    const installsRootReal = yield* fileSystem.realPath(installsDirectory).pipe(Effect.option);
+    if (Option.isNone(installsRootReal)) return { removed: [], skipped: [] };
+
+    const referencedIds = referencedRegistryAgentIds(
+      yield* hostSettings.get.pipe(
+        Effect.map((settings) => settings.providerInstances),
+        Effect.orElseSucceed(() => ({})),
+      ),
+    );
+    const cachedAgentsById = new Map(
+      (yield* readCachedRegistryAgents).map((agent) => [agent.id, agent] as const),
+    );
+    const entries = (yield* fileSystem
+      .readDirectory(installsRootReal.value)
+      .pipe(Effect.orElseSucceed((): Array<string> => []))).toSorted();
+    const removed: Array<{
+      readonly agentId: string;
+      readonly version: string;
+      readonly installPath: string;
+    }> = [];
+    const skipped: Array<{
+      readonly agentId: string;
+      readonly version: string;
+      readonly reason: string;
+    }> = [];
+    for (const agentId of entries) {
+      if (agentId.startsWith(".") || NON_ACP_REGISTRY_TOOL_DIRECTORIES.has(agentId)) continue;
+      if (Option.isNone(yield* decodeBoundedAgentId(agentId).pipe(Effect.option))) continue;
+      const result = yield* withInstallPermit(agentId)(
+        pruneObsoleteForAgentUnlocked(agentId, {
+          referencedAgentIds: referencedIds,
+          cachedAgentsById,
+        }),
+      );
+      removed.push(...result.removed);
+      skipped.push(...result.skipped);
+    }
+    return { removed, skipped };
+  });
 
   const uninstallManagedBinary: AcpRegistryCatalog["Service"]["uninstallManagedBinary"] = (input) =>
     hostSettings
@@ -2134,5 +2572,7 @@ export const makeAcpRegistryCatalog = Effect.fn("AcpRegistryCatalog.make")(funct
     inspect,
     resolve,
     uninstallManagedBinary,
+    listInstalledVersions,
+    pruneObsoleteVersions,
   });
 });

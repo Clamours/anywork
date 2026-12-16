@@ -4,7 +4,10 @@ import {
   ORCHESTRATION_PROTOCOL_VERSION,
   type ExecutionEnvironmentDescriptor,
 } from "@t3tools/contracts";
-import { type RelayEnvironmentConnectResponse } from "@t3tools/contracts/relay";
+import {
+  type RelayConnectAssertionResponse,
+  type RelayEnvironmentConnectResponse,
+} from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -128,6 +131,8 @@ const makeHarness = Effect.fn("TestRemoteAuthorization.makeHarness")(function* (
   readonly beforePut?: Effect.Effect<void>;
   readonly clerkToken?: ClientCapabilities.CloudSession["Service"]["clerkToken"];
   readonly credentials?: ReadonlyArray<readonly [string, ConnectionCredential]>;
+  readonly connectAssertion?: RelayConnectAssertionResponse;
+  readonly irohGateway?: typeof ClientCapabilities.IrohP2pTunnelGateway.Service;
 }) {
   const tokens = yield* Ref.make(
     new Map(
@@ -200,6 +205,11 @@ const makeHarness = Effect.fn("TestRemoteAuthorization.makeHarness")(function* (
         yield* input.beforeBootstrap ?? Effect.void;
         return input.bootstrap ?? BOOTSTRAP;
       }),
+    ...(input.connectAssertion === undefined
+      ? {}
+      : {
+          createConnectAssertion: () => Effect.succeed(input.connectAssertion!),
+        }),
     registerDevice: unexpected,
     unregisterDevice: unexpected,
     registerLiveActivity: unexpected,
@@ -221,6 +231,9 @@ const makeHarness = Effect.fn("TestRemoteAuthorization.makeHarness")(function* (
         }),
         Layer.succeed(TokenStore.RemoteDpopAccessTokenStore, tokenStore),
         ConnectionCredentialStore.layerMemory(input.credentials),
+        ...(input.irohGateway === undefined
+          ? []
+          : [Layer.succeed(ClientCapabilities.IrohP2pTunnelGateway, input.irohGateway)]),
         Layer.succeed(
           ClientCapabilities.ClientPresentation,
           ClientCapabilities.ClientPresentation.of({
@@ -1374,6 +1387,72 @@ describe("RemoteEnvironmentAuthorization", () => {
         expect(cached).toEqual(authorized);
       }).pipe(Effect.provide(harness.layer));
       expect(yield* Ref.get(harness.bootstrapCalls)).toBe(1);
+    }),
+  );
+
+  it.effect("passes assertion iroh directAddrs to the local P2P tunnel gateway", () =>
+    Effect.gen(function* () {
+      const forwardTargets = yield* Ref.make<
+        ReadonlyArray<ClientCapabilities.IrohP2pForwardTarget>
+      >([]);
+      const harness = yield* makeHarness({
+        descriptor: DESCRIPTOR,
+        responses: [
+          Response.json({
+            credential: "p2p-bootstrap-credential",
+            expiresAt: "2026-06-06T01:00:00.000Z",
+          }),
+          accessToken("p2p-access-token"),
+          websocketTicket("p2p-ticket"),
+        ],
+        connectAssertion: {
+          assertion: "signed-connect-assertion",
+          expiresAt: "2026-06-06T01:00:00.000Z",
+          environmentId: ENVIRONMENT_ID,
+          endpoint: { ...ENDPOINT, providerKind: "iroh" },
+          iroh: {
+            endpointKey: "0123456789abcdef",
+            endpointId: "a".repeat(64),
+            relayUrl: "https://relay-sg.connect.anywork.im",
+            online: true,
+            lastHeartbeatAt: "2026-06-06T00:59:00.000Z",
+            directAddrs: ["192.168.1.20:54321", "[fd7a:115c:a1e0::1]:54321"],
+            lanHints: ["192.168.1.20:54321", "http://192.168.1.20:3773/"],
+            capabilities: { webhooks: true, guestLinks: true, hostedWeb: true },
+          },
+        },
+        irohGateway: {
+          isAvailable: Effect.succeed(true),
+          getClientEndpointId: Effect.succeedSome("b".repeat(64)),
+          ensureForward: (target) =>
+            Ref.update(forwardTargets, (all) => [...all, target]).pipe(
+              Effect.as({
+                httpBaseUrl: "http://127.0.0.1:41234",
+                wsBaseUrl: "ws://127.0.0.1:41234",
+                clientEndpointId: "b".repeat(64),
+              }),
+            ),
+          removeForward: () => Effect.void,
+          notifyNetworkChange: Effect.void,
+        },
+      });
+      yield* Effect.gen(function* () {
+        const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
+        const authorized = yield* remote.authorizeDpop({
+          expectedEnvironmentId: ENVIRONMENT_ID,
+        });
+        expect(authorized.httpBaseUrl).toBe("http://127.0.0.1:41234");
+        expect(authorized.socketUrl).toContain("ws://127.0.0.1:41234/");
+        expect(authorized.httpAuthorization).toMatchObject({ accessToken: "p2p-access-token" });
+      }).pipe(Effect.provide(harness.layer));
+      expect(yield* Ref.get(forwardTargets)).toEqual([
+        {
+          environmentId: ENVIRONMENT_ID,
+          irohEndpointId: "a".repeat(64),
+          relayUrl: "https://relay-sg.connect.anywork.im",
+          directAddrs: ["192.168.1.20:54321", "[fd7a:115c:a1e0::1]:54321"],
+        },
+      ]);
     }),
   );
 });

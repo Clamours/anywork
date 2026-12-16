@@ -17,66 +17,16 @@ const layerUnusedTailscaleExternalServices = Layer.mergeAll(
   ),
 );
 
-const protonAndTailscaleInterfaces = {
-  pvpnksintrf1: [{ address: "100.85.0.1", family: "IPv4", internal: false }],
-  tailscale0: [{ address: "100.74.126.34", family: "IPv4", internal: false }],
-};
-
 describe("tailscale endpoint provider", () => {
-  it.effect("does not advertise Proton's CGNAT address as a Tailscale pairing endpoint", () =>
-    Effect.gen(function* () {
-      const endpoints = yield* resolveTailscaleAdvertisedEndpoints({
-        port: 3773,
-        networkInterfaces: protonAndTailscaleInterfaces,
-        statusJson: `{"Self":{"TailscaleIPs":["100.74.126.34"]}}`,
-      });
-      assert.deepEqual(
-        endpoints.map((endpoint) => endpoint.httpBaseUrl),
-        ["http://100.74.126.34:3773/"],
-      );
-    }).pipe(Effect.provide(layerUnusedTailscaleExternalServices)),
-  );
-
-  it.effect("keeps native Tailscale interfaces with missing, malformed, or stale status", () =>
-    Effect.gen(function* () {
-      for (const interfaceName of ["tailscale0", "Tailscale"]) {
-        for (const statusJson of [null, "not-json", `{"Self":{"TailscaleIPs":[]}}`]) {
-          const endpoints = yield* resolveTailscaleAdvertisedEndpoints({
-            port: 3773,
-            networkInterfaces: {
-              pvpnksintrf1: protonAndTailscaleInterfaces.pvpnksintrf1,
-              [interfaceName]: protonAndTailscaleInterfaces.tailscale0,
-            },
-            statusJson,
-          });
-          assert.deepEqual(
-            endpoints.map((endpoint) => endpoint.httpBaseUrl),
-            ["http://100.74.126.34:3773/"],
-          );
-        }
-      }
-    }).pipe(Effect.provide(layerUnusedTailscaleExternalServices)),
-  );
-
   it.effect(
-    "recognizes a macOS Tailscale tunnel by its IPv6 address when status is unavailable",
+    "never advertises plain HTTP Tailscale IP endpoints for loopback desktop backends",
     () =>
       Effect.gen(function* () {
         const endpoints = yield* resolveTailscaleAdvertisedEndpoints({
           port: 3773,
-          networkInterfaces: {
-            utun3: [{ address: "100.85.0.1", family: "IPv4", internal: false }],
-            utun4: [
-              { address: "100.74.126.34", family: "IPv4", internal: false },
-              { address: "fd7a:115c:a1e0::1234", family: "IPv6", internal: false },
-            ],
-          },
-          statusJson: null,
+          statusJson: `{"Self":{"TailscaleIPs":["100.74.126.34"]}}`,
         });
-        assert.deepEqual(
-          endpoints.map((endpoint) => endpoint.httpBaseUrl),
-          ["http://100.74.126.34:3773/"],
-        );
+        assert.deepEqual(endpoints, []);
       }).pipe(Effect.provide(layerUnusedTailscaleExternalServices)),
   );
 
@@ -86,10 +36,11 @@ describe("tailscale endpoint provider", () => {
         resolveTailscaleAdvertisedEndpoints({
           port: 3773,
           serveEnabled: true,
-          networkInterfaces: {},
-          statusJson: `{"Self":{"DNSName":"desktop.example.ts.net.","TailscaleIPs":[]}}`,
+          statusJson: `{"Self":{"DNSName":"desktop.example.ts.net.","TailscaleIPs":["100.74.126.34"]}}`,
         }).pipe(
-          Effect.map((endpoints) => endpoints.map((endpoint) => endpoint.status)),
+          Effect.map((endpoints) =>
+            endpoints.map((endpoint) => [endpoint.httpBaseUrl, endpoint.status]),
+          ),
           Effect.provideService(
             HttpClient.HttpClient,
             HttpClient.make((request) =>
@@ -112,8 +63,12 @@ describe("tailscale endpoint provider", () => {
           ),
         );
 
-      assert.deepEqual(yield* magicDnsStatus("desktop-backend"), ["available"]);
-      assert.deepEqual(yield* magicDnsStatus("another-server"), ["unavailable"]);
+      assert.deepEqual(yield* magicDnsStatus("desktop-backend"), [
+        ["https://desktop.example.ts.net/", "available"],
+      ]);
+      assert.deepEqual(yield* magicDnsStatus("another-server"), [
+        ["https://desktop.example.ts.net/", "unavailable"],
+      ]);
     }).pipe(Effect.provide(layerUnusedTailscaleExternalServices)),
   );
 });

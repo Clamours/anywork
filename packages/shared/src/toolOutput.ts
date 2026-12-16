@@ -1,6 +1,7 @@
 import {
   isProviderSendTurnSupportedImageMimeType,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
+  type McpConnectorProposal,
   type ScheduledTaskProposal,
 } from "@t3tools/contracts";
 import * as Predicate from "effect/Predicate";
@@ -14,6 +15,7 @@ import {
   PROPOSE_SCHEDULED_TASK_TOOL_NAME,
   readScheduledTaskProposal,
 } from "./scheduledTaskProposal.ts";
+import { PROPOSE_CONNECTOR_TOOL_NAME, readMcpConnectorProposal } from "./connectorProposal.ts";
 import {
   claudeMcpToolName,
   MCP_APP_OUTPUT_KEY,
@@ -71,6 +73,7 @@ interface CompactToolOutput {
   unlinkedCount?: number;
   sentMessage?: string;
   scheduledTaskProposal?: ScheduledTaskProposal;
+  connectorProposal?: McpConnectorProposal;
   officeSummary?: CompactOfficeToolSummary;
 }
 
@@ -179,6 +182,8 @@ export function compactDynamicToolOutput(
     if (htmlRender !== undefined) output.htmlRender = htmlRender;
     const scheduledTaskProposal = readScheduledTaskProposal(data.scheduledTaskProposal);
     if (scheduledTaskProposal !== undefined) output.scheduledTaskProposal = scheduledTaskProposal;
+    const connectorProposal = readMcpConnectorProposal(data.connectorProposal);
+    if (connectorProposal !== undefined) output.connectorProposal = connectorProposal;
     const mcpApp = readMcpAppReference(data[MCP_APP_OUTPUT_KEY]);
     if (mcpApp !== undefined) output[MCP_APP_OUTPUT_KEY] = mcpApp;
     const existingOfficeSummary = readOfficeSummaryFromToolOutput(data);
@@ -302,6 +307,21 @@ export function scheduledTaskProposalFromToolItem(item: {
   }
   const output = compactDynamicToolOutput(item.output);
   return output?.isError ? undefined : output?.scheduledTaskProposal;
+}
+
+/** The MCP connector draft `t3_connector_propose` returned for one-click approval. */
+export function connectorProposalFromToolItem(item: {
+  readonly toolName: string | null | undefined;
+  readonly output?: unknown;
+}): McpConnectorProposal | undefined {
+  if (
+    item.toolName !== OPENCODE_CODE_MODE_TOOL_NAME &&
+    resolveT3McpToolId(item.toolName) !== PROPOSE_CONNECTOR_TOOL_NAME
+  ) {
+    return undefined;
+  }
+  const output = compactDynamicToolOutput(item.output);
+  return output?.isError ? undefined : output?.connectorProposal;
 }
 
 /** The thread-owned file `preview_recording_stop` stored for the agent. */

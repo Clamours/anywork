@@ -53,7 +53,7 @@ description: "Install, configure, update, or evaluate third-party Agent Skills f
 Follow these repository- and host-safe conventions when installing or updating third-party Agent Skills in AnyWork.
 
 ## 1. Inspect Before Changing State
-- Confirm the source actually provides a \`SKILL.md\` (typically \`skills/<slug>/SKILL.md\`, \`.agents/skills/<slug>/SKILL.md\`, or repo root \`SKILL.md\`), and note whether it is instead an MCP server (which belongs in **Customize -> Connectors**).
+- Confirm the source actually provides a \`SKILL.md\` (typically \`skills/<slug>/SKILL.md\`, \`.agents/skills/<slug>/SKILL.md\`, or repo root \`SKILL.md\`). If it is an MCP server instead, install/verify its runtime dependencies and call \`t3_connector_propose\` (found via \`tool_search\`) so the user can approve and connect it in one click rather than manually filling out **Customize -> Connectors**.
 - Read the repository's \`README\` / \`SKILL.md\` and dependency files (\`requirements.txt\`, \`pyproject.toml\`, \`package.json\`) to identify its official install method, optional extras, required system binaries, and API keys.
 - Stage temporary clones or downloaded archives under \`$ANYWORK_SCRATCH_TMP_DIR\` (when set) or a temporary directory, and remove them when finished.
 

@@ -412,29 +412,48 @@ describe("V2 thread find", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
-  it.effect("skips the empty-response fallback the timeline hides beside an HTML render", () =>
-    Effect.gen(function* () {
-      const projection = yield* setup;
-      const shownRunId = RunId.make("run:shown");
-      yield* commit([run(threadId, shownRunId, 2)]);
-      yield* putItems([
-        {
-          ...item("render", 0, ""),
-          type: "dynamic_tool",
-          toolName: "html_render",
-          input: {},
-          output: { htmlRender: { attachmentId: "visual", title: "Result", height: 120 } },
-        },
-        item("hidden", 1, ""),
-        { ...item("shown", 2, ""), runId: shownRunId },
-      ]);
-      const result = yield* projection.searchThread({ threadId, query: "empty" });
-      assert.equal(result.totalMatches, 1);
-      assert.equal(result.match?.entryId, "shown");
-      const changed = yield* projection.searchThread({ threadId, query: "response" });
-      assert.equal(changed.totalMatches, 1);
-      assert.equal(changed.match?.entryId, "shown");
-    }).pipe(Effect.provide(layerTest)),
+  it.effect(
+    "skips the empty-response fallback the timeline hides beside an HTML render or connector proposal",
+    () =>
+      Effect.gen(function* () {
+        const projection = yield* setup;
+        const shownRunId = RunId.make("run:shown");
+        const proposalRunId = RunId.make("run:proposal");
+        yield* commit([run(threadId, shownRunId, 2), run(threadId, proposalRunId, 3)]);
+        yield* putItems([
+          {
+            ...item("render", 0, ""),
+            type: "dynamic_tool",
+            toolName: "html_render",
+            input: {},
+            output: { htmlRender: { attachmentId: "visual", title: "Result", height: 120 } },
+          },
+          item("hidden", 1, ""),
+          { ...item("shown", 2, ""), runId: shownRunId },
+          {
+            ...item("proposal", 3, ""),
+            runId: proposalRunId,
+            type: "dynamic_tool",
+            toolName: "t3_connector_propose",
+            input: {},
+            output: {
+              connectorProposal: {
+                proposalId: "prop-1",
+                id: "apple-mail",
+                name: "Apple Mail",
+                transport: { kind: "stdio", command: "node", args: ["server.js"] },
+              },
+            },
+          },
+          { ...item("hidden-proposal", 4, ""), runId: proposalRunId },
+        ]);
+        const result = yield* projection.searchThread({ threadId, query: "empty" });
+        assert.equal(result.totalMatches, 1);
+        assert.equal(result.match?.entryId, "shown");
+        const changed = yield* projection.searchThread({ threadId, query: "response" });
+        assert.equal(changed.totalMatches, 1);
+        assert.equal(changed.match?.entryId, "shown");
+      }).pipe(Effect.provide(layerTest)),
   );
 
   it.effect("searches displayed skill labels and invalidates parsed text when labels change", () =>

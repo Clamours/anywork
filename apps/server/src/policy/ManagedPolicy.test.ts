@@ -41,7 +41,7 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
           organization: "Example Corp",
           supportUrl: "https://it.example/t3",
           settings: {
-            "storageCleanup.logsAfterDays": { value: 30, locked: true },
+            "backgroundActivity.profile": { value: "battery-saver", locked: true },
             defaultRuntimeMode: { value: "approval-required", locked: false },
           },
         }),
@@ -49,7 +49,7 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
       assert.deepEqual(policy.summary, {
         organization: "Example Corp",
         supportUrl: "https://it.example/t3",
-        lockedSettings: ["storageCleanup.logsAfterDays"],
+        lockedSettings: ["backgroundActivity.profile"],
       });
     }),
   );
@@ -85,7 +85,7 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
           JSON.stringify({ ...base, settings: { notASetting: { value: 1, locked: true } } }),
           JSON.stringify({
             ...base,
-            settings: { "storageCleanup.logsAfterDayz": { value: 30, locked: true } },
+            settings: { "backgroundActivity.profilz": { value: "balanced", locked: true } },
           }),
           JSON.stringify({
             ...base,
@@ -121,11 +121,6 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
             ...base,
             settings: { compactIdleThreads: { value: false, locked: true } },
           }),
-          // It would look locked while worktreeCleanup, which overrides it, stays the user's.
-          JSON.stringify({
-            ...base,
-            settings: { "storageCleanup.worktreeAfterDays": { value: 7, locked: true } },
-          }),
           // An instance's own variables, home paths, and setup mode would override the lock.
           JSON.stringify({
             ...base,
@@ -159,16 +154,15 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
             Effect.map((error) => error.reason),
           ),
       );
-      assert.lengthOf(reasons, 14);
-      assert.include(reasons[3], "storageCleanup.logsAfterDayz");
+      assert.lengthOf(reasons, 13);
+      assert.include(reasons[3], "backgroundActivity.profilz");
       assert.include(reasons[6], "adds entries users could not remove");
       assert.include(reasons[7], "adds entries users could not remove");
       assert.include(reasons[8], 'manage "defaultModelSelection" as a whole');
       assert.include(reasons[9], 'manage "idleCompaction" instead');
-      assert.include(reasons[10], 'lock "worktreeCleanup" too');
-      assert.include(reasons[11], 'lock "providerInstances.codex" as a whole');
-      assert.include(reasons[12], "holds a credential");
-      assert.include(reasons[13], "a policy cannot override");
+      assert.include(reasons[10], 'lock "providerInstances.codex" as a whole');
+      assert.include(reasons[11], "holds a credential");
+      assert.include(reasons[12], "a policy cannot override");
     }),
   );
 

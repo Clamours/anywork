@@ -168,26 +168,55 @@ describe("learned routes", () => {
     routes?.map((route) => connectionRouteId(route.target)) ?? null;
   const profileOf = (route: ConnectionRoute) => Option.getOrThrow(route.profile);
 
-  it("learns a LAN address over AnyWork Connect, ahead of it, using the AnyWork Connect credential", () => {
+  it("learns a Tailscale address over AnyWork Connect, ahead of it, using the AnyWork Connect credential", () => {
     const routes = mergeLearnedRoutes({
       entry: relayOnly,
       activeRoute: RELAY,
-      reported: [{ httpBaseUrl: "http://192.168.1.10:3773/" }],
+      reported: [{ kind: "tailnet", httpBaseUrl: "https://desk.tail1234.ts.net/" }],
       allowInsecure: true,
     });
-    expect(ids(routes)).toEqual([`learned:${ENVIRONMENT_ID}:http://192.168.1.10:3773`, "relay"]);
+    expect(ids(routes)).toEqual([
+      `learned:${ENVIRONMENT_ID}:https://desk.tail1234.ts.net`,
+      "relay",
+    ]);
     expect(profileOf(routes![0]!)).toMatchObject({
       learned: true,
       authorization: "t3-connect",
-      wsBaseUrl: "ws://192.168.1.10:3773/",
+      network: "tailscale",
+      wsBaseUrl: "wss://desk.tail1234.ts.net/",
     });
   });
 
-  it("replaces a learned LAN address when the server reports a new one", () => {
+  it("ignores LAN and untagged reported endpoints and prunes stale learned LAN routes", () => {
+    const staleLan = learned(
+      `learned:${ENVIRONMENT_ID}:http://192.168.1.10:3773`,
+      "http://192.168.1.10:3773/",
+    );
+    expect(
+      mergeLearnedRoutes({
+        entry: relayOnly,
+        activeRoute: RELAY,
+        reported: [
+          { kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" },
+          { httpBaseUrl: "http://10.0.0.42:3773/" },
+        ],
+        allowInsecure: true,
+      }),
+    ).toBeNull();
+    const pruned = mergeLearnedRoutes({
+      entry: entryWithRoutes(relayOnly, [staleLan, RELAY]),
+      activeRoute: RELAY,
+      reported: [{ kind: "lan", httpBaseUrl: "http://192.168.1.10:3773/" }],
+      allowInsecure: true,
+    });
+    expect(ids(pruned)).toEqual(["relay"]);
+  });
+
+  it("replaces a learned Tailscale address when the server reports a new one", () => {
     const first = mergeLearnedRoutes({
       entry: relayOnly,
       activeRoute: RELAY,
-      reported: [{ httpBaseUrl: "http://192.168.1.10:3773/" }],
+      reported: [{ kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" }],
       allowInsecure: true,
     })!;
     const entry: ConnectionCatalogEntry = {
@@ -199,18 +228,18 @@ describe("learned routes", () => {
     const moved = mergeLearnedRoutes({
       entry,
       activeRoute: RELAY,
-      reported: [{ httpBaseUrl: "http://10.0.0.42:3773/" }],
+      reported: [{ kind: "tailnet", httpBaseUrl: "https://desk.tail1234.ts.net/" }],
       allowInsecure: true,
     });
-    expect(ids(moved)).toEqual([`learned:${ENVIRONMENT_ID}:http://10.0.0.42:3773`, "relay"]);
+    expect(ids(moved)).toEqual([`learned:${ENVIRONMENT_ID}:https://desk.tail1234.ts.net`, "relay"]);
   });
 
   it("keeps a learned route where the user moved it while the server reports it", () => {
-    const lan = { httpBaseUrl: "http://192.168.1.10:3773/" };
+    const tailscale = { kind: "tailnet", httpBaseUrl: "https://desk.tail1234.ts.net/" };
     const first = mergeLearnedRoutes({
       entry: relayOnly,
       activeRoute: RELAY,
-      reported: [lan],
+      reported: [tailscale],
       allowInsecure: true,
     })!;
     const reordered = entryWithRoutes(relayOnly, [first[1]!, first[0]!]);
@@ -218,24 +247,24 @@ describe("learned routes", () => {
       mergeLearnedRoutes({
         entry: reordered,
         activeRoute: RELAY,
-        reported: [lan],
+        reported: [tailscale],
         allowInsecure: true,
       }),
     ).toBeNull();
     const next = mergeLearnedRoutes({
       entry: reordered,
       activeRoute: RELAY,
-      reported: [lan, { httpBaseUrl: "http://100.101.102.103:3773/" }],
+      reported: [tailscale, { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" }],
       allowInsecure: true,
     });
     expect(ids(next)).toEqual([
       `learned:${ENVIRONMENT_ID}:http://100.101.102.103:3773`,
       "relay",
-      `learned:${ENVIRONMENT_ID}:http://192.168.1.10:3773`,
+      `learned:${ENVIRONMENT_ID}:https://desk.tail1234.ts.net`,
     ]);
   });
 
-  it("labels a learned address Tailscale only while the server reports it as tailnet", () => {
+  it("labels only Tailscale endpoints as Tailscale and drops non-tailnet VPNs", () => {
     const tailscale = { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" };
     const mesh = { kind: "lan", httpBaseUrl: "http://100.96.0.1:3773/" };
     const first = mergeLearnedRoutes({
@@ -244,7 +273,7 @@ describe("learned routes", () => {
       reported: [tailscale, mesh],
       allowInsecure: true,
     })!;
-    expect(first.map(connectionRouteLabel)).toEqual(["Tailscale", "VPN", "AnyWork Connect"]);
+    expect(first.map(connectionRouteLabel)).toEqual(["Tailscale", "AnyWork Connect"]);
 
     const corrected = mergeLearnedRoutes({
       entry: entryWithRoutes(relayOnly, first),
@@ -252,22 +281,13 @@ describe("learned routes", () => {
       reported: [{ ...tailscale, kind: "lan" }, mesh],
       allowInsecure: true,
     })!;
-    expect(ids(corrected)).toEqual(ids(first));
-    expect(corrected.map(connectionRouteLabel)).toEqual(["VPN", "VPN", "AnyWork Connect"]);
-    expect(
-      mergeLearnedRoutes({
-        entry: entryWithRoutes(relayOnly, corrected),
-        activeRoute: RELAY,
-        reported: [{ ...tailscale, kind: "lan" }, mesh],
-        allowInsecure: true,
-      }),
-    ).toBeNull();
+    expect(ids(corrected)).toEqual(["relay"]);
   });
 
   it("leaves user routes alone and does not learn an address already saved", () => {
     const entry: ConnectionCatalogEntry = {
-      target: LAN.target,
-      profile: LAN.profile,
+      target: TAILNET.target,
+      profile: TAILNET.profile,
       alternateRoutes: [RELAY],
       enabled: true,
     };
@@ -275,7 +295,7 @@ describe("learned routes", () => {
       mergeLearnedRoutes({
         entry,
         activeRoute: RELAY,
-        reported: [{ httpBaseUrl: "http://192.168.1.10:3773" }],
+        reported: [{ kind: "tailnet", httpBaseUrl: "https://desk.tail1234.ts.net" }],
         allowInsecure: true,
       }),
     ).toBeNull();
@@ -293,7 +313,7 @@ describe("learned routes", () => {
     const routes = mergeLearnedRoutes({
       entry,
       activeRoute: LAN,
-      reported: [{ httpBaseUrl: "https://desk.tail1234.ts.net/" }],
+      reported: [{ kind: "tailnet", httpBaseUrl: "https://desk.tail1234.ts.net/" }],
       allowInsecure: true,
     })!;
     const learned = routes.find((route) => connectionRouteKind(route) === "tailnet")!;
@@ -301,7 +321,7 @@ describe("learned routes", () => {
     expect(credentialConnectionId(connectionRouteId(learned.target))).toBe("lan");
   });
 
-  it("keeps a token paired over HTTPS off plain HTTP addresses outside the tailnet", () => {
+  it("keeps a token paired over HTTPS on tailnet addresses and ignores LAN addresses", () => {
     const entry = entryWithRoutes(relayOnly, [PUBLIC, RELAY]);
     const routes = mergeLearnedRoutes({
       entry,
@@ -321,7 +341,7 @@ describe("learned routes", () => {
     ]);
   });
 
-  it("drops a stale plain HTTP route borrowing an HTTPS-paired token while another route is active", () => {
+  it("refuses and prunes a stale plain HTTP LAN route borrowing an HTTPS-paired token", () => {
     const lanOrigin = "http://10.0.0.42:3773";
     const stale = learned(`learned:${ENVIRONMENT_ID}:${lanOrigin}@public`, `${lanOrigin}/`);
     const entry = entryWithRoutes(relayOnly, [stale, PUBLIC, RELAY]);
@@ -333,36 +353,7 @@ describe("learned routes", () => {
       reported: [{ kind: "lan", httpBaseUrl: `${lanOrigin}/` }],
       allowInsecure: true,
     });
-    // The stale route is gone; the address is learned again with AnyWork Connect's credential.
-    expect(ids(routes)).toEqual([`learned:${ENVIRONMENT_ID}:${lanOrigin}`, "public", "relay"]);
-    expect(profileOf(routes![0]!)).toMatchObject({ authorization: "t3-connect" });
-  });
-
-  it("keeps plain HTTP routes that don't borrow the active HTTPS-paired token", () => {
-    const lanOrigin = "http://10.0.0.42:3773";
-    const overLan = learned(`learned:${ENVIRONMENT_ID}:${lanOrigin}@lan`, `${lanOrigin}/`);
-    const routes = mergeLearnedRoutes({
-      entry: entryWithRoutes(relayOnly, [overLan, LAN, PUBLIC, RELAY]),
-      activeRoute: PUBLIC,
-      reported: [{ kind: "lan", httpBaseUrl: `${lanOrigin}/` }],
-      allowInsecure: true,
-    });
-    expect(routes).toBeNull();
-  });
-
-  it("learns plain HTTP LAN addresses over a token paired over plain HTTP", () => {
-    const entry = entryWithRoutes(relayOnly, [LAN, RELAY]);
-    const routes = mergeLearnedRoutes({
-      entry,
-      activeRoute: LAN,
-      reported: [{ kind: "lan", httpBaseUrl: "http://10.0.0.42:3773/" }],
-      allowInsecure: true,
-    });
-    expect(ids(routes)).toEqual([
-      "lan",
-      `learned:${ENVIRONMENT_ID}:http://10.0.0.42:3773@lan`,
-      "relay",
-    ]);
+    expect(ids(routes)).toEqual(["public", "relay"]);
   });
 
   it("skips plain HTTP from an HTTPS page and never learns loopback", () => {
@@ -371,8 +362,8 @@ describe("learned routes", () => {
         entry: relayOnly,
         activeRoute: RELAY,
         reported: [
-          { httpBaseUrl: "http://192.168.1.10:3773/" },
-          { httpBaseUrl: "http://127.0.0.1:3773/" },
+          { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
+          { kind: "tailnet", httpBaseUrl: "http://127.0.0.1:3773/" },
         ],
         allowInsecure: false,
       }),
@@ -383,7 +374,7 @@ describe("learned routes", () => {
     const overRelay = mergeLearnedRoutes({
       entry: relayOnly,
       activeRoute: RELAY,
-      reported: [{ httpBaseUrl: "http://192.168.1.10:3773/" }],
+      reported: [{ kind: "tailnet", httpBaseUrl: "https://desk.tail1234.ts.net/" }],
       allowInsecure: true,
     })!;
     expect(routesAfterRemoving(overRelay, "relay")).toEqual([]);
@@ -397,7 +388,7 @@ describe("learned routes", () => {
     const overLan = mergeLearnedRoutes({
       entry: paired,
       activeRoute: LAN,
-      reported: [{ httpBaseUrl: "https://desk.tail1234.ts.net/" }],
+      reported: [{ kind: "tailnet", httpBaseUrl: "https://desk.tail1234.ts.net/" }],
       allowInsecure: true,
     })!;
     expect(ids(routesAfterRemoving(overLan, "lan"))).toEqual(["relay"]);
@@ -408,7 +399,7 @@ describe("learned routes", () => {
     const learned = mergeLearnedRoutes({
       entry: relayOnly,
       activeRoute: RELAY,
-      reported: [{ httpBaseUrl: "http://192.168.1.10:3773/" }],
+      reported: [{ kind: "tailnet", httpBaseUrl: "https://desk.tail1234.ts.net/" }],
       allowInsecure: true,
     })!;
     expect(removedWithRelay(relayOnly)).toBe(true);
@@ -420,7 +411,7 @@ describe("learned routes", () => {
     const learned = mergeLearnedRoutes({
       entry: relayOnly,
       activeRoute: RELAY,
-      reported: [{ httpBaseUrl: "http://192.168.1.10:3773/" }],
+      reported: [{ kind: "tailnet", httpBaseUrl: "https://desk.tail1234.ts.net/" }],
       allowInsecure: true,
     })!;
     const withLearned: ConnectionCatalogEntry = {
@@ -438,22 +429,22 @@ describe("learned routes", () => {
     const first = mergeLearnedRoutes({
       entry: relayOnly,
       activeRoute: RELAY,
-      reported: [{ httpBaseUrl: "http://192.168.1.10:3773/" }],
+      reported: [{ kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" }],
       allowInsecure: true,
     })!;
-    const learnedLan = first[0]!;
+    const learnedTailnet = first[0]!;
     const entry: ConnectionCatalogEntry = {
       ...relayOnly,
-      target: learnedLan.target,
-      profile: learnedLan.profile,
+      target: learnedTailnet.target,
+      profile: learnedTailnet.profile,
       alternateRoutes: first.slice(1),
     };
     const next = mergeLearnedRoutes({
       entry,
-      activeRoute: learnedLan,
+      activeRoute: learnedTailnet,
       reported: [
-        { httpBaseUrl: "http://192.168.1.10:3773/" },
-        { httpBaseUrl: "https://desk.tail1234.ts.net/" },
+        { kind: "tailnet", httpBaseUrl: "http://100.101.102.103:3773/" },
+        { kind: "tailnet", httpBaseUrl: "https://desk.tail1234.ts.net/" },
       ],
       allowInsecure: true,
     })!;
@@ -463,11 +454,11 @@ describe("learned routes", () => {
     }
   });
 
-  it("saves a scheme change on the same host as a new address", () => {
+  it("saves a scheme change on the same tailnet host as a new address", () => {
     const first = mergeLearnedRoutes({
       entry: relayOnly,
       activeRoute: RELAY,
-      reported: [{ httpBaseUrl: "http://desk.local:3773/" }],
+      reported: [{ kind: "tailnet", httpBaseUrl: "http://desk.tail1234.ts.net:3773/" }],
       allowInsecure: true,
     })!;
     const entry: ConnectionCatalogEntry = {
@@ -479,10 +470,12 @@ describe("learned routes", () => {
     const moved = mergeLearnedRoutes({
       entry,
       activeRoute: RELAY,
-      reported: [{ httpBaseUrl: "https://desk.local:3773/" }],
+      reported: [{ kind: "tailnet", httpBaseUrl: "https://desk.tail1234.ts.net:3773/" }],
       allowInsecure: true,
     });
     expect(moved).not.toBeNull();
-    expect(profileOf(moved![0]!)).toMatchObject({ httpBaseUrl: "https://desk.local:3773/" });
+    expect(profileOf(moved![0]!)).toMatchObject({
+      httpBaseUrl: "https://desk.tail1234.ts.net:3773/",
+    });
   });
 });

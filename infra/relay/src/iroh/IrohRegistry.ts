@@ -78,6 +78,7 @@ export function buildIrohEndpointInfo(
     readonly endpointKey: string | null;
     readonly irohEndpointId: string | null;
     readonly preferredRelayUrl: string | null;
+    readonly directAddrsJson?: ReadonlyArray<string> | null;
     readonly lanHintsJson: ReadonlyArray<string> | null;
     readonly gatewayWebhooksEnabled: boolean;
     readonly gatewayGuestLinksEnabled: boolean;
@@ -93,6 +94,9 @@ export function buildIrohEndpointInfo(
     relayUrl: row.preferredRelayUrl,
     online: row.irohEndpointId !== null && isIrohHeartbeatOnline(row.lastHeartbeatAt, nowMillis),
     lastHeartbeatAt: row.lastHeartbeatAt,
+    ...(row.directAddrsJson && row.directAddrsJson.length > 0
+      ? { directAddrs: row.directAddrsJson }
+      : {}),
     ...(row.lanHintsJson && row.lanHintsJson.length > 0 ? { lanHints: row.lanHintsJson } : {}),
     capabilities: {
       webhooks: row.gatewayWebhooksEnabled,
@@ -494,6 +498,7 @@ export const layer = Layer.effect(
           endpointKey: relayEnvironmentLinks.endpointKey,
           irohEndpointId: relayEnvironmentLinks.irohEndpointId,
           preferredRelayUrl: relayEnvironmentLinks.preferredRelayUrl,
+          directAddrsJson: relayEnvironmentLinks.directAddrsJson,
           lanHintsJson: relayEnvironmentLinks.lanHintsJson,
           gatewayWebhooksEnabled: relayEnvironmentLinks.gatewayWebhooksEnabled,
           gatewayGuestLinksEnabled: relayEnvironmentLinks.gatewayGuestLinksEnabled,

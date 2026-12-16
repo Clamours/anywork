@@ -105,11 +105,7 @@ describe("searchSettings", () => {
     expect(searchSettings("pairing remote", ITEMS).map((item) => item.id)).toEqual([
       "network-access",
     ]);
-    expect(
-      searchSettings("remote pairing")
-        .slice(0, 2)
-        .map((item) => item.id),
-    ).toEqual(["network-access", "connections-environment"]);
+    expect(searchSettings("remote pairing")[0]?.id).toBe("connections-environment");
   });
 
   it("hides desktop-only settings from browser search", () => {
@@ -131,7 +127,6 @@ describe("searchSettings", () => {
     const gatedIds = new Set<string>([
       "follow-change-request-templates",
       "git-fetch-interval",
-      "network-access",
       "publish-agent-activity",
       "provider-health-check-interval",
       "source-control-writer-model",
@@ -213,9 +208,8 @@ describe("searchSettings", () => {
 
   it("finds rows by the titles shown on their pages", () => {
     for (const [title, id] of [
-      ["Automatic worktree cleanup", "storage-worktrees"],
-      ["Delete old browser artifacts", "storage-artifacts"],
-      ["Delete old rotated logs", "storage-artifacts"],
+      ["Disk usage", "storage-usage"],
+      ["Old tool versions", "storage-obsolete-tools"],
       ["Custom search URL", "browser-search-engine"],
       ["Native sessions", "providers"],
       ["CODEX_HOME path", "providers"],
@@ -340,9 +334,14 @@ describe("movedSettingsPath", () => {
       "/settings/worktrees",
     );
     expect(movedSettingsPath("/settings/appearance", "diff-color-scheme")).toBe("/settings/diffs");
-    expect(movedSettingsPath("/settings/connections", "network-access")).toBe("/settings/access");
-    expect(movedSettingsPath("/settings/storage", "storage-worktrees")).toBe("/settings/worktrees");
-    expect(movedSettingsPath("/settings/storage", "")).toBe("/settings/maintenance");
+    expect(movedSettingsPath("/settings/connections", "tailscale-https")).toBe("/settings/access");
+    expect(movedSettingsPath("/settings/storage", "")).toBeNull();
+    expect(movedSettingsPath("/settings/maintenance", "storage-artifacts")).toBe(
+      "/settings/storage",
+    );
+    expect(movedSettingsPath("/settings/maintenance", "storage-delete-now")).toBe(
+      "/settings/storage",
+    );
     expect(movedSettingsPath("/settings/integrations", "devices")).toBe("/settings/devices");
     expect(movedSettingsPath("/settings/beta", "")).toBe("/settings/labs");
   });

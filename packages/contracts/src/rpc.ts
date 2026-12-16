@@ -406,7 +406,26 @@ import {
 } from "./providerUsageLimits.ts";
 import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
 import {
-  StorageCleanupReport,
+  StorageCleanInput,
+  StorageCleanResult,
+  StorageUsageError,
+  StorageUsageInput,
+  StorageUsageSnapshot,
+} from "./storageUsage.ts";
+import {
+  MigrationCreateExportInput,
+  MigrationCreateExportResult,
+  MigrationError,
+  MigrationEstimateInput,
+  MigrationEstimateResult,
+  MigrationExecuteImportInput,
+  MigrationExecuteImportResult,
+  MigrationInitUploadInput,
+  MigrationInitUploadResult,
+  MigrationPreflightInput,
+  MigrationPreflightReport,
+} from "./migration.ts";
+import {
   DatabaseReclaimError,
   DatabaseStorageStatus,
   ServerSettings,
@@ -539,6 +558,8 @@ import {
   PluginError,
   PluginPackageDeleteInput,
   PluginPackageImportInput,
+  McpConnectorApproveProposalInput,
+  McpConnectorApproveProposalResult,
   PluginPackageListInput,
   PluginPackageListResult,
   PluginPackageRefreshInput,
@@ -581,7 +602,9 @@ export const WS_METHODS = {
   mcpAppsUpdateModelContext: "mcpApps.updateModelContext",
 
   pluginsConnectorsList: "plugins.connectors.list",
+  pluginsConnectorsSubscribe: "plugins.connectors.subscribe",
   pluginsConnectorsUpsert: "plugins.connectors.upsert",
+  pluginsConnectorsApproveProposal: "plugins.connectors.approveProposal",
   pluginsConnectorsDelete: "plugins.connectors.delete",
   pluginsConnectorsSetEnabled: "plugins.connectors.setEnabled",
   pluginsConnectorsRefresh: "plugins.connectors.refresh",
@@ -693,10 +716,15 @@ export const WS_METHODS = {
   serverCommitDesktopUpdate: "server.commitDesktopUpdate",
   serverUpsertKeybinding: "server.upsertKeybinding",
   serverRemoveKeybinding: "server.removeKeybinding",
-  serverRunStorageCleanup: "server.runStorageCleanup",
-  serverGetStorageCleanupReport: "server.getStorageCleanupReport",
+  serverGetStorageUsage: "server.getStorageUsage",
+  serverCleanStorage: "server.cleanStorage",
   serverGetDatabaseStorage: "server.getDatabaseStorage",
   serverReclaimDatabaseSpace: "server.reclaimDatabaseSpace",
+  migrationEstimate: "migration.estimate",
+  migrationCreateExport: "migration.createExport",
+  migrationInitUpload: "migration.initUpload",
+  migrationPreflightImport: "migration.preflightImport",
+  migrationExecuteImport: "migration.executeImport",
   peerLinksList: "peerLinks.list",
   peerLinksLink: "peerLinks.link",
   peerLinksUnlink: "peerLinks.unlink",
@@ -1029,16 +1057,16 @@ const WsServerCommitDesktopUpdateRpc = Rpc.make(WS_METHODS.serverCommitDesktopUp
   error: Schema.Union([ServerSelfUpdateError, EnvironmentAuthorizationError]),
 });
 
-const WsServerRunStorageCleanupRpc = Rpc.make(WS_METHODS.serverRunStorageCleanup, {
-  payload: Schema.Struct({}),
-  success: StorageCleanupReport,
-  error: Schema.Union([ServerSettingsError, EnvironmentAuthorizationError]),
+const WsServerGetStorageUsageRpc = Rpc.make(WS_METHODS.serverGetStorageUsage, {
+  payload: StorageUsageInput,
+  success: StorageUsageSnapshot,
+  error: Schema.Union([StorageUsageError, EnvironmentAuthorizationError]),
 });
-const WsServerGetStorageCleanupReportRpc = Rpc.make(WS_METHODS.serverGetStorageCleanupReport, {
-  payload: Schema.Struct({}),
-  success: Schema.NullOr(StorageCleanupReport),
-  stream: true,
-  error: EnvironmentAuthorizationError,
+
+const WsServerCleanStorageRpc = Rpc.make(WS_METHODS.serverCleanStorage, {
+  payload: StorageCleanInput,
+  success: StorageCleanResult,
+  error: Schema.Union([StorageUsageError, EnvironmentAuthorizationError]),
 });
 
 const WsServerGetDatabaseStorageRpc = Rpc.make(WS_METHODS.serverGetDatabaseStorage, {
@@ -1051,6 +1079,36 @@ const WsServerGetDatabaseStorageRpc = Rpc.make(WS_METHODS.serverGetDatabaseStora
 const WsServerReclaimDatabaseSpaceRpc = Rpc.make(WS_METHODS.serverReclaimDatabaseSpace, {
   payload: Schema.Struct({}),
   error: Schema.Union([DatabaseReclaimError, EnvironmentAuthorizationError]),
+});
+
+const WsMigrationEstimateRpc = Rpc.make(WS_METHODS.migrationEstimate, {
+  payload: MigrationEstimateInput,
+  success: MigrationEstimateResult,
+  error: Schema.Union([MigrationError, EnvironmentAuthorizationError]),
+});
+
+const WsMigrationCreateExportRpc = Rpc.make(WS_METHODS.migrationCreateExport, {
+  payload: MigrationCreateExportInput,
+  success: MigrationCreateExportResult,
+  error: Schema.Union([MigrationError, EnvironmentAuthorizationError]),
+});
+
+const WsMigrationInitUploadRpc = Rpc.make(WS_METHODS.migrationInitUpload, {
+  payload: MigrationInitUploadInput,
+  success: MigrationInitUploadResult,
+  error: Schema.Union([MigrationError, EnvironmentAuthorizationError]),
+});
+
+const WsMigrationPreflightImportRpc = Rpc.make(WS_METHODS.migrationPreflightImport, {
+  payload: MigrationPreflightInput,
+  success: MigrationPreflightReport,
+  error: Schema.Union([MigrationError, EnvironmentAuthorizationError]),
+});
+
+const WsMigrationExecuteImportRpc = Rpc.make(WS_METHODS.migrationExecuteImport, {
+  payload: MigrationExecuteImportInput,
+  success: MigrationExecuteImportResult,
+  error: Schema.Union([MigrationError, EnvironmentAuthorizationError]),
 });
 
 const WsPeerLinksListRpc = Rpc.make(WS_METHODS.peerLinksList, {
@@ -2393,11 +2451,27 @@ const WsPluginsConnectorsListRpc = Rpc.make(WS_METHODS.pluginsConnectorsList, {
   error: Schema.Union([PluginError, EnvironmentAuthorizationError]),
 });
 
+const WsPluginsConnectorsSubscribeRpc = Rpc.make(WS_METHODS.pluginsConnectorsSubscribe, {
+  payload: McpConnectorListInput,
+  success: McpConnectorListResult,
+  error: Schema.Union([PluginError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
 const WsPluginsConnectorsUpsertRpc = Rpc.make(WS_METHODS.pluginsConnectorsUpsert, {
   payload: McpConnectorUpsertInput,
   success: McpConnectorView,
   error: Schema.Union([PluginError, EnvironmentAuthorizationError]),
 });
+
+const WsPluginsConnectorsApproveProposalRpc = Rpc.make(
+  WS_METHODS.pluginsConnectorsApproveProposal,
+  {
+    payload: McpConnectorApproveProposalInput,
+    success: McpConnectorApproveProposalResult,
+    error: Schema.Union([PluginError, EnvironmentAuthorizationError]),
+  },
+);
 
 const WsPluginsConnectorsDeleteRpc = Rpc.make(WS_METHODS.pluginsConnectorsDelete, {
   payload: McpConnectorDeleteInput,
@@ -2803,11 +2877,16 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerCommitDesktopUpdateRpc,
   WsServerUpsertKeybindingRpc,
   WsServerRemoveKeybindingRpc,
-  WsServerRunStorageCleanupRpc,
-  WsServerGetStorageCleanupReportRpc,
+  WsServerGetStorageUsageRpc,
+  WsServerCleanStorageRpc,
   WsServerGetDatabaseStorageRpc,
   WsServerGetSettingsRpc,
   WsServerReclaimDatabaseSpaceRpc,
+  WsMigrationEstimateRpc,
+  WsMigrationCreateExportRpc,
+  WsMigrationInitUploadRpc,
+  WsMigrationPreflightImportRpc,
+  WsMigrationExecuteImportRpc,
   WsServerUpdateSettingsRpc,
   WsPeerLinksListRpc,
   WsPeerLinksLinkRpc,
@@ -2943,7 +3022,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsMcpAppsReadResourceRpc,
   WsMcpAppsUpdateModelContextRpc,
   WsPluginsConnectorsListRpc,
+  WsPluginsConnectorsSubscribeRpc,
   WsPluginsConnectorsUpsertRpc,
+  WsPluginsConnectorsApproveProposalRpc,
   WsPluginsConnectorsDeleteRpc,
   WsPluginsConnectorsSetEnabledRpc,
   WsPluginsConnectorsRefreshRpc,

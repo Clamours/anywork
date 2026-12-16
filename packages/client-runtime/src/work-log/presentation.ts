@@ -668,6 +668,7 @@ function summaryActionPriority(action: ToolGroupAction | T3McpToolSummaryAction)
     case "background-wait":
     case "schedule-create":
     case "schedule-propose":
+    case "connector-propose":
     case "schedule-update":
     case "schedule-delete":
     case "schedule-run":

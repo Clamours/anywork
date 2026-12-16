@@ -223,6 +223,7 @@ export class BotMemoryService extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<BotMemoryFact>, BotError>;
     readonly getCounts: (botId: BotId) => Effect.Effect<BotMemoryCounts, BotError>;
     readonly deleteBotFiles: (botId: BotId) => Effect.Effect<void, BotError>;
+    readonly syncBotFromDisk?: (botId: BotId) => Effect.Effect<void, BotError>;
   }
 >()("t3/bots/BotMemoryService") {}
 
@@ -1039,6 +1040,16 @@ export const layer = Layer.effect(
         .pipe(Effect.mapError((cause) => storageError("deleteBotFiles.sql", cause)));
     });
 
+    const syncBotFromDisk: NonNullable<BotMemoryService["Service"]["syncBotFromDisk"]> = Effect.fn(
+      "BotMemoryService.syncBotFromDisk",
+    )(function* (botId) {
+      yield* assertBotIdSegment(botId);
+      yield* syncShardDiskToIndex({ ownerBotId: botId, scope: "agent", tier: "profile" });
+      yield* syncShardDiskToIndex({ ownerBotId: botId, scope: "agent", tier: "log" });
+      yield* syncShardDiskToIndex({ ownerBotId: botId, scope: "user", tier: "profile" });
+      yield* syncShardDiskToIndex({ ownerBotId: botId, scope: "user", tier: "log" });
+    });
+
     return BotMemoryService.of({
       botsRootDir,
       readSoul,
@@ -1049,6 +1060,7 @@ export const layer = Layer.effect(
       recall,
       getCounts,
       deleteBotFiles,
+      syncBotFromDisk,
     });
   }),
 );

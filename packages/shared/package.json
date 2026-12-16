@@ -31,6 +31,10 @@
       "types": "./src/scheduledTaskProposal.ts",
       "import": "./src/scheduledTaskProposal.ts"
     },
+    "./connectorProposal": {
+      "types": "./src/connectorProposal.ts",
+      "import": "./src/connectorProposal.ts"
+    },
     "./botStarterPatrol": {
       "types": "./src/botStarterPatrol.ts",
       "import": "./src/botStarterPatrol.ts"

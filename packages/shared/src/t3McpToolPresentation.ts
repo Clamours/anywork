@@ -98,7 +98,10 @@ export type T3McpToolSummaryAction =
   | "bot-memory-delete"
   | "bot-memory-recall"
   | "bot-soul-update"
-  | "thread-watch";
+  | "thread-watch"
+  | "connector-list"
+  | "connector-search"
+  | "connector-propose";
 
 export interface T3McpToolDefinition {
   readonly displayName: string;
@@ -486,6 +489,15 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   bot_memory_recall: tool(["Recall", "Recalling", "Recalled", "bot memory"], "bot-memory-recall"),
   bot_soul_update: tool(["Update", "Updating", "Updated", "bot instructions"], "bot-soul-update"),
   t3_thread_watch: tool(["Watch", "Watching", "Watching", "a thread"], "thread-watch"),
+  t3_connector_list: tool(["List", "Listing", "Listed", "MCP connectors"], "connector-list"),
+  t3_connector_search_registry: tool(
+    ["Search", "Searching", "Searched", "MCP connector registry"],
+    "connector-search",
+  ),
+  t3_connector_propose: tool(
+    ["Propose", "Proposing", "Proposed", "an MCP connector"],
+    "connector-propose",
+  ),
 };
 
 export const T3_MCP_TOOL_NAMES: ReadonlySet<string> = new Set(Object.keys(T3_MCP_TOOLS));

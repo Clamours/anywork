@@ -168,7 +168,7 @@ describe("managed settings across environments", () => {
       ...environment(secondId, DEFAULT_SERVER_SETTINGS),
       serverConfig: {
         ...environment(secondId, DEFAULT_SERVER_SETTINGS).serverConfig,
-        managedPolicy: { organization: "Example Corp", lockedSettings: ["storageCleanup"] },
+        managedPolicy: { organization: "Example Corp", lockedSettings: ["backgroundActivity"] },
       },
     } as SettingsTarget;
     const targets = resolveMobileSettingsTargets(
@@ -176,13 +176,13 @@ describe("managed settings across environments", () => {
       null,
     );
 
-    expect(managedSettingReason(targets, ["storageCleanup.logsAfterDays"])).toBe(
+    expect(managedSettingReason(targets, ["backgroundActivity.profile"])).toBe(
       "Managed by Example Corp.",
     );
-    expect(managedSettingReason(targets, ["defaultAutoPull", "storageCleanup"])).toBe(
+    expect(managedSettingReason(targets, ["defaultAutoPull", "backgroundActivity"])).toBe(
       "Managed by Example Corp.",
     );
     expect(managedSettingReason(targets, ["defaultAutoPull"])).toBeUndefined();
-    expect(managedSettingReason(targets.slice(0, 1), ["storageCleanup"])).toBeUndefined();
+    expect(managedSettingReason(targets.slice(0, 1), ["backgroundActivity"])).toBeUndefined();
   });
 });

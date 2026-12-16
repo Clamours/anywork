@@ -1438,9 +1438,20 @@ export function createServerEnvironmentAtoms<R, E>(
 
   return {
     configValueAtom,
-    runStorageCleanup: createEnvironmentRpcCommand(runtime, {
-      label: "environment-data:server:run-storage-cleanup",
-      tag: WS_METHODS.serverRunStorageCleanup,
+    storageUsage: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:server:storage-usage",
+      tag: WS_METHODS.serverGetStorageUsage,
+      staleTimeMs: 60_000,
+      idleTtlMs: 30_000,
+    }),
+    refreshStorageUsage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:refresh-storage-usage",
+      tag: WS_METHODS.serverGetStorageUsage,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    cleanStorage: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:clean-storage",
+      tag: WS_METHODS.serverCleanStorage,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
     prepareTriage: createEnvironmentRpcCommand(runtime, {
@@ -1455,10 +1466,28 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverReclaimDatabaseSpace,
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
-    storageCleanupReport: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
-      label: "environment-data:server:storage-cleanup-report",
-      tag: WS_METHODS.serverGetStorageCleanupReport,
-      idleTtlMs: 0,
+    migrationEstimate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:migration-estimate",
+      tag: WS_METHODS.migrationEstimate,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    migrationCreateExport: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:migration-create-export",
+      tag: WS_METHODS.migrationCreateExport,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
+    }),
+    migrationInitUpload: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:migration-init-upload",
+      tag: WS_METHODS.migrationInitUpload,
+    }),
+    migrationPreflightImport: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:migration-preflight-import",
+      tag: WS_METHODS.migrationPreflightImport,
+    }),
+    migrationExecuteImport: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:migration-execute-import",
+      tag: WS_METHODS.migrationExecuteImport,
+      concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
     updateStateAtom,
     settingsValueAtom,

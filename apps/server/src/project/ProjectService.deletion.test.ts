@@ -500,13 +500,9 @@ it.effect("deletes a project without force once its imported threads were delete
   }).pipe(Effect.provide(layerDatabase)),
 );
 
-it.effect.each([
-  { policy: "no", worktreeCleanup: undefined },
-  { policy: "its off", worktreeCleanup: { mode: "off" } as const },
-  { policy: "its legacy", worktreeCleanup: null },
-])(
-  "clears a deleted project's settings overrides, keeping $policy worktree cleanup policy, so a machine-disabled instance cannot stay alive",
-  ({ worktreeCleanup }) =>
+it.effect(
+  "clears a deleted project's settings overrides so a machine-disabled instance cannot stay alive",
+  () =>
     Effect.gen(function* () {
       const projectId = ProjectId.make("project:overrides-cleanup");
       const instanceId = ProviderInstanceId.make("codex_work");
@@ -520,7 +516,6 @@ it.effect.each([
             [projectId]: {
               providerInstances: { [instanceId]: { enabled: true } },
               defaultAutoPull: true,
-              ...(worktreeCleanup === undefined ? {} : { worktreeCleanup }),
             },
           },
         });
@@ -530,12 +525,7 @@ it.effect.each([
           projectId,
         });
 
-        const entry = (yield* serverSettings.getSettings).projectSettingsOverrides[projectId];
-        if (worktreeCleanup === undefined) {
-          assert.isUndefined(entry);
-        } else {
-          assert.deepStrictEqual(entry, { worktreeCleanup, providerInstances: {} });
-        }
+        assert.isUndefined((yield* serverSettings.getSettings).projectSettingsOverrides[projectId]);
 
         const liveProjectId = ProjectId.make("project:still-live");
         const missingProjectId = ProjectId.make("project:missing");
@@ -546,18 +536,14 @@ it.effect.each([
             [projectId]: {
               providerInstances: { [instanceId]: { enabled: true } },
               defaultAutoPull: true,
-              ...(worktreeCleanup === undefined ? {} : { worktreeCleanup }),
             },
             [liveProjectId]: { defaultAutoPull: true },
-            [missingProjectId]: { worktreeCleanup: { mode: "off" } },
+            [missingProjectId]: { defaultAutoPull: false },
           },
         });
         yield* ProjectSettingsOverrideSweep.sweep;
         assert.deepStrictEqual((yield* serverSettings.getSettings).projectSettingsOverrides, {
           [liveProjectId]: { defaultAutoPull: true },
-          ...(worktreeCleanup === undefined
-            ? {}
-            : { [projectId]: { worktreeCleanup, providerInstances: {} } }),
         });
       }).pipe(Effect.provide(layerServices));
     }).pipe(Effect.provide(layerDatabase)),

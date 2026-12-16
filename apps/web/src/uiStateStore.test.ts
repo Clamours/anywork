@@ -24,7 +24,6 @@ function makeUiState(overrides: Partial<UiState> = {}): UiState {
     sidebarProjectsExpanded: true,
     threadLastVisitedAtById: {},
     threadChangedFilesExpandedById: {},
-    defaultAdvertisedEndpointKey: null,
     pullRequestMergeMethod: "merge",
     ...overrides,
   };
@@ -120,7 +119,6 @@ describe("parsePersistedState", () => {
         "environment:thread-1": "2026-02-25T12:35:00.000Z",
         invalid: "not-a-date",
       },
-      defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       threadChangedFilesExpansionVersion: 2,
       threadChangedFilesExpandedById: {
         "environment:thread-1": {
@@ -138,7 +136,6 @@ describe("parsePersistedState", () => {
       threadLastVisitedAtById: {
         "environment:thread-1": "2026-02-25T12:35:00.000Z",
       },
-      defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
       sidebarProjectsExpanded: true,
       pullRequestMergeMethod: "merge",
@@ -234,7 +231,6 @@ describe("uiStateStore persistence", () => {
           "turn-2": true,
         },
       },
-      defaultAdvertisedEndpointKey: "desktop-core:lan:http",
     });
 
     persistState(state);
@@ -250,7 +246,6 @@ describe("uiStateStore persistence", () => {
       threadLastVisitedAtById: {
         "environment:thread-1": "2026-02-25T12:35:00.000Z",
       },
-      defaultAdvertisedEndpointKey: "desktop-core:lan:http",
       sidebarProjectScopeKeys: [],
       sidebarProjectScopeKey: null,
       sidebarProjectsExpanded: true,

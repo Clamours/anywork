@@ -1607,6 +1607,8 @@ export const layer: Layer.Layer<
                 modelSelection: run.modelSelection,
                 runtimePolicy: resolvedRuntimePolicy,
                 importedNativeSession,
+                requireTranscriptOnDisk:
+                  providerThread.nativeMetadata?.requireNativeTranscript === true,
               }),
         );
         if (resumed._tag === "Success") {

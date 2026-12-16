@@ -2,7 +2,11 @@ import { WS_METHODS } from "@t3tools/contracts";
 import type { Atom } from "effect/reactivity";
 
 import type { EnvironmentRegistry } from "../connection/registry.ts";
-import { createEnvironmentRpcCommand, createEnvironmentRpcQueryAtomFamily } from "./runtime.ts";
+import {
+  createEnvironmentRpcCommand,
+  createEnvironmentRpcQueryAtomFamily,
+  createEnvironmentRpcSubscriptionAtomFamily,
+} from "./runtime.ts";
 
 export function createPluginsEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
@@ -12,9 +16,17 @@ export function createPluginsEnvironmentAtoms<R, E>(
       label: "environment-data:plugins:connectors-list",
       tag: WS_METHODS.pluginsConnectorsList,
     }),
+    connectorsLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:plugins:connectors:live",
+      tag: WS_METHODS.pluginsConnectorsSubscribe,
+    }),
     upsertConnector: createEnvironmentRpcCommand(runtime, {
       label: "environment-command:plugins:connectors-upsert",
       tag: WS_METHODS.pluginsConnectorsUpsert,
+    }),
+    approveConnectorProposal: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:plugins:connectors-approve-proposal",
+      tag: WS_METHODS.pluginsConnectorsApproveProposal,
     }),
     deleteConnector: createEnvironmentRpcCommand(runtime, {
       label: "environment-command:plugins:connectors-delete",

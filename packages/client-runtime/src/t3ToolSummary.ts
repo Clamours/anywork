@@ -231,6 +231,23 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "connector-propose": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg(
+              "{count, plural, one {Proposed {count} MCP connector} other {Proposed {count} MCP connectors}}",
+              { count },
+            ),
+          )
+        : resolve(
+            msg(
+              "{count, plural, one {Tried to propose {count} MCP connector} other {Tried to propose {count} MCP connectors}}",
+              { count },
+            ),
+          );
+      break;
+    }
     case "schedule-update": {
       const count = countEntities(entityIds("scheduledTaskId"));
       label = done
@@ -1039,6 +1056,40 @@ export function summarizeT3ToolCalls(
         : resolve(
             msg(
               "{count, plural, one {Tried to list scheduled tasks {count} time} other {Tried to list scheduled tasks {count} times}}",
+              { count },
+            ),
+          );
+      break;
+    }
+    case "connector-list": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg(
+              "{count, plural, one {Listed MCP connectors {count} time} other {Listed MCP connectors {count} times}}",
+              { count },
+            ),
+          )
+        : resolve(
+            msg(
+              "{count, plural, one {Tried to list MCP connectors {count} time} other {Tried to list MCP connectors {count} times}}",
+              { count },
+            ),
+          );
+      break;
+    }
+    case "connector-search": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg(
+              "{count, plural, one {Searched MCP registry {count} time} other {Searched MCP registry {count} times}}",
+              { count },
+            ),
+          )
+        : resolve(
+            msg(
+              "{count, plural, one {Tried to search MCP registry {count} time} other {Tried to search MCP registry {count} times}}",
               { count },
             ),
           );

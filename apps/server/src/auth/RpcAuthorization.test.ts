@@ -123,6 +123,7 @@ describe("RPC authorization scopes", () => {
   it("assigns least-privilege scopes to MCP Hub connector, skill, and plugin package RPCs", () => {
     for (const method of [
       WS_METHODS.pluginsConnectorsList,
+      WS_METHODS.pluginsConnectorsSubscribe,
       WS_METHODS.pluginsConnectorsSearchRegistry,
       WS_METHODS.pluginsPackagesList,
     ]) {
@@ -140,6 +141,7 @@ describe("RPC authorization scopes", () => {
     }
     for (const method of [
       WS_METHODS.pluginsConnectorsUpsert,
+      WS_METHODS.pluginsConnectorsApproveProposal,
       WS_METHODS.pluginsConnectorsDelete,
       WS_METHODS.pluginsConnectorsSetEnabled,
       WS_METHODS.pluginsConnectorsRefresh,
@@ -673,33 +675,37 @@ it.effect("separates host file URLs from readable attachment URLs", () =>
   }),
 );
 
-it.effect("denies manual cleanup before the handler without settings permission", () =>
+it.effect("requires settings write permission to clean storage", () =>
   Effect.gen(function* () {
     const group = WsRpcGroup.omit(
       ...[...WsRpcGroup.requests.keys()].filter(
         (
           tag,
-        ): tag is Exclude<
-          keyof typeof RPC_REQUIRED_SCOPES,
-          typeof WS_METHODS.serverRunStorageCleanup
-        > => tag !== WS_METHODS.serverRunStorageCleanup,
+        ): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof WS_METHODS.serverCleanStorage> =>
+          tag !== WS_METHODS.serverCleanStorage,
       ),
     );
     let handled = false;
     const client = yield* RpcTest.makeClient(group).pipe(
       Effect.provide(
         Layer.mergeAll(
-          group.toLayerHandler(WS_METHODS.serverRunStorageCleanup, () =>
+          group.toLayerHandler(WS_METHODS.serverCleanStorage, () =>
             Effect.sync(() => {
               handled = true;
               return {
-                trigger: "manual" as const,
-                startedAt: "2026-10-09T12:00:00.000Z",
-                finishedAt: "2026-10-09T12:00:00.000Z",
-                entries: [],
-                counts: { removed: 0, kept: 0, failed: 0 },
-                omittedCount: 0,
                 bytesFreed: 0,
+                removedCount: 0,
+                skipped: [],
+                snapshot: {
+                  scannedAt: "2026-10-09T12:00:00.000Z",
+                  durationMs: 0,
+                  totalBytes: 0,
+                  reclaimableBytes: 0,
+                  volumeTotalBytes: null,
+                  volumeAvailableBytes: null,
+                  partial: false,
+                  categories: [],
+                },
               };
             }),
           ),
@@ -707,7 +713,11 @@ it.effect("denies manual cleanup before the handler without settings permission"
         ),
       ),
     );
-    expect(yield* client[WS_METHODS.serverRunStorageCleanup]({}).pipe(Effect.flip)).toMatchObject({
+    expect(
+      yield* client[WS_METHODS.serverCleanStorage]({
+        action: { kind: "prune-obsolete-tools" },
+      }).pipe(Effect.flip),
+    ).toMatchObject({
       requiredPermission: AuthSettingsWriteScope,
     });
     expect(handled).toBe(false);
@@ -845,5 +855,218 @@ it.effect("enforces dedicated office:operate permission on officeAutomationUpdat
     expect(requiredScopeForRpcMethod(WS_METHODS.officeAutomationSubscribeHosts)).toBe(
       AuthOrchestrationReadScope,
     );
+  }).pipe(Effect.scoped),
+);
+
+it.effect("enforces stacked scopes on data migration RPCs before handlers execute", () =>
+  Effect.gen(function* () {
+    const tested = [
+      WS_METHODS.migrationEstimate,
+      WS_METHODS.migrationCreateExport,
+      WS_METHODS.migrationInitUpload,
+      WS_METHODS.migrationPreflightImport,
+      WS_METHODS.migrationExecuteImport,
+    ] as const;
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, (typeof tested)[number]> =>
+          !(tested as ReadonlyArray<string>).includes(tag),
+      ),
+    );
+    const handled: string[] = [];
+    const handlers = Layer.mergeAll(
+      group.toLayerHandler(WS_METHODS.migrationEstimate, () =>
+        Effect.sync(() => {
+          handled.push("estimate");
+          return {
+            totalBytes: 0,
+            database: { bytes: 0, itemCount: 0 },
+            config: { bytes: 0, itemCount: 0 },
+            plugins: { bytes: 0, itemCount: 0 },
+            bots: { bytes: 0, itemCount: 0 },
+            attachments: { bytes: 0, itemCount: 0 },
+            managedWorkspaces: { bytes: 0, itemCount: 0 },
+            credentials: { bytes: 0, itemCount: 0 },
+          };
+        }),
+      ),
+      group.toLayerHandler(WS_METHODS.migrationCreateExport, () =>
+        Effect.sync(() => {
+          handled.push("export");
+          return {
+            exportId: "exp-1",
+            fileName: "backup.anywork-backup",
+            bytes: 10,
+            sha256: "abc",
+            importCommandHint: "anywork import",
+            manifest: {
+              schemaVersion: 1,
+              createdAt: "2026-01-01T00:00:00.000Z",
+              appVersion: "1.0.0",
+              databaseMigrationHead: 110,
+              source: {
+                platform: "darwin",
+                arch: "arm64",
+                baseDir: "/base",
+                stateDir: "/base/userdata",
+                environmentId: "env-1",
+              },
+              contents: {
+                database: { included: true, bytes: 1, fileCount: 1 },
+                attachments: { included: false, bytes: 0, fileCount: 0 },
+                managedWorkspaces: { included: false, bytes: 0, fileCount: 0 },
+                plugins: { included: false, bytes: 0, fileCount: 0 },
+                bots: { included: false, bytes: 0, fileCount: 0 },
+                credentials: { included: false, bytes: 0, fileCount: 0 },
+              },
+              repositories: [],
+              files: [],
+            },
+          };
+        }),
+      ),
+      group.toLayerHandler(WS_METHODS.migrationInitUpload, () =>
+        Effect.sync(() => {
+          handled.push("initUpload");
+          return {
+            uploadId: "up-1",
+            chunkBytes: 1024,
+            totalChunks: 1,
+            uploadBaseRelativeUrl: "/api/migration/upload/up-1",
+            expiresAt: 1,
+          };
+        }),
+      ),
+      group.toLayerHandler(WS_METHODS.migrationPreflightImport, () =>
+        Effect.sync(() => {
+          handled.push("preflight");
+          return {
+            uploadId: "up-1",
+            manifest: {
+              schemaVersion: 1,
+              createdAt: "2026-01-01T00:00:00.000Z",
+              appVersion: "1.0.0",
+              databaseMigrationHead: 110,
+              source: {
+                platform: "darwin",
+                arch: "arm64",
+                baseDir: "/base",
+                stateDir: "/base/userdata",
+                environmentId: "env-1",
+              },
+              contents: {
+                database: { included: true, bytes: 1, fileCount: 1 },
+                attachments: { included: false, bytes: 0, fileCount: 0 },
+                managedWorkspaces: { included: false, bytes: 0, fileCount: 0 },
+                plugins: { included: false, bytes: 0, fileCount: 0 },
+                bots: { included: false, bytes: 0, fileCount: 0 },
+                credentials: { included: false, bytes: 0, fileCount: 0 },
+              },
+              repositories: [],
+              files: [],
+            },
+            currentDatabaseMigrationHead: 110,
+            compatible: true,
+            requiresPassphrase: false,
+            counts: {
+              projects: 0,
+              threads: 0,
+              bots: 0,
+              skills: 0,
+              plugins: 0,
+              mcpConnectors: 0,
+              scheduledTasks: 0,
+            },
+            conflicts: [],
+            missingRepositories: [],
+            estimatedDiskBytesNeeded: 10,
+            availableDiskBytes: 1000,
+            hasEnoughDiskSpace: true,
+          };
+        }),
+      ),
+      group.toLayerHandler(WS_METHODS.migrationExecuteImport, () =>
+        Effect.sync(() => {
+          handled.push("execute");
+          return { mergeSummary: [], warnings: [] };
+        }),
+      ),
+    );
+
+    const maintainOnly = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthEnvironmentMaintainScope]))),
+    );
+    yield* maintainOnly[WS_METHODS.migrationEstimate]({});
+    yield* maintainOnly[WS_METHODS.migrationCreateExport]({
+      includeAttachments: false,
+      includeManagedWorkspaces: false,
+      includeCredentials: false,
+    });
+    expect(
+      yield* maintainOnly[WS_METHODS.migrationCreateExport]({
+        includeAttachments: false,
+        includeManagedWorkspaces: false,
+        includeCredentials: true,
+        passphrase: "secret",
+      }).pipe(Effect.flip),
+    ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+
+    const settingsOnly = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handlers, RpcAuthorization.layer([AuthSettingsWriteScope]))),
+    );
+    yield* settingsOnly[WS_METHODS.migrationInitUpload]({
+      fileName: "a.anywork-backup",
+      totalBytes: 10,
+    });
+    yield* settingsOnly[WS_METHODS.migrationPreflightImport]({ uploadId: "up-1" });
+    yield* settingsOnly[WS_METHODS.migrationExecuteImport]({
+      uploadId: "up-1",
+      includeCredentials: false,
+    });
+    expect(
+      yield* settingsOnly[WS_METHODS.migrationExecuteImport]({
+        uploadId: "up-1",
+        includeCredentials: true,
+      }).pipe(Effect.flip),
+    ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+    // Omitting includeCredentials while supplying passphrase must still require providers:manage.
+    expect(
+      yield* settingsOnly[WS_METHODS.migrationExecuteImport]({
+        uploadId: "up-1",
+        passphrase: "secret",
+      }).pipe(Effect.flip),
+    ).toMatchObject({ requiredPermission: AuthProvidersManageScope });
+
+    const fullAdmin = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.merge(
+          handlers,
+          RpcAuthorization.layer([
+            AuthEnvironmentMaintainScope,
+            AuthSettingsWriteScope,
+            AuthProvidersManageScope,
+          ]),
+        ),
+      ),
+    );
+    yield* fullAdmin[WS_METHODS.migrationCreateExport]({
+      includeAttachments: false,
+      includeManagedWorkspaces: false,
+      includeCredentials: true,
+      passphrase: "secret",
+    });
+    yield* fullAdmin[WS_METHODS.migrationExecuteImport]({
+      uploadId: "up-1",
+      includeCredentials: true,
+    });
+    expect(handled).toEqual([
+      "estimate",
+      "export",
+      "initUpload",
+      "preflight",
+      "execute",
+      "export",
+      "execute",
+    ]);
   }).pipe(Effect.scoped),
 );

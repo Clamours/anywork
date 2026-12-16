@@ -364,6 +364,8 @@ describe("ACP Registry probe", () => {
       prepare: () => Effect.die("unused prepare"),
       inspect: () => Effect.die("unused inspect"),
       uninstallManagedBinary: () => Effect.die("unused uninstall"),
+      listInstalledVersions: () => Effect.succeed([]),
+      pruneObsoleteVersions: () => Effect.succeed({ removed: [], skipped: [] }),
       resolve: () =>
         Effect.succeed({
           agent: {
@@ -425,6 +427,8 @@ describe("ACP Registry probe", () => {
           prepare: () => Effect.die("unused prepare"),
           inspect: () => Effect.die("unused inspect"),
           uninstallManagedBinary: () => Effect.die("unused uninstall"),
+          listInstalledVersions: () => Effect.succeed([]),
+          pruneObsoleteVersions: () => Effect.succeed({ removed: [], skipped: [] }),
           resolve: () =>
             Effect.succeed({
               agent: {

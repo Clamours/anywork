@@ -195,7 +195,8 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import * as ServerSettings from "./serverSettings.ts";
 import { invalidateSettingsSecrets } from "./sourceControl/sourceControlHostSecrets.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
-import * as StorageCleanup from "./storageCleanup.ts";
+import * as DataMigrationService from "./migration/DataMigrationService.ts";
+import * as StorageUsage from "./storageUsage.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import { makePrepareTerminalLaunch } from "./workspace/restoreMissingWorktree.ts";
 import { terminalOutputStream, withOutputWindow } from "./terminal/OutputProtocol.ts";
@@ -234,6 +235,7 @@ import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as RepositoryIdentityResolver from "./project/RepositoryIdentityResolver.ts";
 import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import * as McpConnectorProposalService from "./plugins/McpConnectorProposalService.ts";
 import * as McpHubService from "./plugins/McpHubService.ts";
 import * as McpRegistryClient from "./plugins/McpRegistryClient.ts";
 import * as PluginManagerService from "./plugins/PluginManagerService.ts";
@@ -1556,6 +1558,7 @@ export const layerWsRpc = (
       const officeFonts = yield* OfficeFontService.OfficeFontService;
       const officeRuntime = yield* OfficeRuntimeService.OfficeRuntimeService;
       const mcpHub = yield* McpHubService.McpHubService;
+      const mcpConnectorProposals = yield* McpConnectorProposalService.McpConnectorProposalService;
       const mcpRegistry = yield* McpRegistryClient.McpRegistryClient;
       const pluginManager = yield* PluginManagerService.PluginManagerService;
       const bots = yield* BotService.BotService;
@@ -1588,8 +1591,9 @@ export const layerWsRpc = (
       const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
       const config = yield* ServerConfig.ServerConfig;
       const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
-      const storageCleanup = yield* StorageCleanup.StorageCleanup;
+      const storageUsage = yield* StorageUsage.StorageUsage;
       const databaseStorage = yield* DatabaseStorage.DatabaseStorage;
+      const dataMigration = yield* DataMigrationService.DataMigrationService;
       const serverSettings = yield* ServerSettings.ServerSettingsService;
       const secretResolver = yield* SecretResolver.SecretResolver;
       const peerLinks = yield* PeerLinks.PeerLinks;
@@ -2401,9 +2405,10 @@ export const layerWsRpc = (
         [WS_METHODS.serverUninstallAcpRegistryManagedBinary]: (input) =>
           Effect.annotateCurrentSpan({ "acp_registry.agent_id": input.agentId }).pipe(
             Effect.andThen(
-              acpRegistryCatalog
-                .uninstallManagedBinary(input)
-                .pipe(Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError)),
+              acpRegistryCatalog.uninstallManagedBinary(input).pipe(
+                Effect.tap(() => storageUsage.invalidate),
+                Effect.mapError(AcpRegistrySupport.toAcpRegistryOperationError),
+              ),
             ),
           ),
         [WS_METHODS.serverAcceptAcpRegistryUrlAuth]: (input) =>
@@ -2726,10 +2731,15 @@ export const layerWsRpc = (
           Effect.fnUntraced(function* (rule) {
             return yield* keybindings.removeKeybindingRule(rule);
           }),
-        [WS_METHODS.serverRunStorageCleanup]: () => storageCleanup.runNow,
-        [WS_METHODS.serverGetStorageCleanupReport]: () => storageCleanup.reports,
+        [WS_METHODS.serverGetStorageUsage]: (input) => storageUsage.inspect(input),
+        [WS_METHODS.serverCleanStorage]: (input) => storageUsage.clean(input),
         [WS_METHODS.serverGetDatabaseStorage]: () => databaseStorage.status,
         [WS_METHODS.serverReclaimDatabaseSpace]: () => databaseStorage.requestReclaim,
+        [WS_METHODS.migrationEstimate]: (input) => dataMigration.estimate(input),
+        [WS_METHODS.migrationCreateExport]: (input) => dataMigration.createExport(input),
+        [WS_METHODS.migrationInitUpload]: (input) => dataMigration.initUpload(input),
+        [WS_METHODS.migrationPreflightImport]: (input) => dataMigration.preflightImport(input),
+        [WS_METHODS.migrationExecuteImport]: (input) => dataMigration.executeImport(input),
         [WS_METHODS.peerLinksList]: (_input) =>
           peerLinks.list.pipe(Effect.map((links) => ({ links }))),
         [WS_METHODS.peerLinksLink]: (input) => peerLinks.link(input),
@@ -3480,7 +3490,12 @@ export const layerWsRpc = (
         [WS_METHODS.officeRuntimeSetupSandbox]: (input) => officeRuntime.setupSandbox(input),
         [WS_METHODS.officeListSystemFonts]: () => officeFonts.listFaces,
         [WS_METHODS.pluginsConnectorsList]: () => mcpHub.list(),
+        [WS_METHODS.pluginsConnectorsSubscribe]: () => mcpHub.subscribeList(),
         [WS_METHODS.pluginsConnectorsUpsert]: (input) => mcpHub.upsert(input),
+        [WS_METHODS.pluginsConnectorsApproveProposal]: (input) =>
+          mcpConnectorProposals.approve(input, {
+            allowThreadWake: currentSession.scopes.includes(AuthOrchestrationOperateScope),
+          }),
         [WS_METHODS.pluginsConnectorsDelete]: (input) => mcpHub.remove(input),
         [WS_METHODS.pluginsConnectorsSetEnabled]: (input) => mcpHub.setEnabled(input),
         [WS_METHODS.pluginsConnectorsRefresh]: (input) => mcpHub.refresh(input),

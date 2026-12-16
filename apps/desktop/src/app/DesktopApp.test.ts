@@ -107,7 +107,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
           isPackaged: true,
           stateDir: "/isolated/userdata",
           configuredBackendPort: Option.some(3773),
-          defaultDesktopSettings: { serverExposureMode: "local-only" },
+          defaultDesktopSettings: {},
           ...stub.environment,
         } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
         Effect.provideService(DesktopPreReadyPlatform.DesktopPreReadyElectronOptions, {
@@ -123,9 +123,7 @@ const runStubbedDesktop = (stub: StubbedDesktop) =>
         }),
         Effect.provideService(DesktopAppSettings.DesktopAppSettings, {
           load: Effect.void,
-          get: Effect.succeed({
-            serverExposureMode: "local-only",
-          }),
+          get: Effect.succeed({}),
         } as unknown as DesktopAppSettings.DesktopAppSettings["Service"]),
         Effect.provideService(DesktopLifecycle.DesktopLifecycle, {
           register: Effect.void,

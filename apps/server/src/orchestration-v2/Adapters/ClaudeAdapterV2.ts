@@ -14355,10 +14355,22 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               : path.join(yield* HostProcess.HomeDirectory, ".claude"),
             "projects",
           );
+          const projects = yield* fileSystem.readDirectory(projectsDir).pipe(
+            Effect.map((entries) => ({ _tag: "Found" as const, entries })),
+            Effect.catch((error) =>
+              Effect.succeed(
+                error.reason._tag === "NotFound"
+                  ? ({ _tag: "Missing" as const } as const)
+                  : ({ _tag: "Unreadable" as const } as const),
+              ),
+            ),
+          );
+          if (projects._tag === "Missing") return "missing" as const;
+          if (projects._tag === "Unreadable") return "unreadable" as const;
           // Any message in any transcript copy means Claude may still resume it.
           let found = false;
           let unreadable = false;
-          for (const project of yield* fileSystem.readDirectory(projectsDir)) {
+          for (const project of projects.entries) {
             const transcriptPath = path.join(projectsDir, project, `${nativeThreadId}.jsonl`);
             // Stray files beside the project dirs fail with ENOTDIR.
             if (
@@ -14384,7 +14396,8 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             found = true;
           }
-          return found && !unreadable ? ("empty" as const) : ("missing" as const);
+          if (unreadable) return "unreadable" as const;
+          return found ? ("empty" as const) : ("missing" as const);
         });
 
         const runtime: ProviderAdapter.ProviderAdapterV2SessionRuntime = {
@@ -14484,6 +14497,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             function* (threadInput: {
               readonly providerThread: OrchestrationV2ProviderThread;
               readonly importedNativeSession?: boolean;
+              readonly requireTranscriptOnDisk?: boolean;
             }) {
               const nativeThreadId = threadInput.providerThread.nativeThreadRef?.nativeId;
               if (nativeThreadId !== undefined && nativeThreadId !== null) {
@@ -14506,12 +14520,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 }
                 // An unreadable transcript leaves the resume to the CLI.
                 const transcript = yield* claudeTranscriptState(nativeThreadId).pipe(
-                  Effect.orElseSucceed(() => "missing" as const),
+                  Effect.orElseSucceed(() => "unreadable" as const),
                 );
-                // Opening a missing imported session would start an empty one under its id.
+                // Opening a missing imported or migrated session would start an empty one under its id.
                 if (
                   transcript === "empty" ||
-                  (transcript === "missing" && threadInput.importedNativeSession === true)
+                  (transcript === "missing" &&
+                    (threadInput.importedNativeSession === true ||
+                      threadInput.requireTranscriptOnDisk === true))
                 ) {
                   return yield* new ProviderAdapter.ProviderAdapterProtocolError({
                     driver: CLAUDE_PROVIDER,

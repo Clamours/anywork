@@ -2,6 +2,8 @@ import * as Mime from "effect/http/Mime";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  DATA_MIGRATION_DOWNLOAD_ROUTE_PREFIX,
+  DATA_MIGRATION_UPLOAD_ROUTE_PREFIX,
   EnvironmentHttpApi,
 } from "@t3tools/contracts";
 import { isDevProxiedPath } from "@t3tools/shared/devProxy";
@@ -64,6 +66,7 @@ import {
 } from "./httpCors.ts";
 import { requestUrl } from "./requestUrl.ts";
 import * as McpOAuthClient from "./plugins/McpOAuthClient.ts";
+import * as DataMigrationService from "./migration/DataMigrationService.ts";
 
 const OTLP_TRACES_PROXY_PATH = "/api/observability/v1/traces";
 const OFFICE_ADDIN_MANIFEST_PATH = "/api/office-addin/manifest.xml";
@@ -448,7 +451,9 @@ const isSignedUrlRequest = (request: HttpServerRequest.HttpServerRequest) => {
   return (
     path.startsWith(`${WEBHOOK_ROUTE_PREFIX}/`) ||
     path.startsWith(`${ASSET_ROUTE_PREFIX}/`) ||
-    path.startsWith(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`)
+    path.startsWith(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`) ||
+    path.startsWith(`${DATA_MIGRATION_DOWNLOAD_ROUTE_PREFIX}/`) ||
+    path.startsWith(`${DATA_MIGRATION_UPLOAD_ROUTE_PREFIX}/`)
   );
 };
 
@@ -579,6 +584,101 @@ export const layerAttachmentUploadRoute = HttpRouter.add(
     return stored.ok
       ? HttpServerResponse.empty({ status: 204 })
       : HttpServerResponse.text(stored.detail, { status: stored.status });
+  }),
+);
+
+const handleMigrationDownloadRequest = Effect.gen(function* () {
+  const request = yield* HttpServerRequest.HttpServerRequest;
+  const url = requestUrl(request);
+  if (Option.isNone(url)) {
+    return HttpServerResponse.text("Bad Request", { status: 400 });
+  }
+  const token = url.value.pathname.slice(`${DATA_MIGRATION_DOWNLOAD_ROUTE_PREFIX}/`.length);
+  if (!token || token.includes("/")) {
+    return HttpServerResponse.text("Not Found", { status: 404 });
+  }
+  const migration = yield* DataMigrationService.DataMigrationService;
+  const fileOpt = yield* migration.resolveDownloadTicket(token);
+  if (Option.isNone(fileOpt)) {
+    return HttpServerResponse.text("Not Found", { status: 404 });
+  }
+  return yield* assetFileResponse(
+    {
+      path: fileOpt.value.filePath,
+      download: true,
+      fileName: fileOpt.value.fileName,
+      mimeType: "application/octet-stream",
+    },
+    request.method === "GET" ? request.headers.range : undefined,
+    request.headers["if-range"],
+    request.method === "HEAD" ? "HEAD" : "GET",
+  ).pipe(
+    Effect.map(HttpServerResponse.setHeader("cache-control", "private, no-store")),
+    Effect.orElseSucceed(() => HttpServerResponse.text("Internal Server Error", { status: 500 })),
+  );
+});
+
+export const layerMigrationDownloadRoute = HttpRouter.add(
+  "GET",
+  `${DATA_MIGRATION_DOWNLOAD_ROUTE_PREFIX}/*`,
+  handleMigrationDownloadRequest,
+);
+
+export const layerMigrationUploadRoute = HttpRouter.add(
+  "PUT",
+  `${DATA_MIGRATION_UPLOAD_ROUTE_PREFIX}/*`,
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest;
+    const url = requestUrl(request);
+    if (Option.isNone(url)) {
+      return HttpServerResponse.text("Bad Request", { status: 400 });
+    }
+    const suffix = url.value.pathname.slice(`${DATA_MIGRATION_UPLOAD_ROUTE_PREFIX}/`.length);
+    const parts = suffix.split("/");
+    if (parts.length !== 2 || !parts[0] || !parts[1] || !/^\d+$/.test(parts[1])) {
+      return HttpServerResponse.text("Bad Request", { status: 400 });
+    }
+    const uploadId = parts[0];
+    const chunkIndex = Number(parts[1]);
+    const contentLengthHeader = request.headers["content-length"];
+    let contentLength: number | undefined;
+    if (contentLengthHeader !== undefined) {
+      const parsed = Number(contentLengthHeader);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        return HttpServerResponse.text("Invalid Content-Length header.", { status: 400 });
+      }
+      contentLength = parsed;
+    }
+
+    const migration = yield* DataMigrationService.DataMigrationService;
+    const bodyPull = yield* Stream.toPull(request.stream);
+    return yield* migration
+      .receiveUploadChunk({
+        uploadId,
+        chunkIndex,
+        bodyStream: Stream.fromPull(Effect.succeed(bodyPull)),
+        ...(contentLength !== undefined ? { contentLength } : {}),
+      })
+      .pipe(
+        Effect.match({
+          onSuccess: (result) =>
+            HttpServerResponse.jsonUnsafe(result, {
+              status: 200,
+              headers: { "cache-control": "private, no-store" },
+            }),
+          onFailure: (error) => {
+            const status =
+              error.code === "not_found"
+                ? 404
+                : error.code === "invalid_input"
+                  ? 400
+                  : error.code === "insufficient_space"
+                    ? 507
+                    : 500;
+            return HttpServerResponse.text(error.message, { status });
+          },
+        }),
+      );
   }),
 );
 

@@ -647,14 +647,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
           usageLimitSources,
         });
         const updated = yield* serverSettings.updateSettings({
-          storageCleanup: { worktreeKeepWhen: "any-local-files" },
+          defaultAutoPull: true,
         });
         assert.deepStrictEqual(updated.usageLimitSources, saved.usageLimitSources);
         const persisted = yield* readPersisted;
         assert.deepStrictEqual(persisted.usagePriceOverrides, { "example-model": prices });
         assert.deepStrictEqual(persisted.usageModelAliases, usageModelAliases);
         assert.deepStrictEqual(persisted.usageLimitSources, usageLimitSources);
-        assert.equal(persisted.storageCleanup.worktreeKeepWhen, "any-local-files");
+        assert.equal(persisted.defaultAutoPull, true);
 
         yield* serverSettings.updateSettings({ usagePriceOverrides: { "example-model": null } });
         const restored = yield* readPersisted;
@@ -2474,7 +2474,10 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         yield* fs.writeFileString(
           config.settingsPath,
           JSON.stringify({
-            storageCleanup: { logsAfterDays: 30, browserArtifactsAfterDays: 7 },
+            sourceControlWritingStyle: {
+              mode: "custom",
+              customInstructions: "Keep brief",
+            },
             textGenerationModelSelection: selection,
           }),
         );
@@ -2485,9 +2488,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           defaultModelSelection: chosenModel,
         });
         const stored = JSON.parse(yield* fs.readFileString(config.settingsPath));
-        assert.deepEqual(stored.storageCleanup, {
-          logsAfterDays: 30,
-          browserArtifactsAfterDays: 7,
+        assert.deepEqual(stored.sourceControlWritingStyle, {
+          mode: "custom",
+          customInstructions: "Keep brief",
         });
         // Model selections are saved whole, never as the fields that differ from the policy's.
         assert.deepEqual(stored.textGenerationModelSelection, selection);
@@ -2500,8 +2503,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
             schemaVersion: 1,
             organization: "Example Corp",
             settings: {
-              storageCleanup: {
-                value: { ...DEFAULT_SERVER_SETTINGS.storageCleanup, logsAfterDays: 30 },
+              sourceControlWritingStyle: {
+                value: {
+                  ...DEFAULT_SERVER_SETTINGS.sourceControlWritingStyle,
+                  mode: "custom",
+                },
                 locked: false,
               },
               "textGenerationModelSelection.model": { value: "managed", locked: false },

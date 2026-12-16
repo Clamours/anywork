@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
+import { MigrationCreateExportInput, MigrationExecuteImportInput } from "./migration.ts";
 import {
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
@@ -32,6 +33,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.officeRuntimeRemoveSkills]: AuthFilesystemWriteScope,
   [WS_METHODS.officeRuntimeSetupSandbox]: AuthSettingsWriteScope,
   [WS_METHODS.pluginsConnectorsUpsert]: AuthSettingsWriteScope,
+  [WS_METHODS.pluginsConnectorsApproveProposal]: AuthSettingsWriteScope,
   [WS_METHODS.pluginsConnectorsDelete]: AuthSettingsWriteScope,
   [WS_METHODS.pluginsConnectorsSetEnabled]: AuthSettingsWriteScope,
   [WS_METHODS.pluginsConnectorsRefresh]: AuthSettingsWriteScope,
@@ -52,9 +54,14 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.pluginsPackagesRefresh]: AuthSettingsWriteScope,
   // Stopping a server signals its processes, as closing a terminal does.
   [WS_METHODS.previewStopLocalServer]: AuthTerminalOperateScope,
-  [WS_METHODS.serverRunStorageCleanup]: AuthSettingsWriteScope,
+  [WS_METHODS.serverCleanStorage]: AuthSettingsWriteScope,
   // Restarts the server, as an update does.
   [WS_METHODS.serverReclaimDatabaseSpace]: AuthEnvironmentMaintainScope,
+  [WS_METHODS.migrationEstimate]: AuthEnvironmentMaintainScope,
+  [WS_METHODS.migrationCreateExport]: AuthEnvironmentMaintainScope,
+  [WS_METHODS.migrationInitUpload]: AuthSettingsWriteScope,
+  [WS_METHODS.migrationPreflightImport]: AuthSettingsWriteScope,
+  [WS_METHODS.migrationExecuteImport]: AuthSettingsWriteScope,
   [WS_METHODS.serverCheckOtlpEndpoint]: AuthSettingsWriteScope,
   [WS_METHODS.serverCheckSecretSource]: AuthSettingsWriteScope,
   // Listing models spends the stored API key, so only those who can choose a model may.
@@ -137,6 +144,8 @@ export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);
 const decodeStackedAction = Schema.decodeUnknownSync(GitRunStackedActionInput);
+const decodeMigrationCreateExport = Schema.decodeUnknownSync(MigrationCreateExportInput);
+const decodeMigrationExecuteImport = Schema.decodeUnknownSync(MigrationExecuteImportInput);
 
 export function clientRpcRequiredScopes(
   method: string,
@@ -154,6 +163,23 @@ export function clientRpcRequiredScopes(
       (payload.action === "create_pr" || payload.action === "commit_push_pr")
     )
       return [AuthSourceControlWriteScope, AuthOrchestrationReadScope];
+  }
+  if (method === WS_METHODS.migrationCreateExport && input !== undefined) {
+    const payload = decodeMigrationCreateExport(input);
+    return payload.includeCredentials
+      ? [AuthEnvironmentMaintainScope, AuthProvidersManageScope]
+      : [AuthEnvironmentMaintainScope];
+  }
+  if (method === WS_METHODS.migrationExecuteImport && input !== undefined) {
+    const payload = decodeMigrationExecuteImport(input);
+    const importsCredentials =
+      payload.includeCredentials === true ||
+      (payload.includeCredentials === undefined &&
+        payload.passphrase !== undefined &&
+        payload.passphrase.length > 0);
+    return importsCredentials
+      ? [AuthSettingsWriteScope, AuthProvidersManageScope]
+      : [AuthSettingsWriteScope];
   }
   return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)
     ? [CLIENT_GUARDED_RPC_SCOPES[method as ClientGuardedRpcTag]]

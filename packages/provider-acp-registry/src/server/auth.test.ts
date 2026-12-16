@@ -55,6 +55,8 @@ const catalog: AcpRegistrySupport.AcpRegistryCatalog["Service"] = {
   search: () => Effect.die("unused"),
   prepare: () => Effect.die("unused"),
   uninstallManagedBinary: () => Effect.die("unused"),
+  listInstalledVersions: () => Effect.succeed([]),
+  pruneObsoleteVersions: () => Effect.succeed({ removed: [], skipped: [] }),
 };
 
 const makeHarness = (

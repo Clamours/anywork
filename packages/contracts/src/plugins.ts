@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { IsoDateTime, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { SecretReference } from "./secretReference.ts";
 
 export const MCP_CONNECTOR_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
@@ -448,6 +448,71 @@ export const McpConnectorImportLocalResult = Schema.Struct({
   skipped: Schema.Array(McpConnectorImportLocalSkipped),
 });
 export type McpConnectorImportLocalResult = typeof McpConnectorImportLocalResult.Type;
+
+export const McpConnectorProposalSecretSlot = Schema.Struct({
+  key: TrimmedNonEmptyString,
+  description: Schema.optional(Schema.String),
+  required: Schema.optional(Schema.Boolean),
+});
+export type McpConnectorProposalSecretSlot = typeof McpConnectorProposalSecretSlot.Type;
+
+export const McpConnectorProposalHttpTransport = Schema.Struct({
+  kind: Schema.Literal("http"),
+  url: TrimmedNonEmptyString,
+  authMode: McpConnectorAuthMode,
+  headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  secretHeaders: Schema.optional(Schema.Array(McpConnectorProposalSecretSlot)),
+  bearerDescription: Schema.optional(Schema.String),
+  oauth: Schema.optional(McpConnectorOAuthConfig),
+});
+export type McpConnectorProposalHttpTransport = typeof McpConnectorProposalHttpTransport.Type;
+
+export const McpConnectorProposalStdioTransport = Schema.Struct({
+  kind: Schema.Literal("stdio"),
+  command: TrimmedNonEmptyString,
+  args: Schema.Array(Schema.String),
+  cwd: Schema.optional(TrimmedNonEmptyString),
+  env: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  secretEnv: Schema.optional(Schema.Array(McpConnectorProposalSecretSlot)),
+});
+export type McpConnectorProposalStdioTransport = typeof McpConnectorProposalStdioTransport.Type;
+
+export const McpConnectorProposalTransport = Schema.Union([
+  McpConnectorProposalHttpTransport,
+  McpConnectorProposalStdioTransport,
+]);
+export type McpConnectorProposalTransport = typeof McpConnectorProposalTransport.Type;
+
+export const McpConnectorProposal = Schema.Struct({
+  proposalId: TrimmedNonEmptyString,
+  id: McpConnectorId,
+  name: TrimmedNonEmptyString,
+  description: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.String),
+  docsUrl: Schema.optional(TrimmedNonEmptyString),
+  catalogId: Schema.optional(TrimmedNonEmptyString),
+  registrySource: Schema.optional(McpRegistrySource),
+  registryServerName: Schema.optional(TrimmedNonEmptyString),
+  registryVersion: Schema.optional(TrimmedNonEmptyString),
+  replacesExisting: Schema.optional(Schema.Boolean),
+  threadId: Schema.optional(ThreadId),
+  transport: McpConnectorProposalTransport,
+});
+export type McpConnectorProposal = typeof McpConnectorProposal.Type;
+
+export const McpConnectorApproveProposalInput = Schema.Struct({
+  proposalId: TrimmedNonEmptyString,
+  connector: McpConnectorUpsertInput,
+  threadId: Schema.optional(ThreadId),
+  wakeAgent: Schema.optional(Schema.Boolean),
+});
+export type McpConnectorApproveProposalInput = typeof McpConnectorApproveProposalInput.Type;
+
+export const McpConnectorApproveProposalResult = Schema.Struct({
+  connector: McpConnectorView,
+  wokeThread: Schema.Boolean,
+});
+export type McpConnectorApproveProposalResult = typeof McpConnectorApproveProposalResult.Type;
 
 export const ManagedSkillScope = Schema.Literals(["personal", "space"]);
 export type ManagedSkillScope = typeof ManagedSkillScope.Type;

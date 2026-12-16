@@ -46,10 +46,12 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -217,6 +219,7 @@ export class McpHubService extends Context.Service<
   McpHubService,
   {
     readonly list: () => Effect.Effect<McpConnectorListResult, PluginError>;
+    readonly subscribeList: () => Stream.Stream<McpConnectorListResult, PluginError>;
     readonly upsert: (
       input: McpConnectorUpsertInput,
     ) => Effect.Effect<McpConnectorView, PluginError>;
@@ -275,6 +278,7 @@ export class McpHubService extends Context.Service<
       connectorId: string,
       uri: string,
     ) => Effect.Effect<UpstreamReadResourceResult, PluginError>;
+    readonly reloadFromDisk?: () => Effect.Effect<void>;
   }
 >()("t3/plugins/McpHubService") {}
 
@@ -388,6 +392,7 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const oauthClient = yield* McpOAuthClient.McpOAuthClient;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const serviceScope = yield* Effect.scope;
   const secretResolverOption = yield* Effect.serviceOption(SecretResolverCore.SecretResolver);
 
   const pluginsDir = path.join(serverConfig.stateDir, "plugins");
@@ -400,6 +405,8 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
   const registrarRef = yield* Ref.make<McpHubToolRegistrar | null>(null);
   const persistSemaphore = yield* Semaphore.make(1);
   const connectorSemaphores = yield* Ref.make<ReadonlyMap<string, Semaphore.Semaphore>>(new Map());
+  const changesPubSub = yield* PubSub.unbounded<void>();
+  const publishConnectorsChanged = PubSub.publish(changesPubSub, undefined).pipe(Effect.ignore);
 
   const nowIso = Effect.map(DateTime.now, DateTime.formatIso);
 
@@ -567,6 +574,7 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
         });
         return next;
       });
+      yield* publishConnectorsChanged;
       return yield* new PluginError({
         code: "oauth_error",
         message: `Connector '${record.name}' requires re-authentication.`,
@@ -614,6 +622,7 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
         });
         return next;
       });
+      yield* publishConnectorsChanged;
       return yield* new PluginError({
         code: "oauth_error",
         message: `Connector '${record.name}' requires authentication to read resources.`,
@@ -764,6 +773,7 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
         }
         yield* registrar.notifyToolsChanged().pipe(Effect.ignore);
       }
+      yield* publishConnectorsChanged;
     },
   );
 
@@ -795,6 +805,7 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
         yield* Ref.update(liveRef, (current) =>
           new Map(current).set(connectorId, { status: "connecting", tools: [] }),
         );
+        yield* publishConnectorsChanged;
 
         const sessionScope = yield* Scope.make();
         const handleSessionClosed = () =>
@@ -810,7 +821,7 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
                 : {}),
             });
             return next;
-          });
+          }).pipe(Effect.andThen(publishConnectorsChanged));
         const connectAttempt = yield* Effect.gen(function* () {
           let session: UpstreamMcpSession;
           if (record.transport.kind === "http") {
@@ -1173,6 +1184,7 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
 
   yield* Effect.addFinalizer(() =>
     Effect.gen(function* () {
+      yield* PubSub.shutdown(changesPubSub).pipe(Effect.ignore);
       const liveMap = yield* Ref.get(liveRef);
       for (const state of liveMap.values()) {
         if (state.scope) {
@@ -1192,6 +1204,18 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
       catalog: [...MCP_CONNECTOR_CATALOG],
     };
   });
+
+  const subscribeList: McpHubService["Service"]["subscribeList"] = () =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        // Subscribe before reading to buffer concurrent changes.
+        const subscription = yield* PubSub.subscribe(changesPubSub);
+        return Stream.concat(
+          Stream.fromEffect(list()),
+          Stream.fromSubscription(subscription).pipe(Stream.mapEffect(() => list())),
+        );
+      }),
+    );
 
   const upsert: McpHubService["Service"]["upsert"] = Effect.fn("McpHubService.upsert")(
     function* (input) {
@@ -1590,8 +1614,49 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
     uri,
   ) => readUpstreamResource(connectorId as McpConnectorId, uri);
 
+  const reloadFromDisk: NonNullable<McpHubService["Service"]["reloadFromDisk"]> = Effect.fn(
+    "McpHubService.reloadFromDisk",
+  )(function* () {
+    const raw = yield* fileSystem
+      .readFileString(connectorsFilePath)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    const nextMap = new Map<McpConnectorId, StoredConnectorRecord>();
+    if (raw !== undefined) {
+      const decoded = decodeStoredConnectors(raw);
+      if (Option.isSome(decoded)) {
+        for (const connector of decoded.value.connectors) {
+          nextMap.set(connector.id, connector);
+        }
+      }
+    }
+    yield* Ref.set(recordsRef, nextMap);
+    yield* Ref.update(liveRef, (current) => {
+      const kept = new Map<McpConnectorId, LiveConnectorState>();
+      for (const [id, live] of current) {
+        if (nextMap.has(id)) kept.set(id, live);
+      }
+      return kept;
+    });
+    yield* rebuildProxyToolsAndSync();
+    yield* publishConnectorsChanged;
+    for (const connector of nextMap.values()) {
+      if (connector.enabled) {
+        yield* connectConnectorInternal(connector.id).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("MCP connector sync after reload failed.", {
+              connectorId: connector.id,
+              cause: Cause.pretty(cause),
+            }),
+          ),
+          Effect.forkIn(serviceScope),
+        );
+      }
+    }
+  });
+
   return McpHubService.of({
     list,
+    subscribeList,
     upsert,
     remove,
     setEnabled,
@@ -1613,6 +1678,7 @@ const make = Effect.fn("McpHubService.make")(function* (options: McpHubOptions =
     findConnectorTool,
     callConnectorTool,
     readConnectorResource,
+    reloadFromDisk,
   });
 });
 

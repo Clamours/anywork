@@ -12,7 +12,7 @@ import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ThreadManagement from "./ThreadManagementService.ts";
 
-export const makeReconcile = Effect.gen(function* () {
+const makeReconcile = Effect.gen(function* () {
   const threads = yield* ThreadManagement.ThreadManagementService;
   const git = yield* GitWorkflowService.GitWorkflowService;
   const projections = yield* ProjectionStore.ProjectionStoreV2;

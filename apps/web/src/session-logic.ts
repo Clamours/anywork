@@ -1,8 +1,10 @@
 import type { ThreadStructureRuntime } from "@t3tools/client-runtime/state/shell";
+import { notificationSummaryLabel } from "@t3tools/client-runtime/contract-labels";
 import { msg } from "gt-react";
 import { resolveThreadWorkingStartedAt } from "@t3tools/client-runtime/state/models";
 import {
   type AssetResource,
+  type McpConnectorProposal,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2ExecutionNode,
   type OrchestrationV2PlanArtifact,
@@ -24,6 +26,7 @@ import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
 import { turnItemDetailRevision } from "@t3tools/client-runtime/work-log/item-detail";
 import type { McpAppReference } from "@t3tools/shared/mcpApp";
 import {
+  connectorProposalFromToolItem,
   htmlRenderFromToolItem,
   mcpAppFromToolItem,
   scheduledTaskProposalFromToolItem,
@@ -139,6 +142,13 @@ export type TimelineEntry = (
       readonly createdAt: string;
       readonly runId: RunId | null;
       readonly proposal: ScheduledTaskProposal;
+    }
+  | {
+      readonly id: string;
+      readonly kind: "connector-proposal";
+      readonly createdAt: string;
+      readonly runId: RunId | null;
+      readonly proposal: McpConnectorProposal;
     }
   | {
       readonly id: string;
@@ -624,7 +634,7 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
           id: item.id,
           createdAt,
           runId: item.runId,
-          label: item.summary,
+          label: notificationSummaryLabel(item, input.resolve),
           tone: "info",
           itemType: item.type,
           structuredPayload: item,
@@ -741,6 +751,22 @@ export function deriveTimelineEntriesFromVisibleTurnItems(
         createdAt,
         runId: item.runId,
         proposal: scheduledTaskProposal,
+        ...attemptMetadata,
+      });
+      continue;
+    }
+
+    const connectorProposal =
+      item.type === "dynamic_tool" && item.status === "completed"
+        ? connectorProposalFromToolItem(item)
+        : undefined;
+    if (connectorProposal !== undefined) {
+      entries.push({
+        id: item.id,
+        kind: "connector-proposal",
+        createdAt,
+        runId: item.runId,
+        proposal: connectorProposal,
         ...attemptMetadata,
       });
       continue;

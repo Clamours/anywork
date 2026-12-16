@@ -317,7 +317,7 @@ export function FileBreadcrumbs(props: FileBreadcrumbsProps) {
   const gt = useGT();
 
   return (
-    <nav aria-label={gt("File path")} className="flex h-full">
+    <nav aria-label={gt("File path")} className="flex h-full select-none">
       <ol className="flex items-center">
         {breadcrumbs.map((crumb, index) => {
           const current = index === currentIndex;

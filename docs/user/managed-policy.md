@@ -127,7 +127,7 @@ cannot enforce, so upgrade T3 Code before you deploy a policy that uses them.
 ## Settings
 
 Each key under `settings` is a setting's path in the server's `settings.json`, such as
-`storageCleanup.logsAfterDays`. To find a path, change the setting in T3 Code and look in
+`backgroundActivity.profile`. To find a path, change the setting in T3 Code and look in
 `settings.json` under `~/.t3/userdata`.
 
 - `"locked": false` sets a default. It applies wherever the user has not chosen a value of their
@@ -143,9 +143,6 @@ A few settings need care:
 - A setting that can be empty, such as `defaultModelSelection`, is managed as a whole. You cannot
   manage one field inside it.
 - `defaultRuntimeMode` cannot be broader than [`maxRuntimeMode`](#permission-modes).
-- `worktreeCleanup`, which projects can also set, overrides the `worktree` rules in
-  `storageCleanup`. Lock it along with those rules; T3 Code refuses a policy that locks only the
-  rules.
 - `observability` cannot be managed. Its OTLP endpoints come from each user's environment
   variables, settings file and desktop startup input, which a policy cannot override.
 - Manage `idleCompaction`, not the older `compactIdleThreads`. A Claude instance's own idle

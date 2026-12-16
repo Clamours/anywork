@@ -131,6 +131,7 @@ import {
   AssistantTimelineRow,
   AssistantMetaTimelineRow,
   ProposedPlanTimelineRow,
+  ConnectorProposalTimelineRow,
   ScheduledTaskProposalTimelineRow,
   HtmlRenderTimelineRow,
   SentMessageTimelineRow,
@@ -1727,6 +1728,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
                   row.kind === "html-render" ||
                   row.kind === "sent-message" ||
                   row.kind === "scheduled-task-proposal" ||
+                  row.kind === "connector-proposal" ||
                   row.kind === "mcp-app" ||
                   row.kind === "viewed-images"
                 ? "pb-2"
@@ -1817,6 +1819,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       {row.kind === "scheduled-task-proposal" ? (
         <ScheduledTaskProposalTimelineRow row={row} />
       ) : null}
+      {row.kind === "connector-proposal" ? <ConnectorProposalTimelineRow row={row} /> : null}
       {row.kind === "viewed-images" ? <ViewedImagesTimelineRow row={row} /> : null}
       {row.kind === "mcp-app" ? <McpAppTimelineRow row={row} /> : null}
       {row.kind === "working" ? <WorkingTimelineRow row={row} /> : null}

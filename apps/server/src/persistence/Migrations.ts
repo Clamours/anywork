@@ -290,6 +290,7 @@ const assertV2MigrationsCanRun = Effect.fn("assertV2MigrationsCanRun")(function*
 });
 
 const latestMigrationId = Math.max(...migrationEntries.map(([id]) => id));
+export const CURRENT_DATABASE_MIGRATION_HEAD = latestMigrationId;
 
 // Mirrors the Migrator, which runs only ids above the highest recorded, plus the V2-preview reconciliation.
 export const hasPendingMigrations = Effect.fn("hasPendingMigrations")(function* () {

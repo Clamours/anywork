@@ -10,7 +10,6 @@ import {
 import { describe, expect, it, vi } from "vite-plus/test";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import * as Cause from "effect/Cause";
-import { resolveWorktreeCleanup } from "@t3tools/shared/projectSettings";
 
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import {
@@ -147,52 +146,6 @@ describe("scoped settings targets", () => {
 });
 
 describe("scoped settings writes", () => {
-  it("edits the effective machine policy without changing other machines' rules", () => {
-    const custom = environment("Laptop", {
-      settings: {
-        worktreeCleanup: {
-          mode: "custom",
-          rules: {
-            worktreeAfterDays: 12,
-            worktreeOnDelete: true,
-            worktreeOnMerge: true,
-            worktreeUnchanged: false,
-            worktreeKeepWhen: "uncommitted-changes",
-          },
-        },
-      },
-    });
-    const disabled = environment("Server", {
-      settings: { worktreeCleanup: { mode: "off" } },
-    });
-    const targets = [custom, disabled];
-    const plan = planScopedSettingsPatch(all, targets, {
-      storageCleanup: { worktreeOnDelete: false },
-    });
-    const policies = plan.serverWrites.map((write, index) =>
-      resolveWorktreeCleanup(
-        applyServerSettingsPatch(targets[index]!.serverConfig!.settings, write.patch),
-        null,
-      ),
-    );
-    expect(policies).toEqual([
-      {
-        worktreeAfterDays: 12,
-        worktreeOnDelete: false,
-        worktreeOnMerge: true,
-        worktreeUnchanged: false,
-        worktreeKeepWhen: "uncommitted-changes",
-      },
-      {
-        worktreeAfterDays: null,
-        worktreeOnDelete: false,
-        worktreeOnMerge: false,
-        worktreeUnchanged: false,
-        worktreeKeepWhen: "uncommitted-changes",
-      },
-    ]);
-  });
-
   it("compares idle compaction by mode, and offers Never only where every server stores it", () => {
     const fixed = {
       settings: {
@@ -375,77 +328,6 @@ describe("scoped settings writes", () => {
     ).toMatchObject({
       serverWrites: [{ environmentId: server.environmentId }],
     });
-  });
-
-  it("keeps each project's other cleanup rules when changing one rule across machines", () => {
-    const machine = environment("Laptop", {
-      settings: {
-        storageCleanup: { ...DEFAULT_SERVER_SETTINGS.storageCleanup, worktreeAfterDays: 30 },
-      },
-    });
-    const customized = environment("Server", {
-      settings: {
-        projectSettingsOverrides: {
-          [projectId]: {
-            defaultAutoPull: true,
-            worktreeCleanup: {
-              mode: "custom",
-              rules: {
-                worktreeAfterDays: 8,
-                worktreeOnDelete: false,
-                worktreeOnMerge: true,
-                worktreeUnchanged: false,
-                worktreeKeepWhen: "uncommitted-changes",
-              },
-            },
-          },
-        },
-      },
-    });
-    const plan = planScopedSettingsPatch(project, [machine, customized], {
-      worktreeCleanup: { mode: "custom", rules: { worktreeOnDelete: true } },
-    });
-    expect(plan.serverWrites.map((write) => write.patch.projectSettingsOverrides)).toEqual([
-      {
-        [projectId]: {
-          defaultAutoPull: true,
-          worktreeCleanup: {
-            mode: "custom",
-            rules: {
-              worktreeAfterDays: 8,
-              worktreeOnDelete: true,
-              worktreeOnMerge: true,
-              worktreeUnchanged: false,
-              worktreeKeepWhen: "uncommitted-changes",
-            },
-          },
-        },
-      },
-      {
-        [laptopProjectId]: {
-          worktreeCleanup: {
-            mode: "custom",
-            rules: {
-              worktreeAfterDays: 30,
-              worktreeOnDelete: true,
-              worktreeOnMerge: false,
-              worktreeUnchanged: false,
-              worktreeKeepWhen: "uncommitted-changes",
-            },
-          },
-        },
-      },
-    ]);
-    expect(
-      planScopedSettingsClear(checkout, [customized], ["worktreeCleanup"]).serverWrites[0]?.patch,
-    ).toEqual({
-      projectSettingsOverrides: { [projectId]: { defaultAutoPull: true } },
-    });
-    expect(
-      planScopedSettingsPatch(project, [machine, customized], {
-        storageCleanup: { browserArtifactsAfterDays: 8 },
-      }).serverWrites,
-    ).toEqual([]);
   });
 
   // regression: #11541 device settings were written to the wrong scope

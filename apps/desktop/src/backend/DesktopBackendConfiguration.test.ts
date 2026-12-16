@@ -43,13 +43,12 @@ const layerServerExposure = Layer.succeed(DesktopServerExposure.DesktopServerExp
   getState: Effect.die("unexpected getState"),
   backendConfig: Effect.succeed({
     port: 4888,
-    bindHost: "0.0.0.0",
+    bindHost: "127.0.0.1",
     httpBaseUrl: new URL("http://127.0.0.1:4888"),
     tailscaleServeEnabled: true,
     tailscaleServePort: 8443,
   }),
   configureFromSettings: () => Effect.die("unexpected configureFromSettings"),
-  setMode: () => Effect.die("unexpected setMode"),
   setTailscaleServeEnabled: () => Effect.die("unexpected setTailscaleServeEnabled"),
   getAdvertisedEndpoints: Effect.succeed([]),
 } satisfies DesktopServerExposure.DesktopServerExposure["Service"]);
@@ -89,7 +88,6 @@ function layerEnvironment(
           ANYWORK_HOME: baseDir,
           ANYWORK_PORT: "9999",
           ANYWORK_MODE: "desktop",
-          ANYWORK_DESKTOP_LAN_HOST: "192.168.1.50",
           VITE_DEV_SERVER_URL: options?.devServerUrl,
           ANYWORK_OTLP_TRACES_URL: options?.otlpTracesUrl,
           ANYWORK_OTLP_METRICS_URL: options?.otlpMetricsUrl,
@@ -245,12 +243,11 @@ describe("DesktopBackendConfiguration", () => {
         assert.equal(first.env.ANYWORK_DESKTOP_SHELL_DISCOVERY_PENDING, "1");
         assert.isUndefined(first.env.ANYWORK_PORT);
         assert.isUndefined(first.env.ANYWORK_MODE);
-        assert.isUndefined(first.env.ANYWORK_DESKTOP_LAN_HOST);
 
         assert.equal(first.bootstrap.mode, "desktop");
         assert.equal(first.bootstrap.noBrowser, true);
         assert.equal(first.bootstrap.port, 4888);
-        assert.equal(first.bootstrap.host, "0.0.0.0");
+        assert.equal(first.bootstrap.host, "127.0.0.1");
         assert.equal(first.bootstrap.t3Home, environment.baseDir);
         assert.equal(first.bootstrap.tailscaleServeEnabled, true);
         assert.equal(first.bootstrap.tailscaleServePort, 8443);

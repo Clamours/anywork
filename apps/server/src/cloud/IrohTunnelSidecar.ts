@@ -21,6 +21,13 @@ const SidecarReadyEvent = Schema.Struct({
 });
 const decodeSidecarReady = Schema.decodeUnknownOption(Schema.fromJsonString(SidecarReadyEvent));
 
+const SidecarHealthResponse = Schema.Struct({
+  endpointId: Schema.String,
+  relayUrl: Schema.NullOr(Schema.String),
+  directAddrs: Schema.Array(Schema.String),
+});
+const decodeSidecarHealth = Schema.decodeUnknownOption(SidecarHealthResponse);
+
 export interface IrohTunnelRuntimeInfo {
   readonly pid: number;
   readonly endpointId: string;
@@ -40,6 +47,7 @@ export interface IrohPolicySyncInput {
 export interface ActiveIrohTunnelSidecar {
   readonly info: IrohTunnelRuntimeInfo;
   readonly isRunning: () => boolean;
+  readonly readHealth: () => Promise<IrohTunnelRuntimeInfo>;
   readonly updatePolicy: (policy: IrohPolicySyncInput) => Promise<void>;
   readonly notifyNetworkChange: () => Promise<void>;
   readonly stop: () => Promise<void>;
@@ -197,7 +205,7 @@ export async function spawnIrohTunnelSidecar(input: {
     gatewayProxyAddr: proxies.gatewayAddr,
   };
 
-  const adminFetch = async (path: string, method: "PUT" | "POST", body?: unknown) => {
+  const adminFetch = async (path: string, method: "GET" | "PUT" | "POST", body?: unknown) => {
     // @effect-diagnostics-next-line globalFetch:off - local loopback control call to spawned sidecar.
     const resp = await fetch(`http://${info.adminAddr}${path}`, {
       method,
@@ -211,11 +219,25 @@ export async function spawnIrohTunnelSidecar(input: {
     if (!resp.ok) {
       throw new Error(`anywork-tunnel admin ${method} ${path} failed with status ${resp.status}`);
     }
+    return resp;
   };
 
   return {
     info,
     isRunning: () => !exited && child.exitCode === null,
+    readHealth: async () => {
+      const resp = await adminFetch("/health", "GET");
+      const parsed = decodeSidecarHealth(await resp.json());
+      if (parsed._tag === "None") {
+        throw new Error("anywork-tunnel admin GET /health returned an invalid payload");
+      }
+      return {
+        ...info,
+        endpointId: parsed.value.endpointId,
+        relayUrl: parsed.value.relayUrl,
+        directAddrs: parsed.value.directAddrs,
+      };
+    },
     updatePolicy: async (policy) => {
       capabilities = { ...policy.capabilities };
       const nextGatewayEnabled =

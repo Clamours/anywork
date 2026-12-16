@@ -7,7 +7,7 @@ import { isRuntimeModeAbove, RuntimeMode } from "./providerPolicy.ts";
 
 /**
  * One server setting an administrator manages, keyed in the policy by its dot path in the
- * encoded `ServerSettings` (for example `storageCleanup.logsAfterDays`). `locked: false`
+ * encoded `ServerSettings` (for example `defaultAutoPull`). `locked: false`
  * replaces the built-in default; `locked: true` also stops users and agents from changing it.
  */
 export const ManagedPolicySetting = Schema.Struct({

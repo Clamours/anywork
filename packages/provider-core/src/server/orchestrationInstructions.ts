@@ -99,10 +99,10 @@ export const T3_CODE_DEVICE_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH = deviceToolInstr
 );
 
 const T3_CODE_DEFERRED_INSTRUCTIONS =
-  "Deferred AnyWork tools: only core tools (`orchestrator_capabilities`, `delegate_task`, `task_status`, `present_files`) and `tool_search` are listed initially. For any other AnyWork or external connector tool (including `html_preview`, `html_render`, `office_document_preview`, `office_document_check`, `preview_*`, `t3_thread_*`, `t3_project_*`, `schedule_task`, `propose_scheduled_task`, `request_secret`, `ext__*`, etc.), call `tool_search` first to load it, then call it by name.";
+  "Deferred AnyWork tools: only core tools (`orchestrator_capabilities`, `delegate_task`, `task_status`, `present_files`) and `tool_search` are listed initially. For any other AnyWork or external connector tool (including `html_preview`, `html_render`, `office_document_preview`, `office_document_check`, `preview_*`, `t3_thread_*`, `t3_project_*`, `t3_connector_*`, `schedule_task`, `propose_scheduled_task`, `request_secret`, `ext__*`, etc.), call `tool_search` first to load it, then call it by name.";
 
 const T3_CODE_DEFERRED_PROXY_INSTRUCTIONS =
-  "Deferred AnyWork tools: only core tools (`orchestrator_capabilities`, `delegate_task`, `task_status`, `present_files`), `tool_search`, and `tool_call` are declared directly. For any other AnyWork or external connector tool (including `html_preview`, `html_render`, `office_document_preview`, `office_document_check`, `preview_*`, `t3_thread_*`, `t3_project_*`, `schedule_task`, `propose_scheduled_task`, `request_secret`, `ext__*`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
+  "Deferred AnyWork tools: only core tools (`orchestrator_capabilities`, `delegate_task`, `task_status`, `present_files`), `tool_search`, and `tool_call` are declared directly. For any other AnyWork or external connector tool (including `html_preview`, `html_render`, `office_document_preview`, `office_document_check`, `preview_*`, `t3_thread_*`, `t3_project_*`, `t3_connector_*`, `schedule_task`, `propose_scheduled_task`, `request_secret`, `ext__*`, etc.), call `tool_search` to get its schema and `tool_call({ name, arguments })` to run it.";
 
 function deferredToolInstructions(
   toolExposure: McpToolExposureMode | undefined,

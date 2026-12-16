@@ -104,6 +104,7 @@ import * as PortScanner from "./preview/PortScanner.ts";
 import * as OfficeAutomationBroker from "./mcp/OfficeAutomationBroker.ts";
 import * as OfficeFontService from "./office/OfficeFontService.ts";
 import * as OfficeRuntimeService from "./office/OfficeRuntimeService.ts";
+import * as McpConnectorProposalService from "./plugins/McpConnectorProposalService.ts";
 import * as McpHubService from "./plugins/McpHubService.ts";
 import * as McpRegistryClient from "./plugins/McpRegistryClient.ts";
 import * as PluginManagerService from "./plugins/PluginManagerService.ts";
@@ -142,8 +143,9 @@ import * as SessionStore from "./auth/SessionStore.ts";
 import * as SourceControlDiscovery from "./sourceControl/SourceControlDiscovery.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
-import * as StorageCleanup from "./storageCleanup.ts";
+import * as StorageUsage from "./storageUsage.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
+import * as DataMigrationService from "./migration/DataMigrationService.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as ThreadLaunchService from "./orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadSearch from "./orchestration-v2/ThreadSearch.ts";
@@ -831,6 +833,7 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(OfficeFontService.OfficeFontService)({}),
   Layer.mock(OfficeRuntimeService.OfficeRuntimeService)({}),
   Layer.mock(McpHubService.McpHubService)({}),
+  Layer.mock(McpConnectorProposalService.McpConnectorProposalService)({}),
   Layer.mock(McpRegistryClient.McpRegistryClient)({}),
   Layer.mock(PluginManagerService.PluginManagerService)({}),
   Layer.mock(BotService.BotService)({}),
@@ -868,8 +871,9 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(SourceControlDiscovery.SourceControlDiscovery)({}),
   Layer.mock(SourceControlRepositoryService.SourceControlRepositoryService)({}),
   Layer.mock(SourceControlSignIn.SourceControlSignIn)({}),
-  Layer.mock(StorageCleanup.StorageCleanup)({}),
+  Layer.mock(StorageUsage.StorageUsage)({}),
   Layer.mock(DatabaseStorage.DatabaseStorage)({}),
+  Layer.mock(DataMigrationService.DataMigrationService)({}),
   Layer.mock(TerminalManager.TerminalManager)({}),
   Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
   Layer.mock(ThreadManagement.ThreadManagementService)({}),

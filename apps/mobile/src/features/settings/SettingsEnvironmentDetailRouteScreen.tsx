@@ -8,6 +8,8 @@ import {
   AuthProvidersManageScope,
   AuthOrchestrationReadScope,
   type EnvironmentId,
+  type MigrationCreateExportResult,
+  type MigrationEstimateResult,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
@@ -19,6 +21,8 @@ import { AsyncResult } from "effect/reactivity";
 import { useRef, useState } from "react";
 import { View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
+import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
+import { formatBytes } from "../../lib/formatBytes";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { m } from "../../i18n/messages";
 
@@ -76,11 +80,28 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
   const updateServer = useAtomCommand(serverEnvironment.updateServer);
   const updateProvider = useAtomCommand(serverEnvironment.updateProvider);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders);
+  const estimateMigration = useAtomCommand(serverEnvironment.migrationEstimate);
+  const createMigrationExport = useAtomCommand(serverEnvironment.migrationCreateExport);
+  const canEstimateMigration = useAtomValue(
+    serverEnvironment.migrationEstimate.permissionAtom(environmentId),
+  );
+  const canExportHostBackup = useAtomValue(
+    serverEnvironment.migrationCreateExport.permissionAtom(environmentId, {
+      includeAttachments: true,
+      includeManagedWorkspaces: true,
+      includeCredentials: false,
+      hostOnly: true,
+    }),
+  );
   const [connectionExpanded, setConnectionExpanded] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
   const pendingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [migrationEstimate, setMigrationEstimate] = useState<MigrationEstimateResult | null>(null);
+  const [hostBackupResult, setHostBackupResult] = useState<MigrationCreateExportResult | null>(
+    null,
+  );
   const [releaseCheck, checkRelease] = useAtom(environmentReleaseCheckAtom(environmentId), {
     mode: "promiseExit",
   });
@@ -165,6 +186,39 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
               });
               if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
               setNotice(gt("Updated to {version}.", { version: result.value.targetVersion }));
+            }),
+        },
+      ],
+    );
+  }
+
+  function requestHostBackup() {
+    if (busy || !canExportHostBackup || capabilities?.dataMigration !== true) return;
+    Dialog.alert(
+      gt("Create backup on host?"),
+      gt(
+        "Creates an .anywork-backup archive without credentials directly in the host backups folder. Large archives stay on the host instead of transferring through this device.",
+      ),
+      [
+        { text: gt("Cancel"), style: "cancel" },
+        {
+          text: gt("Create backup"),
+          onPress: () =>
+            void run("migration-export", async () => {
+              const result = await createMigrationExport({
+                environmentId,
+                input: {
+                  includeAttachments: true,
+                  includeManagedWorkspaces: true,
+                  includeCredentials: false,
+                  hostOnly: true,
+                },
+              });
+              if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
+              setHostBackupResult(result.value);
+              setNotice(
+                gt("Saved host backup ({size}).", { size: formatBytes(result.value.bytes) }),
+              );
             }),
         },
       ],
@@ -341,6 +395,92 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                     />
                   ) : null}
                 </SettingsSection>
+                {capabilities?.dataMigration === true ? (
+                  <SettingsSection title={gt("Backup & migration")}>
+                    <View className="gap-1 p-4">
+                      <Text className="text-sm text-foreground-muted">
+                        <T>
+                          Create a portable backup archive directly on this host and copy the import
+                          command for another machine.
+                        </T>
+                      </Text>
+                      {migrationEstimate ? (
+                        <Text className="text-sm text-foreground">
+                          {gt("Estimated backup size: {size}", {
+                            size: formatBytes(migrationEstimate.totalBytes),
+                          })}
+                        </Text>
+                      ) : null}
+                      {hostBackupResult ? (
+                        <View className="mt-2 gap-1">
+                          <Text className="text-sm font-t3-medium text-foreground">
+                            {gt("{file} · {size}", {
+                              file: hostBackupResult.fileName,
+                              size: formatBytes(hostBackupResult.bytes),
+                            })}
+                          </Text>
+                          {hostBackupResult.hostPath ? (
+                            <Text selectable className="text-xs text-foreground-muted">
+                              {hostBackupResult.hostPath}
+                            </Text>
+                          ) : null}
+                          <Text selectable className="text-xs text-foreground-muted">
+                            {gt("SHA-256: {hash}", { hash: hostBackupResult.sha256 })}
+                          </Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    <SettingsActionRow
+                      icon="internaldrive"
+                      label={
+                        migrationEstimate
+                          ? gt("Refresh backup size estimate")
+                          : gt("Estimate backup size")
+                      }
+                      disabled={busy || !canEstimateMigration}
+                      loading={pending === "migration-estimate"}
+                      onPress={() => {
+                        if (busy || !canEstimateMigration) return;
+                        void run("migration-estimate", async () => {
+                          const result = await estimateMigration({
+                            environmentId,
+                            input: {
+                              includeAttachments: true,
+                              includeManagedWorkspaces: true,
+                              includeCredentials: false,
+                            },
+                          });
+                          if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
+                          setMigrationEstimate(result.value);
+                        });
+                      }}
+                    />
+                    <SettingsActionRow
+                      icon="tray.and.arrow.down"
+                      label={gt("Create backup on host")}
+                      disabled={busy || !canExportHostBackup}
+                      loading={pending === "migration-export"}
+                      onPress={requestHostBackup}
+                    />
+                    {hostBackupResult ? (
+                      <SettingsActionRow
+                        icon="doc.on.doc"
+                        label={gt("Copy import command")}
+                        description={hostBackupResult.importCommandHint}
+                        disabled={busy}
+                        onPress={() => {
+                          void tryCopyTextWithHaptic(hostBackupResult.importCommandHint, {
+                            target: "import command",
+                          }).then((copied) => {
+                            if (copied) {
+                              setNotice(gt("Import command copied."));
+                            }
+                          });
+                        }}
+                      />
+                    ) : null}
+                  </SettingsSection>
+                ) : null}
                 <SettingsSection title={gt("Providers")}>
                   <SettingsActionRow
                     icon="arrow.clockwise"

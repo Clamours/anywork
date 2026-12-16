@@ -4,7 +4,9 @@ import * as Random from "effect/Random";
 import * as EnvironmentKeys from "./cloud/environmentKeys.ts";
 import * as AssetSigner from "./assets/AssetSigner.ts";
 import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
-import * as StorageCleanup from "./storageCleanup.ts";
+import * as DataMigrationService from "./migration/DataMigrationService.ts";
+import * as ManagedWorktrees from "./managedWorktrees.ts";
+import * as StorageUsage from "./storageUsage.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
@@ -87,6 +89,7 @@ import * as ProviderInstanceRegistryHydration from "./provider/ProviderInstanceR
 import * as ProjectSettingsOverrideSweep from "./provider/ProjectSettingsOverrideSweep.ts";
 import * as TerminalManager from "./terminal/Manager.ts";
 import * as McpHttpServer from "./mcp/McpHttpServer.ts";
+import * as McpConnectorProposalService from "./plugins/McpConnectorProposalService.ts";
 import * as McpHubService from "./plugins/McpHubService.ts";
 import * as McpOAuthClient from "./plugins/McpOAuthClient.ts";
 import * as McpRegistryClient from "./plugins/McpRegistryClient.ts";
@@ -682,7 +685,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   AgentAwarenessRelay.layer,
   HeldHooksWaker.layer,
   layerIdleCompactionWorker,
-  StorageCleanup.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
+  ManagedWorktrees.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   DatabaseStorage.layer.pipe(
     Layer.provide(ProjectionMaintenance.layer),
     Layer.provide(layerServerRestart),
@@ -768,6 +771,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ReplayMarkers.layer,
   ProjectOutputsService.layer,
   ThreadContentChangesService.layer,
+  McpConnectorProposalService.layer,
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
 )
   .pipe(
@@ -875,7 +879,11 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   ),
 );
 
-const layerRuntimeDependencies = layerRuntimeCoreDependencies.pipe(
+const layerRuntimeDependencies = Layer.mergeAll(
+  StorageUsage.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
+  DataMigrationService.layer,
+).pipe(
+  Layer.provideMerge(layerRuntimeCoreDependencies),
   Layer.provideMerge(layerUsage),
   Layer.provideMerge(layerBackground),
   // The same layer the event sink uses; memoized, subscriptions and batch ranking share it.
@@ -919,6 +927,8 @@ const layerMakeRoutes = Layer.mergeAll(
     ServerHttp.layerOtlpTracesProxyRoute,
     ServerHttp.layerAssetRoute,
     ServerHttp.layerAttachmentUploadRoute,
+    ServerHttp.layerMigrationDownloadRoute,
+    ServerHttp.layerMigrationUploadRoute,
     ServerHttp.layerOfficeAddinManifestRoute,
     ServerHttp.layerMcpConnectorOAuthCallbackRoute,
     GuestHttp.layer,

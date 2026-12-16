@@ -35,6 +35,7 @@ export type SettingsPath =
   | "/settings/connections"
   | "/settings/access"
   | "/settings/secrets"
+  | "/settings/storage"
   | "/settings/maintenance"
   | "/settings/labs"
   | "/settings/about"
@@ -106,6 +107,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/connections": msg("Environments"),
   "/settings/access": msg("Sharing & access"),
   "/settings/secrets": msg("Secrets"),
+  "/settings/storage": msg("Storage"),
   "/settings/maintenance": msg("Maintenance"),
   "/settings/labs": msg("Labs"),
   "/settings/about": msg("About"),
@@ -154,7 +156,13 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
   {
     heading: msg("More"),
     headingHidden: true,
-    paths: ["/settings/maintenance", "/settings/labs", "/settings/about", "/settings/archived"],
+    paths: [
+      "/settings/storage",
+      "/settings/maintenance",
+      "/settings/labs",
+      "/settings/about",
+      "/settings/archived",
+    ],
   },
 ];
 
@@ -223,32 +231,46 @@ const SOURCE_CONTROL_HOST_TERMS = sourceControlClients.definitions
 
 export const SETTINGS_SEARCH_ITEMS = [
   {
-    id: "storage-worktree-keep-when",
-    targetId: "storage-worktrees",
-    title: msg("Keep worktrees with local changes"),
-    to: "/settings/worktrees",
-    scope: "project-defaults",
+    id: "storage-usage",
+    title: msg("Disk usage"),
+    to: "/settings/storage",
+    scope: "environment-defaults",
     searchTerms: [
       msg(
-        "any local files uncommitted changes edited tracked files ignored env build output cleanup",
+        "disk space storage usage breakdown analyze clean free space caches chat data scratch attachments database tools",
       ),
     ],
   },
   {
-    id: "storage-delete-now",
-    title: msg("Delete now"),
-    to: "/settings/maintenance",
+    id: "storage-migration-export",
+    title: msg("Export backup"),
+    to: "/settings/storage",
     scope: "environment-defaults",
-    searchTerms: [msg("storage cleanup run now results report removed kept failed")],
-  },
-  {
-    id: "storage-worktrees",
-    title: msg("Worktree cleanup"),
-    to: "/settings/worktrees",
-    scope: "project-defaults",
     searchTerms: [
       msg(
-        "disk storage automatic delete deleted archived threads old inactive merged unchanged worktrees retention days project inherit off custom",
+        "backup migration export archive transfer machine credentials settings bots skills plugins mcp database",
+      ),
+    ],
+  },
+  {
+    id: "storage-migration-import",
+    title: msg("Import backup"),
+    to: "/settings/storage",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg(
+        "backup migration import restore merge projects threads workspaces archive transfer move machine",
+      ),
+    ],
+  },
+  {
+    id: "storage-obsolete-tools",
+    title: msg("Old tool versions"),
+    to: "/settings/storage",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg(
+        "storage cleanup old tool versions acp registry devin runtime binaries reclaim free space",
       ),
     ],
   },
@@ -258,17 +280,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/worktrees",
     scope: "environment-defaults",
     searchTerms: [msg("worktree location folder directory path drive external disk")],
-  },
-  {
-    id: "storage-artifacts",
-    title: msg("Artifacts and logs"),
-    to: "/settings/maintenance",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg(
-        "disk storage delete old browser artifacts screenshots captures rotated logs cleanup retention",
-      ),
-    ],
   },
   {
     id: "project-defaults",
@@ -1269,14 +1280,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("machine glyph sidebar mac mini studio laptop desktop server cloud vm")],
   },
   {
-    id: "network-access",
-    title: msg("Network access"),
-    to: "/settings/access",
-    targetId: "local-advanced-access",
-    searchTerms: [msg("expose backend remote pairing local machine interfaces host restart")],
-    localBackendManagementOnly: true,
-  },
-  {
     id: "tailscale-https",
     title: msg("Tailscale HTTPS"),
     to: "/settings/access",
@@ -1437,6 +1440,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/access": "connections",
   "/settings/secrets": null,
   "/settings/scheduled-tasks": null,
+  "/settings/storage": null,
   "/settings/maintenance": null,
   "/settings/labs": null,
   "/settings/about": null,
@@ -1445,7 +1449,6 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
 
 const RENAMED_SETTINGS_PATHS: Readonly<Record<string, SettingsPath>> = {
   "/settings/integrations": "/settings/browser",
-  "/settings/storage": "/settings/maintenance",
   "/settings/beta": "/settings/labs",
 };
 const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
@@ -1453,6 +1456,8 @@ const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
   "/settings/appearance",
   "/settings/source-control",
   "/settings/connections",
+  "/settings/storage",
+  "/settings/maintenance",
   ...Object.keys(RENAMED_SETTINGS_PATHS),
 ]);
 // Section anchors that moved but are not search results themselves.
@@ -1460,6 +1465,8 @@ const MOVED_SECTION_ANCHORS: Readonly<Record<string, SettingsPath>> = {
   "authorized-clients": "/settings/access",
   "text-generation": "/settings/threads",
   about: "/settings/about",
+  "storage-artifacts": "/settings/storage",
+  "storage-delete-now": "/settings/storage",
 };
 
 /** Where an old settings link now lives. Its anchor finds the page its row moved to. */

@@ -1136,6 +1136,8 @@ export const OrchestrationV2ProviderThreadNativeMetadata = Schema.Struct({
   claudeAttachmentBudget: Schema.optional(
     Schema.Struct({ bytesUsed: NonNegativeInt, pagesUsed: NonNegativeInt }),
   ),
+  /** Set on migrated Claude threads so turn 1 falls back cleanly if ~/.claude was not copied. */
+  requireNativeTranscript: Schema.optional(Schema.Boolean),
 });
 export type OrchestrationV2ProviderThreadNativeMetadata =
   typeof OrchestrationV2ProviderThreadNativeMetadata.Type;
@@ -1400,6 +1402,12 @@ export const OrchestrationV2NotificationSource = kindUnionWithFallback(
       pullRequest: Schema.optional(MonitorPullRequestStamp),
       /** The other pull requests one wake covers; outdated ones leave it before it starts. */
       otherPullRequests: Schema.optional(Schema.Array(MonitorPullRequestStamp)),
+    }),
+    Schema.Struct({
+      kind: Schema.Literal("connector"),
+      connectorId: Schema.optional(TrimmedNonEmptyString),
+      connectorName: TrimmedNonEmptyString,
+      toolCount: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
     }),
     Schema.Struct({ kind: Schema.Literal("background_task") }),
     Schema.Struct({ kind: Schema.Literal("system") }),

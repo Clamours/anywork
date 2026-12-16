@@ -45,7 +45,6 @@ export const DesktopConfig = Config.all({
   devRemoteT3ServerEntryPath: trimmedString("ANYWORK_DEV_REMOTE_T3_SERVER_ENTRY_PATH"),
   configuredBackendPort: optionalPort("ANYWORK_PORT"),
   commitHashOverride: trimmedString("ANYWORK_COMMIT_HASH"),
-  desktopLanHostOverride: trimmedString("ANYWORK_DESKTOP_LAN_HOST"),
   desktopHttpsEndpointUrls: commaSeparatedStrings("ANYWORK_DESKTOP_HTTPS_ENDPOINTS"),
   otlpTracesUrl: trimmedString("ANYWORK_OTLP_TRACES_URL"),
   otlpMetricsUrl: trimmedString("ANYWORK_OTLP_METRICS_URL"),

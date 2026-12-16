@@ -23,6 +23,7 @@ import { Button } from "../ui/button";
 import { APP_BASE_NAME } from "~/branding";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { ProposedPlanCard } from "./ProposedPlanCard";
+import { ConnectorProposalCard } from "./ConnectorProposalCard";
 import { ScheduledTaskProposalCard } from "./ScheduledTaskProposalCard";
 import { HtmlRenderFrame } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
@@ -754,6 +755,50 @@ export function ScheduledTaskProposalTimelineRow({
       <ScheduledTaskProposalCard
         proposal={row.proposal}
         environmentId={ctx.activeThreadEnvironmentId}
+      />
+    </div>
+  );
+}
+
+export function ConnectorProposalTimelineRow({
+  row,
+}: {
+  row: Extract<TimelineRow, { kind: "connector-proposal" }>;
+}) {
+  const ctx = use(TimelineRowCtx);
+  const botPresentation = ctx.botPresentation;
+
+  if (botPresentation !== undefined) {
+    const decoration = ctx.botDecorations?.get(row.id);
+    return (
+      <div className="flex min-w-0 items-start gap-2.5 px-0.5 py-0.5">
+        <MessageAuthorHeading>{botPresentation.name}</MessageAuthorHeading>
+        <div className="w-6 shrink-0 pt-0.5">
+          {decoration?.showBotAvatar ? (
+            <BotAvatar avatar={botPresentation.avatar} size="xs" />
+          ) : null}
+        </div>
+        <div className="min-w-0 flex-1">
+          <ConnectorProposalCard
+            proposal={row.proposal}
+            environmentId={ctx.activeThreadEnvironmentId}
+            threadId={ctx.threadRef?.threadId ?? null}
+            className="max-w-[min(88%,44rem)]"
+          />
+          {decoration?.actionBadges && decoration.actionBadges.length > 0 ? (
+            <BotActionBadgesStrip badges={decoration.actionBadges} />
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-w-0 px-1 py-0.5">
+      <ConnectorProposalCard
+        proposal={row.proposal}
+        environmentId={ctx.activeThreadEnvironmentId}
+        threadId={ctx.threadRef?.threadId ?? null}
       />
     </div>
   );
