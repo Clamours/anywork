@@ -212,7 +212,7 @@ jobs:
       - name: Build JS bundle
         env:
           APP_VERSION: ${{ needs.preflight.outputs.version }}
-          ANYWORK_TELEMETRY_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
+          ANYWORK_RELEASE_CHANNEL: ${{ needs.preflight.outputs.release_channel }}
         run: vp run build:desktop:bundle
 
       # All three paths share `apps/` as their least common ancestor, so
@@ -237,7 +237,6 @@ jobs:
       version: ${{ needs.preflight.outputs.version }}
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: ${{ needs.preflight.outputs.release_channel }}
-      relay_client_tracing: false
       relay_url: ${{ needs.preflight.outputs.relay_url }}
       label: macOS arm64
       runner: macos-15
@@ -259,7 +258,6 @@ jobs:
       version: ${{ needs.preflight.outputs.version }}
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: ${{ needs.preflight.outputs.release_channel }}
-      relay_client_tracing: false
       relay_url: ${{ needs.preflight.outputs.relay_url }}
       label: macOS x64
       runner: macos-15
@@ -280,7 +278,6 @@ jobs:
       version: ${{ needs.preflight.outputs.version }}
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: ${{ needs.preflight.outputs.release_channel }}
-      relay_client_tracing: false
       relay_url: ${{ needs.preflight.outputs.relay_url }}
       label: Linux x64
       runner: ubuntu-24.04
@@ -302,7 +299,6 @@ jobs:
       version: ${{ needs.preflight.outputs.version }}
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: ${{ needs.preflight.outputs.release_channel }}
-      relay_client_tracing: false
       relay_url: ${{ needs.preflight.outputs.relay_url }}
       label: Linux arm64
       runner: ubuntu-24.04-arm
@@ -322,7 +318,6 @@ jobs:
       version: ${{ needs.preflight.outputs.version }}
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: ${{ needs.preflight.outputs.release_channel }}
-      relay_client_tracing: false
       relay_url: ${{ needs.preflight.outputs.relay_url }}
       label: Windows x64
       runner: ubuntu-24.04
@@ -344,7 +339,6 @@ jobs:
       version: ${{ needs.preflight.outputs.version }}
       ref: ${{ needs.preflight.outputs.ref }}
       release_channel: ${{ needs.preflight.outputs.release_channel }}
-      relay_client_tracing: false
       relay_url: ${{ needs.preflight.outputs.relay_url }}
       label: Windows arm64
       runner: ubuntu-24.04

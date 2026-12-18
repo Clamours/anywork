@@ -1,10 +1,6 @@
 import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
-import type {
-  AuthClientPresentationMetadata,
-  ExecutionEnvironmentDescriptor,
-} from "@t3tools/contracts";
-import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
+import type { ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -12,11 +8,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 
-import {
-  appendClientConnectionParams,
-  type ClientOwnerParams,
-  readClientOwnerParams,
-} from "../authorization/remote.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import * as ClientCapabilities from "../platform/capabilities.ts";
 import {
@@ -78,22 +69,16 @@ const isBearerProfile = Schema.is(BearerConnectionProfile);
 const isSshProfile = Schema.is(SshConnectionProfile);
 const isBearerCredential = Schema.is(BearerConnectionCredential);
 
-function primarySocketUrl(
-  target: PrimaryConnectionTarget,
-  clientMetadata: AuthClientPresentationMetadata | undefined,
-  owners: ClientOwnerParams,
-): string {
+function primarySocketUrl(target: PrimaryConnectionTarget): string {
   const url = new URL(target.wsBaseUrl);
   if (url.pathname === "" || url.pathname === "/") {
     url.pathname = "/ws";
   }
-  appendClientConnectionParams(url, clientMetadata, "direct", owners);
   return url.toString();
 }
 
 const makePrimaryBroker = Effect.fn("clientRuntime.connection.broker.makePrimary")(function* () {
   const auth = yield* ClientCapabilities.PrimaryEnvironmentAuth;
-  const presentation = yield* ClientCapabilities.ClientPresentation;
   const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
 
   return Effect.fn("clientRuntime.connection.broker.primary")(function* (
@@ -105,7 +90,7 @@ const makePrimaryBroker = Effect.fn("clientRuntime.connection.broker.makePrimary
         environmentId: target.environmentId,
         label: target.label,
         httpBaseUrl: target.httpBaseUrl,
-        socketUrl: primarySocketUrl(target, presentation.metadata, yield* readClientOwnerParams),
+        socketUrl: primarySocketUrl(target),
         httpAuthorization: null,
         target,
       } satisfies PreparedConnection;
@@ -193,53 +178,45 @@ const makeP2pBroker = Effect.fn("clientRuntime.connection.broker.makeP2p")(funct
   const p2p = yield* ClientCapabilities.IrohP2pTunnelGateway;
   const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
 
-  return Effect.fnUntraced(
-    function* (target: P2pConnectionTarget) {
-      const authorizeP2p = remote.authorizeP2pDpop;
-      if (authorizeP2p === undefined) {
-        return yield* new ConnectionBlockedError({
-          reason: "unsupported",
-          detail: "Direct P2P authorization is not supported by this authorization service.",
-        });
-      }
-      const forward = yield* p2p.ensureForward({
-        environmentId: target.environmentId,
-        irohEndpointId: target.irohEndpointId,
-        ...(target.preferredRelayUrl === undefined ? {} : { relayUrl: target.preferredRelayUrl }),
-        ...(target.directAddrs === undefined ? {} : { directAddrs: target.directAddrs }),
+  return Effect.fnUntraced(function* (target: P2pConnectionTarget) {
+    const authorizeP2p = remote.authorizeP2pDpop;
+    if (authorizeP2p === undefined) {
+      return yield* new ConnectionBlockedError({
+        reason: "unsupported",
+        detail: "Direct P2P authorization is not supported by this authorization service.",
       });
-      const authorized = yield* authorizeP2p({
-        expectedEnvironmentId: target.environmentId,
-        httpBaseUrl: forward.httpBaseUrl,
-        wsBaseUrl: forward.wsBaseUrl,
-        clientEndpointId: forward.clientEndpointId,
-      });
-      return {
-        ...authorized,
-        target,
-      } satisfies PreparedConnection;
-    },
-    Effect.withSpan("clientRuntime.connection.broker.p2p"),
-    withRelayClientTracing,
-  );
+    }
+    const forward = yield* p2p.ensureForward({
+      environmentId: target.environmentId,
+      irohEndpointId: target.irohEndpointId,
+      ...(target.preferredRelayUrl === undefined ? {} : { relayUrl: target.preferredRelayUrl }),
+      ...(target.directAddrs === undefined ? {} : { directAddrs: target.directAddrs }),
+    });
+    const authorized = yield* authorizeP2p({
+      expectedEnvironmentId: target.environmentId,
+      httpBaseUrl: forward.httpBaseUrl,
+      wsBaseUrl: forward.wsBaseUrl,
+      clientEndpointId: forward.clientEndpointId,
+    });
+    return {
+      ...authorized,
+      target,
+    } satisfies PreparedConnection;
+  }, Effect.withSpan("clientRuntime.connection.broker.p2p"));
 });
 
 const makeRelayBroker = Effect.fn("clientRuntime.connection.broker.makeRelay")(function* () {
   const remote = yield* RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorization;
 
-  return Effect.fnUntraced(
-    function* (target: RelayConnectionTarget) {
-      const authorized = yield* remote.authorizeDpop({
-        expectedEnvironmentId: target.environmentId,
-      });
-      return {
-        ...authorized,
-        target,
-      } satisfies PreparedConnection;
-    },
-    Effect.withSpan("clientRuntime.connection.broker.relay"),
-    withRelayClientTracing,
-  );
+  return Effect.fnUntraced(function* (target: RelayConnectionTarget) {
+    const authorized = yield* remote.authorizeDpop({
+      expectedEnvironmentId: target.environmentId,
+    });
+    return {
+      ...authorized,
+      target,
+    } satisfies PreparedConnection;
+  }, Effect.withSpan("clientRuntime.connection.broker.relay"));
 });
 
 const makeSshBroker = Effect.fn("clientRuntime.connection.broker.makeSsh")(function* () {

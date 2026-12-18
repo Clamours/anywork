@@ -88,22 +88,18 @@ The relay is a shared control plane versioned separately from client releases.
 read the relay URL and Clerk client configuration from the existing `production` GitHub Actions
 environment before building desktop, CLI, or hosted web artifacts. That environment admits only
 `main` and `v*` tags, so preview releases, which may run from any branch, take the same public
-identifiers from `.env.example`; keep it in step with the `production` values. Every release reads
-the relay client tracing config from Alchemy state with the repository-level `CLOUDFLARE_API_TOKEN`,
-so moving that token into `production` would break preview releases.
+identifiers from `.env.example`; keep it in step with the `production` values.
 
 Required repository variables shared by relay deployments:
 
 - `CLOUDFLARE_ACCOUNT_ID`
 - `PLANETSCALE_ORGANIZATION`
-- `AXIOM_ORG_ID`
 
 Required repository secrets shared by relay deployments:
 
 - `CLOUDFLARE_API_TOKEN`
 - `PLANETSCALE_API_TOKEN_ID`
 - `PLANETSCALE_API_TOKEN`
-- `AXIOM_TOKEN`
 
 Required `production` environment variables:
 
@@ -136,8 +132,7 @@ After changing a variable or secret, run the **Deploy T3 Connect relay** workflo
 one changed. Check **force** only to redeploy resources with no detected change.
 
 The account-scoped repository credentials are consumed by Alchemy while provisioning relay stages; they
-are not bound into the relay Worker. The production deployment uses an Axiom personal access token,
-so `AXIOM_ORG_ID` must accompany `AXIOM_TOKEN`. The `prod` stage owns the retained PlanetScale
+are not bound into the relay Worker. The `prod` stage owns the retained PlanetScale
 database. Local personal stages provision isolated branches from it and are never deployed by CI.
 Production adopts the configured relay API and tunnel DNS zones as retained Cloudflare resources.
 Personal stages reference the production-owned zones.
@@ -164,10 +159,10 @@ because those builds register recovery and replace a deleted tunnel after wake.
 1. Deploy the relay and migration with cleanup `off`.
 2. Release the server build and confirm current hosts register recovery. Older hosts stay marked
    legacy and are only candidates under the legacy switch below.
-3. Set `dry-run`, run a relay deploy, and read the sweep counters (`scanned`, `wouldDelete`,
+3. Set `dry-run`, run a relay deploy, and inspect the sweep counters (`scanned`, `wouldDelete`,
    `skippedLegacy`, `skippedOrphan`, `failed`, `truncated`) across several sweeps. Each sweep records
    them, and the active `mode`, as `relay.managed_endpoint_reaper.*` attributes on its
-   `relay.managed_endpoint_reaper.sweep` span in Axiom.
+   `relay.managed_endpoint_reaper.sweep` span.
 4. Run the disposable-host canary below.
 5. Set `enabled` only after the canary recovers without a server restart.
 
@@ -217,9 +212,6 @@ column in its first deploy with this change; the legacy switch stays `off` until
    `attempted` well under 100 with `truncated` set means the sweep stopped early: either the time
    budget ran out or Cloudflare rate-limited a deletion. The counters don't say which; the relay
    logs a warning with the Cloudflare error for each failed deletion.
-
-In Axiom, filter the relay traces dataset on `name == "relay.managed_endpoint_reaper.sweep"` and
-chart the `attributes.custom.relay.managed_endpoint_reaper.*` fields over time.
 
 Set the legacy mode back to `off` and deploy if any of these happen:
 

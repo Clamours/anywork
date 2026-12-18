@@ -300,7 +300,6 @@ jobs:
       version: ${{ needs.resolve.outputs.version }}
       ref: ${{ github.sha }}
       release_channel: preview
-      relay_client_tracing: false
       relay_url: ${{ needs.resolve.outputs.relay_url }}
       label: macOS arm64 preview
       runner: macos-15

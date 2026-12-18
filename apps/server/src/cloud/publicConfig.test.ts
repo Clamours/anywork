@@ -3,12 +3,7 @@ import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 
-import {
-  hostedAppUrlConfig,
-  makeCloudCliOAuthConfig,
-  makeRelayUrlConfig,
-  resolveRelayClientTracingConfig,
-} from "./publicConfig.ts";
+import { hostedAppUrlConfig, makeCloudCliOAuthConfig, makeRelayUrlConfig } from "./publicConfig.ts";
 
 const provideEnv = (env: Readonly<Record<string, string>>) =>
   Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env })));
@@ -62,29 +57,3 @@ it.effect("derives direct Clerk OAuth endpoints from statically injected public 
     });
   }),
 );
-
-it("product opt-out disables relay tracing with either built-in or runtime credentials", () => {
-  const fallback = {
-    tracesUrl: "https://embedded.example.test/v1/traces",
-    tracesDataset: "embedded-dataset",
-    tracesToken: "embedded-token",
-  };
-  const env = {
-    ANYWORK_TELEMETRY_ENABLED: "false",
-    ANYWORK_OTEL_SDK_DISABLED: "false",
-  };
-
-  assert.equal(resolveRelayClientTracingConfig(env, fallback), null);
-  assert.equal(
-    resolveRelayClientTracingConfig(
-      {
-        ...env,
-        ANYWORK_RELAY_CLIENT_OTLP_TRACES_URL: "https://runtime.example.test/v1/traces",
-        ANYWORK_RELAY_CLIENT_OTLP_TRACES_DATASET: "runtime-dataset",
-        ANYWORK_RELAY_CLIENT_OTLP_TRACES_TOKEN: "runtime-token",
-      },
-      fallback,
-    ),
-    null,
-  );
-});

@@ -16,7 +16,6 @@ import * as Etag from "effect/http/Etag";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpRouter from "effect/http/HttpRouter";
-import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 import { Pool } from "pg";
 
@@ -71,7 +70,6 @@ import * as PostgresHookInbox from "./hooks/PostgresHookInbox.ts";
 import * as RelayHttpApi from "./http/Api.ts";
 import * as IrohManagedEndpointProvider from "./iroh/IrohManagedEndpointProvider.ts";
 import * as IrohRegistry from "./iroh/IrohRegistry.ts";
-import * as MobileTelemetry from "./mobileTelemetry/MobileTelemetry.ts";
 import { runRelayMigrations } from "./migrate.ts";
 
 function requireEnv(name: string): string {
@@ -490,12 +488,6 @@ async function main() {
     EnvironmentLinker.layer,
   ).pipe(Layer.provideMerge(layerDomainServices));
 
-  const layerMobileTelemetryNoop = Layer.succeed(MobileTelemetry.MobileTelemetry, {
-    handle: Effect.fn("MobileTelemetry.node.handle")(() =>
-      Effect.succeed(HttpServerResponse.empty({ status: 204 })),
-    ),
-  });
-
   const layerRelayRoutes = HttpApiBuilder.layer(RelayApi).pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -509,7 +501,6 @@ async function main() {
         HookForwarder.layerApi.pipe(
           Layer.provide(HookForwarder.layer.pipe(Layer.provide(layerHookRateLimiter))),
         ),
-        MobileTelemetry.layerApi.pipe(Layer.provide(layerMobileTelemetryNoop)),
       ),
     ),
     Layer.provide(RelayHttpApi.layerClientAuth),

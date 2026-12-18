@@ -62,22 +62,19 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
           organization: "Example Corp",
           limits: {
             webhookTasks: false,
-            telemetry: true,
             previewTunnel: false,
-            computerUse: false,
+            computerUse: true,
           },
         }),
       );
       assert.deepEqual(policy.summary?.limits, {
         webhookTasks: false,
-        telemetry: true,
         previewTunnel: false,
-        computerUse: false,
+        computerUse: true,
       });
       assert.equal(ManagedPolicy.deniedBy(policy, "webhookTasks"), "Example Corp");
       assert.equal(ManagedPolicy.deniedBy(policy, "previewTunnel"), "Example Corp");
-      assert.equal(ManagedPolicy.deniedBy(policy, "computerUse"), "Example Corp");
-      assert.isUndefined(ManagedPolicy.deniedBy(policy, "telemetry"));
+      assert.isUndefined(ManagedPolicy.deniedBy(policy, "computerUse"));
     }),
   );
 

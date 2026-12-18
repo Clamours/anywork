@@ -30,8 +30,6 @@ export function buildAnyworkSocketUrl(input: {
   url.pathname = "/ws";
   url.search = "";
   url.searchParams.set("orchestrationProtocol", "2");
-  url.searchParams.set("clientSurface", "web");
-  url.searchParams.set("clientDeviceType", "desktop");
   if (input.wsTicket) {
     url.searchParams.set("wsTicket", input.wsTicket);
   }

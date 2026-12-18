@@ -122,7 +122,6 @@ const LOGIN_SHELL_ENV_NAMES = [
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
   "NODE_EXTRA_CA_CERTS",
-  "ANYWORK_TELEMETRY_ENABLED",
   "ANYWORK_GITHUB_APP_CLIENT_ID",
   "ANYWORK_RELEASE_BASE_URL",
   "__MISE_DIFF",
@@ -551,7 +550,6 @@ const installPosixEnvironment = Effect.fn("desktop.shellEnvironment.installPosix
       "NODE_EXTRA_CA_CERTS",
       "JAVA_HOME",
       "PNPM_HOME",
-      "ANYWORK_TELEMETRY_ENABLED",
       "ANYWORK_GITHUB_APP_CLIENT_ID",
       "ANYWORK_RELEASE_BASE_URL",
     ] as const) {
@@ -658,7 +656,6 @@ const CACHED_ENV_NAMES = [
   "SSL_CERT_FILE",
   "SSL_CERT_DIR",
   "NODE_EXTRA_CA_CERTS",
-  "ANYWORK_TELEMETRY_ENABLED",
 ] as const;
 
 /** @public */

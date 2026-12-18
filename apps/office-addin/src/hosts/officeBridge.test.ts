@@ -61,16 +61,12 @@ describe("officeBridge", () => {
         serverOrigin: "https://macbook.tail123.ts.net",
         wsTicket: "ticket-abc",
       }),
-    ).toBe(
-      "wss://macbook.tail123.ts.net/ws?orchestrationProtocol=2&clientSurface=web&clientDeviceType=desktop&wsTicket=ticket-abc",
-    );
+    ).toBe("wss://macbook.tail123.ts.net/ws?orchestrationProtocol=2&wsTicket=ticket-abc");
     expect(
       buildOfficeBridgeSocketUrl({
         serverOrigin: "http://127.0.0.1:3773",
       }),
-    ).toBe(
-      "ws://127.0.0.1:3773/ws?orchestrationProtocol=2&clientSurface=web&clientDeviceType=desktop",
-    );
+    ).toBe("ws://127.0.0.1:3773/ws?orchestrationProtocol=2");
   });
 
   it("maps successful results, typed OfficeAdapterErrors, and unexpected errors into wire responses", async () => {

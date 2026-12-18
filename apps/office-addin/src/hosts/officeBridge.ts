@@ -279,8 +279,6 @@ export function buildOfficeBridgeSocketUrl(input: {
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.pathname = "/ws";
   url.searchParams.set("orchestrationProtocol", "2");
-  url.searchParams.set("clientSurface", "web");
-  url.searchParams.set("clientDeviceType", "desktop");
   if (input.wsTicket) {
     url.searchParams.set("wsTicket", input.wsTicket);
   }

@@ -24,7 +24,6 @@ import { requestUrl } from "../requestUrl.ts";
 import * as CloudLink from "./CloudLink.ts";
 import * as ConnectReachability from "./ConnectReachability.ts";
 import type { RelayRequestError } from "./relayResponse.ts";
-import { traceRelayRequest } from "./traceRelayRequest.ts";
 
 const CLOUD_CREDENTIAL_RESPONSE_HEADERS = {
   "cache-control": "no-store",
@@ -169,34 +168,30 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle("t3MintCredential", ({ payload }) =>
-        traceRelayRequest(
-          toHttpError(cloudLink.mintCredential(payload)).pipe(
-            Effect.tap(() => appendCloudCredentialResponseHeaders),
-          ),
+        toHttpError(cloudLink.mintCredential(payload)).pipe(
+          Effect.tap(() => appendCloudCredentialResponseHeaders),
         ),
       )
       .handle("exchangeAssertion", ({ headers, payload }) =>
-        traceRelayRequest(
-          Effect.gen(function* () {
-            const req = yield* HttpServerRequest.HttpServerRequest;
-            const resolvedUrl = requestUrl(req);
-            if (Option.isNone(resolvedUrl)) {
-              return yield* new EnvironmentHttpBadRequestError({
-                message: "Invalid assertion exchange URL.",
-              });
-            }
-            const exchanged = yield* toHttpError(
-              cloudLink.exchangeConnectAssertion({
-                request: payload,
-                dpopProof: headers.dpop,
-                method: req.method,
-                url: resolvedUrl.value.href,
-              }),
-            );
-            yield* appendCloudCredentialResponseHeaders;
-            return exchanged;
-          }),
-        ),
+        Effect.gen(function* () {
+          const req = yield* HttpServerRequest.HttpServerRequest;
+          const resolvedUrl = requestUrl(req);
+          if (Option.isNone(resolvedUrl)) {
+            return yield* new EnvironmentHttpBadRequestError({
+              message: "Invalid assertion exchange URL.",
+            });
+          }
+          const exchanged = yield* toHttpError(
+            cloudLink.exchangeConnectAssertion({
+              request: payload,
+              dpopProof: headers.dpop,
+              method: req.method,
+              url: resolvedUrl.value.href,
+            }),
+          );
+          yield* appendCloudCredentialResponseHeaders;
+          return exchanged;
+        }),
       );
   }),
 );

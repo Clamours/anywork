@@ -3076,7 +3076,6 @@
   "c646366e142ba05f": "O estado do WSL do desktop não está disponível.",
   "228dcd284ea651b3": "Falha ao carregar o estado do WSL.",
   "b08d105dd2553f8d": "O projeto não apareceu no app para desktop.",
-  "7a4b3f3b83e121d7": "{organization} desativou os dados de uso anônimos.",
   "d85822b18e9475df": "Gerenciado por {organization}.",
   "922269f8691aa3ba": "Não foi possível saber se este ambiente roda neste computador.",
   "35cade9cc8a01363": "O encaminhamento de portas precisa do app para desktop.",
@@ -3179,10 +3178,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "no computador que abriu esta página"
-      ]
+      "c": [" ", "no computador que abriu esta página"]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3194,10 +3190,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "· quem executar recebe este acesso"
-      ]
+      "c": [" ", "· quem executar recebe este acesso"]
     }
   ],
   "c54cc9c75db9dc58": "Aprove apenas um login que você acabou de iniciar.",
@@ -6070,25 +6063,6 @@
   ],
   "216ab7514aea1d61": "Começar sem agente",
   "501ce2d99da8bfd1": "Configure um agente para começar.",
-  "946a39fb3863641f": [
-    "O AnyWork coleta dados de uso anônimos para melhorar o aplicativo. Para desativar, consulte a ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "política de privacidade"
-    },
-    "."
-  ],
-  "b33f35083757b42c": [
-    "Consulte a",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "política de privacidade"
-    },
-    "."
-  ],
   "f77d000c0710f066": "Ativar",
   "4ed27bf946e504db": "Configurar",
   "7a26eaacff0607f7": [
@@ -9936,8 +9910,7 @@
   "c424bee294b9f778": "Este ambiente é gerenciado por {organization}. Algumas configurações e recursos seguem a política dela.",
   "82d9538af590f58c": "Veja seus agentes, importe projetos e configure seu celular.",
   "6a48fd0a37e725a1": "Jurídico",
-  "882c66fdf879b0c8": "Como tratamos seus dados, incluindo os dados de uso anônimos que o AnyWork coleta.",
-  "e741b1ab9396053a": "Como tratamos seus dados. {telemetryOff}",
+  "a4c62f9830ae17c9": "Como tratamos seus dados.",
   "6be5a37e8918ed6d": "Avisos de dependências, recursos e ferramentas opcionais usados pelo AnyWork.",
   "cbf6a6bbc17e75e1": "Mostra um aviso quando outra thread termina, falha ou precisa de uma resposta ou aprovação enquanto o app está em foco.",
   "d0c55ec5c57880e8": "Combinar pastas correspondentes entre ambientes.",

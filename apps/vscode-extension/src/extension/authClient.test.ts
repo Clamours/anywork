@@ -19,11 +19,9 @@ describe("authClient", () => {
   it("builds ws and wss URLs with orchestrationProtocol=2 and optional ticket", () => {
     expect(
       buildAnyworkSocketUrl({ serverOrigin: "http://127.0.0.1:3774", wsTicket: "tkt_1" }),
-    ).toBe(
-      "ws://127.0.0.1:3774/ws?orchestrationProtocol=2&clientSurface=web&clientDeviceType=desktop&wsTicket=tkt_1",
-    );
+    ).toBe("ws://127.0.0.1:3774/ws?orchestrationProtocol=2&wsTicket=tkt_1");
     expect(buildAnyworkSocketUrl({ serverOrigin: "https://host.ts.net" })).toBe(
-      "wss://host.ts.net/ws?orchestrationProtocol=2&clientSurface=web&clientDeviceType=desktop",
+      "wss://host.ts.net/ws?orchestrationProtocol=2",
     );
   });
 

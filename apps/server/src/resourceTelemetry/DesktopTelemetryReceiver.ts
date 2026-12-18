@@ -269,7 +269,6 @@ export function makeApplyDesktopShellEnvironmentSnapshot(
         ),
       );
     }
-    if (message.discovered) delete environment.ANYWORK_DESKTOP_SHELL_DISCOVERY_PENDING;
   });
 }
 

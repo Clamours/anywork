@@ -50,7 +50,6 @@ try {
       XDG_CONFIG_HOME: NodePath.join(home, ".config"),
       XDG_DATA_HOME: NodePath.join(home, ".local/share"),
       ANYWORK_HOME: t3Home,
-      ANYWORK_TELEMETRY_ENABLED: "false",
       ANYWORK_DISABLE_AUTO_UPDATE: "true",
     },
     timeout: STEP_TIMEOUT_MS,
