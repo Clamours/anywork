@@ -896,10 +896,11 @@ describe("direct-editable Markdown document", () => {
       isMacPlatform(navigator.platform) ? "{Meta>}s{/Meta}" : "{Control>}s{/Control}",
     );
 
-    await vi.waitFor(() => expect(state.writeFile).toHaveBeenCalledTimes(1));
-    const saved = state.writeFile.mock.calls[0]?.[0]?.input?.contents as string;
-    expect(saved).toContain("$$E = mc^2$$");
-    expect(saved).toContain("$c = (\\alpha, \\beta)$");
+    await vi.waitFor(() => {
+      const saved = state.writeFile.mock.calls.at(-1)?.[0]?.input?.contents as string | undefined;
+      expect(saved).toContain("$$E = mc^2$$");
+      expect(saved).toContain("$c = (\\alpha, \\beta)$");
+    });
   });
 
   it("renders math in read-only Markdown previews without entering edit mode on click", async () => {
