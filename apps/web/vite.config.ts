@@ -111,6 +111,7 @@ const browserTestProject = {
     include: [
       "vite-plus/test/browser",
       "@base-ui/react/autocomplete",
+      "@base-ui/react/tabs",
       "saxes",
       "@betteroffice/docx/layout",
       "@betteroffice/fonts",

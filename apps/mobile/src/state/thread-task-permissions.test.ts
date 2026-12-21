@@ -153,6 +153,7 @@ vi.mock("./entities", () => ({ useServerConfigs: () => new Map() }));
 vi.mock("./session", () => ({
   readEnvironmentScope: (environmentId: string, scope: string) =>
     scope === AuthOrchestrationOperateScope && state.grantedEnvironments.has(environmentId),
+  useEnvironmentScope: () => false,
 }));
 vi.mock("./use-thread-selection", () => ({
   useThreadSelection: () => ({
@@ -171,6 +172,17 @@ vi.mock("./use-thread-detail", () => ({
   useSelectedThreadPendingRequests: () => state.pendingRequests,
 }));
 vi.mock("./use-atom-command", () => ({ useAtomCommand: <A>(command: A) => command }));
+vi.mock("./orchestration", async () => {
+  const { Atom } = await import("effect/reactivity");
+  return {
+    orchestrationEnvironment: {
+      threadContentChanges: () => Atom.make(null),
+    },
+  };
+});
+vi.mock("./query", () => ({
+  useEnvironmentQuery: () => ({ data: null }),
+}));
 vi.mock("./threads", async () => {
   const { Atom } = await import("effect/reactivity");
   return {

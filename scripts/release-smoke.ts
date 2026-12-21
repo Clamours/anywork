@@ -22,7 +22,11 @@ const workspaceFiles = [
   "apps/mobile/modules/t3-review-diff/package.json",
   "apps/mobile/modules/t3-terminal/package.json",
   "apps/marketing/package.json",
+  "apps/office-addin/package.json",
+  "apps/vscode-extension/package.json",
+  "evals/package.json",
   "infra/relay/package.json",
+  "infra/task-cache/package.json",
   "oxlint-plugin-t3code/package.json",
   "packages/client-runtime/package.json",
   "packages/contracts/package.json",
@@ -43,8 +47,16 @@ const workspaceFiles = [
   "packages/secret-provider-core/package.json",
   "packages/secret-provider-definitions/package.json",
   "packages/secret-provider-onepassword/package.json",
+  "packages/source-control-azure-devops/package.json",
+  "packages/source-control-bitbucket/package.json",
   "packages/source-control-core/package.json",
+  "packages/source-control-cursor-origin/package.json",
   "packages/source-control-definitions/package.json",
+  "packages/source-control-forgejo/package.json",
+  "packages/source-control-gitcafe/package.json",
+  "packages/source-control-github/package.json",
+  "packages/source-control-gitlab/package.json",
+  "packages/source-control-testing/package.json",
   "packages/effect-acp/package.json",
   "packages/effect-codex-app-server/package.json",
   "scripts/package.json",
@@ -58,16 +70,13 @@ function copyWorkspaceManifestFixture(targetRoot: string): void {
     NodeFS.cpSync(sourcePath, destinationPath);
   }
 
-  const mobileDependencies = NodePath.resolve(repoRoot, "apps/mobile/deps");
-  if (NodeFS.existsSync(mobileDependencies)) {
-    NodeFS.cpSync(mobileDependencies, NodePath.resolve(targetRoot, "apps/mobile/deps"), {
-      recursive: true,
-    });
-  }
-
-  const patchesDirectory = NodePath.resolve(repoRoot, "patches");
-  if (NodeFS.existsSync(patchesDirectory)) {
-    NodeFS.cpSync(patchesDirectory, NodePath.resolve(targetRoot, "patches"), { recursive: true });
+  for (const relativeDirectory of ["apps/mobile/deps", "apps/web/deps", "patches"]) {
+    const sourceDirectory = NodePath.resolve(repoRoot, relativeDirectory);
+    if (NodeFS.existsSync(sourceDirectory)) {
+      NodeFS.cpSync(sourceDirectory, NodePath.resolve(targetRoot, relativeDirectory), {
+        recursive: true,
+      });
+    }
   }
 }
 

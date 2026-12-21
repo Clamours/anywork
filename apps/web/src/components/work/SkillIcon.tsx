@@ -28,21 +28,21 @@ const LazyLucideSkillIcon = lazy(() =>
 
 const SIZE_CLASSES = {
   sm: {
-    tile: "size-8 rounded-lg",
-    icon: "size-4",
-    emoji: "text-base",
+    tile: "size-7 rounded-md",
+    icon: "size-3.5",
+    emoji: "text-sm",
     monogram: "text-2xs",
   },
   md: {
-    tile: "size-10 rounded-xl",
-    icon: "size-5",
-    emoji: "text-lg",
+    tile: "size-9 rounded-lg",
+    icon: "size-4.5",
+    emoji: "text-base",
     monogram: "text-xs",
   },
   lg: {
-    tile: "size-11 rounded-xl",
-    icon: "size-5.5",
-    emoji: "text-xl",
+    tile: "size-10 rounded-xl",
+    icon: "size-5",
+    emoji: "text-lg",
     monogram: "text-sm",
   },
 } as const;
@@ -103,7 +103,6 @@ function SkillIconTile({
       style={{
         backgroundColor: palette.bg,
         color: palette.fg,
-        border: `1px solid ${palette.border}`,
       }}
     >
       {children}
@@ -137,7 +136,7 @@ function SkillImageRenderer({
         data-slot="skill-icon"
         className={cn(
           // Soft light tile keeps colorful brand logos and monochrome dark SVGs crisp across themes.
-          "relative flex shrink-0 items-center justify-center border border-border/60 bg-zinc-25/92 select-none",
+          "relative flex shrink-0 items-center justify-center bg-muted/80 select-none dark:bg-zinc-25/92",
           dims.tile,
           className,
         )}

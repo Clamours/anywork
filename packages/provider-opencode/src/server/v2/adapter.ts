@@ -916,8 +916,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         if (sessionId == null) return effect;
         return sessionGates.withLock(sessionId, effect);
       };
+    const eventDelivery = ProviderContinuationRequests.makeEventDeliveryBarrier();
     const emit = (event: ProviderAdapter.ProviderAdapterV2Event) =>
-      Queue.offer(events, event).pipe(Effect.asVoid);
+      Queue.offer(events, eventDelivery.track(event)).pipe(Effect.asVoid);
     const ownerOf = (sessionId: string) => childOwners.get(sessionId) ?? threads.get(sessionId);
     const markUnsettled = (state: ThreadState) => {
       state.unsettled = true;
@@ -2331,6 +2332,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         ...(notification === null ? {} : { notification }),
         dispatchIfCurrent: (dispatch) =>
           wake.dropped ? Effect.succeedNone : Effect.asSome(dispatch),
+        awaitPriorEvents: eventDelivery.captureBarrier(),
       });
     });
 
@@ -4783,6 +4785,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         return session;
       },
       events: Stream.fromQueue(events),
+      eventDelivery,
       // Idle release must wait for background children and held wakes after parent settlement.
       hasPendingBackgroundWork: Effect.sync(() => [...threads.values()].some(owesWork)),
       hasPendingBackgroundWorkForThread: (providerThread) =>

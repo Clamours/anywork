@@ -150,10 +150,11 @@ const SOCKET_BUDGETS = {
   staleShellResume: { decodedBytes: 400, messages: 2 },
 };
 
-// About 30% above the observed 42 KB. Without the shell opt-ins it carries all 142 rows (217 KB).
+// AnyWork removed thread settlement (`omitOlderSettled`), so the shell ships 2 active + 100
+// other threads (~147 KB) while `omitIdleSubagents` still drops the 40 idle subagents (142 -> 102).
 const FLEET_SHELL_BUDGET = {
-  decodedBytes: 55_000,
-  rows: 27,
+  decodedBytes: 170_000,
+  rows: 102,
 };
 
 // The answer is `{"resumable":true}`. A snapshot in its place is 42 KB.

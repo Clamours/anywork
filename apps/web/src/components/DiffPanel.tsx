@@ -346,28 +346,39 @@ export default function DiffPanel({
     (max, summary) => Math.max(max, summary.checkpointTurnCount),
     0,
   );
-  const orderedTurnDiffEntries = [...fileChangeItemsByRunId.entries()]
-    .map(([runId, items]) => {
-      const sortedItems = items.toSorted((left, right) => left.ordinal - right.ordinal);
-      const summary = summaryByRunId.get(runId);
-      const latestUpdatedAt = sortedItems.reduce(
-        (latest, candidate) => (candidate.updatedAt > latest ? candidate.updatedAt : latest),
-        "",
-      );
-      const turnCount = summary ? summary.checkpointTurnCount : ++fallbackTurnOrdinal;
-      return {
-        runId,
-        turnCount,
-        completedAt: summary?.completedAt ?? latestUpdatedAt,
-        items: sortedItems,
-      };
-    })
-    .toSorted((left, right) => {
-      if (left.turnCount !== right.turnCount) {
-        return right.turnCount - left.turnCount;
-      }
-      return right.completedAt.localeCompare(left.completedAt);
+  const unorderedTurnDiffEntries: Array<{
+    runId: RunId;
+    turnCount: number;
+    completedAt: string;
+    items: Array<{
+      readonly threadId: ThreadId;
+      readonly itemId: TurnItemId;
+      readonly revision: string;
+      readonly ordinal: number;
+      readonly updatedAt: string;
+    }>;
+  }> = [];
+  for (const [runId, items] of fileChangeItemsByRunId.entries()) {
+    const sortedItems = items.toSorted((left, right) => left.ordinal - right.ordinal);
+    const summary = summaryByRunId.get(runId);
+    const latestUpdatedAt = sortedItems.reduce(
+      (latest, candidate) => (candidate.updatedAt > latest ? candidate.updatedAt : latest),
+      "",
+    );
+    const turnCount = summary ? summary.checkpointTurnCount : ++fallbackTurnOrdinal;
+    unorderedTurnDiffEntries.push({
+      runId,
+      turnCount,
+      completedAt: summary?.completedAt ?? latestUpdatedAt,
+      items: sortedItems,
     });
+  }
+  const orderedTurnDiffEntries = unorderedTurnDiffEntries.toSorted((left, right) => {
+    if (left.turnCount !== right.turnCount) {
+      return right.turnCount - left.turnCount;
+    }
+    return right.completedAt.localeCompare(left.completedAt);
+  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- rewrites the persisted diff store selection to the latest turn when the selected turn disappears
   useEffect(() => {

@@ -83,11 +83,9 @@ function ConfiguredSettingsAuthRouteScreen() {
 
   const handleSignOut = async () => {
     setPending("sign-out");
-    try {
-      await signOut();
-    } finally {
+    await signOut().finally(() => {
       setPending(null);
-    }
+    });
   };
 
   if (!isLoaded) {

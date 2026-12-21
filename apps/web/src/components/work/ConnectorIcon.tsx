@@ -37,11 +37,11 @@ export function ConnectorIcon({
 
   const tileClass =
     size === "sm"
-      ? "flex size-8 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border/50 bg-card text-foreground/80"
-      : "flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-border/50 bg-card text-foreground/80";
+      ? "flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted/80 text-foreground/80 dark:bg-secondary"
+      : "flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-muted/80 text-foreground/80 dark:bg-secondary";
   const imageClass =
-    size === "sm" ? "size-5 rounded-sm object-contain" : "size-6 rounded-md object-contain";
-  const fallbackClass = size === "sm" ? "size-4" : "size-4.5";
+    size === "sm" ? "size-4 rounded-xs object-contain" : "size-5 rounded-sm object-contain";
+  const fallbackClass = size === "sm" ? "size-3.5" : "size-4";
 
   if (lightSrc && darkSrc && lightSrc !== darkSrc) {
     return (

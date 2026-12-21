@@ -603,14 +603,20 @@ describe("CustomizePage", () => {
     );
 
     await expect.element(screen.getByRole("heading", { name: "Connectors" })).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "Connectors" })).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "Skills" })).toBeVisible();
+    await expect.element(screen.getByRole("tab", { name: "Connectors" })).toBeVisible();
+    await expect.element(screen.getByRole("tab", { name: "Skills" })).toBeVisible();
     expect(screen.getByText("Workspace & Apps").query()).toBeNull();
     expect(screen.getByText("Expose via MCP").query()).toBeNull();
     expect(screen.getByText("Installed plugin packages").query()).toBeNull();
     expect(screen.getByText(/Imported packages/i).query()).toBeNull();
 
-    await userEvent.click(screen.getByRole("button", { name: "Skills" }));
+    // Connected connector management actions live cleanly inside its overflow menu.
+    await userEvent.click(screen.getByRole("button", { name: "Actions for Notion" }));
+    await expect.element(page.getByRole("menuitem", { name: "Configure connector" })).toBeVisible();
+    await expect.element(page.getByRole("menuitem", { name: "Remove connector" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+
+    await userEvent.click(screen.getByRole("tab", { name: "Skills" }));
     expect(onSearchChange).toHaveBeenCalledWith({ tab: "skills" });
   });
 
@@ -754,7 +760,7 @@ describe("CustomizePage", () => {
     });
 
     const callsBeforeCommunity = testState.searchRegistryCalls.length;
-    await userEvent.click(screen.getByRole("button", { name: "Community" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Community" }));
     await expect.element(screen.getByText("Search the Official MCP Registry")).toBeVisible();
     expect(testState.searchRegistryCalls.length).toBe(callsBeforeCommunity);
   });

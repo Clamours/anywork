@@ -2814,9 +2814,6 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageDraw
-import pypdfium2 as pdfium  # type: ignore[import-untyped]
-
 
 def normalize_macos_tmpdir_for_soffice() -> None:
     if sys.platform != "darwin" or not os.path.isdir("/private/tmp"):
@@ -3040,6 +3037,8 @@ def parse_page_spec(spec: str | None, total_pages: int, max_pages: int) -> list[
 def build_montage(page_entries: list[dict[str, Any]], output_path: Path) -> Path | None:
     if not page_entries:
         return None
+    from PIL import Image, ImageDraw
+
     thumb_w = 640
     cols = 2 if len(page_entries) <= 4 else 3
     padding = 20
@@ -3160,6 +3159,8 @@ def main() -> int:
         dpi = max(72, min(300, int(args.dpi)))
         scale = dpi / 72.0
         max_pages = max(1, min(40, int(args.max_pages)))
+
+        import pypdfium2 as pdfium  # type: ignore[import-untyped]
 
         doc = pdfium.PdfDocument(str(pdf_path))
         try:

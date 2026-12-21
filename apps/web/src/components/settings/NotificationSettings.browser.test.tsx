@@ -9,7 +9,7 @@ import { NotificationSettings } from "./NotificationSettings";
 const NOTIFICATION_AUTO_PROMPTED_KEY = "t3code:notification-permission-prompted:v1";
 
 const state = vi.hoisted(() => ({
-  mode: DEFAULT_UNIFIED_SETTINGS.notificationMode,
+  mode: "notifications" as typeof DEFAULT_UNIFIED_SETTINGS.notificationMode,
   updateSettings: vi.fn(),
 }));
 

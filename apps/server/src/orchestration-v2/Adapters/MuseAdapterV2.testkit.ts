@@ -87,6 +87,47 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function normalizeMuseReplayFrame(frame: unknown): unknown {
+  if (!isRecord(frame)) return frame;
+  if (
+    frame.method === "initialize" &&
+    isRecord(frame.params) &&
+    isRecord(frame.params.clientInfo)
+  ) {
+    return {
+      ...frame,
+      params: {
+        ...frame.params,
+        clientInfo: {
+          ...frame.params.clientInfo,
+          ...(typeof frame.params.clientInfo.title === "string" ? { title: MUSE_REPLAY_ANY } : {}),
+        },
+      },
+    };
+  }
+  if (
+    frame.method === "turn/start" &&
+    isRecord(frame.params) &&
+    Array.isArray(frame.params.input)
+  ) {
+    return {
+      ...frame,
+      params: {
+        ...frame.params,
+        input: frame.params.input.map((part) =>
+          isRecord(part) &&
+          part.type === "text" &&
+          typeof part.text === "string" &&
+          part.text.startsWith("<runtime_info>")
+            ? { ...part, text: "<runtime_info>" }
+            : part,
+        ),
+      },
+    };
+  }
+  return frame;
+}
+
 function replayValueMatches(expected: unknown, actual: unknown): boolean {
   if (expected === MUSE_REPLAY_ANY) return true;
   if (Array.isArray(expected)) {
@@ -252,7 +293,10 @@ class MuseReplayController {
       possible =
         pending &&
         entryHost(entry) === host.ordinal &&
-        replayValueMatches(withRequestId(entry.frame, actual), actual);
+        replayValueMatches(
+          withRequestId(normalizeMuseReplayFrame(entry.frame), actual),
+          normalizeMuseReplayFrame(actual),
+        );
       if (!possible && pending && startsTurn(entry)) break;
     }
     if (!possible) {
@@ -310,7 +354,13 @@ class MuseReplayController {
       const entry = entries[index]!;
       if (entry.type !== "expect_outbound") return false;
       if (this.consumed.has(index) || entryHost(entry) !== host.ordinal) continue;
-      if (!replayValueMatches(withRequestId(entry.frame, actual), actual)) continue;
+      if (
+        !replayValueMatches(
+          withRequestId(normalizeMuseReplayFrame(entry.frame), actual),
+          normalizeMuseReplayFrame(actual),
+        )
+      )
+        continue;
       const recordedId = clientRequestId(entry.frame);
       const actualId = clientRequestId(actual);
       if (recordedId !== undefined && actualId !== undefined) host.ids.set(recordedId, actualId);

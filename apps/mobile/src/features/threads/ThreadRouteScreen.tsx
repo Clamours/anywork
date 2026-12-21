@@ -109,7 +109,8 @@ import {
   threadErrorText,
 } from "@t3tools/client-runtime/state/threads";
 import { useProjects } from "../../state/entities";
-import { refreshEnvironmentBots, useBotForThread } from "../../state/bots";
+import { refreshEnvironmentBots } from "../../state/bots";
+import { useBotForThread } from "../../state/use-bots";
 import { MobileBotInspectorSheet } from "../work/bots/MobileBotInspectorSheet";
 import { isMobileScratchProject } from "../work/mobileWorkModel";
 import {

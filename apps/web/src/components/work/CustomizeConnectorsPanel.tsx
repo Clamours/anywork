@@ -54,8 +54,8 @@ import {
   ExternalLinkIcon,
   GlobeIcon,
   KeyRoundIcon,
-  Loader2Icon,
   LockIcon,
+  MoreHorizontalIcon,
   PackageIcon,
   PlugIcon,
   PlusIcon,
@@ -85,6 +85,7 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Card } from "../ui/card";
 import { CheckboxMark } from "../ui/checkbox";
 import {
   Dialog,
@@ -97,14 +98,22 @@ import {
 } from "../ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
+import { Label } from "../ui/label";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Spinner } from "../ui/spinner";
 import { Switch } from "../ui/switch";
+import { Tabs, TabsList, TabsTab } from "../ui/tabs";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
-import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { ConnectorIcon } from "./ConnectorIcon";
 import type { CustomizeSpaceOption } from "./CustomizePackagesDialog";
-import { WorkSection } from "./WorkPageChrome";
+import {
+  WorkBreadcrumbFilter,
+  WorkResourceCard,
+  WorkSection,
+  WorkSettingStrip,
+} from "./WorkPageChrome";
 
 const COLLAPSED_BUILTIN_COUNT = 8;
 const REGISTRY_PAGE_LIMIT = 24;
@@ -1302,18 +1311,40 @@ export function CustomizeConnectorsPanel({
   const statusMeta = (status: McpConnectorView["status"]) => {
     switch (status) {
       case "connected":
-        return { dot: "bg-success", label: gt("Connected") };
+        return { dot: "bg-success", text: "text-muted-foreground", label: gt("Connected") };
       case "connecting":
-        return { dot: "bg-warning", label: gt("Connecting") };
+        return { dot: "bg-warning", text: "text-warning-foreground", label: gt("Connecting") };
       case "auth_required":
-        return { dot: "bg-warning", label: gt("Sign-in required") };
+        return {
+          dot: "bg-warning",
+          text: "text-warning-foreground",
+          label: gt("Sign-in required"),
+        };
       case "error":
-        return { dot: "bg-destructive", label: gt("Error") };
+        return {
+          dot: "bg-destructive",
+          text: "text-destructive-foreground",
+          label: gt("Error"),
+        };
       case "disabled":
-        return { dot: "bg-muted-foreground/45", label: gt("Disabled") };
+        return {
+          dot: "bg-muted-foreground/45",
+          text: "text-muted-foreground",
+          label: gt("Disabled"),
+        };
       default:
-        return { dot: "bg-muted-foreground/45", label: gt("Disconnected") };
+        return {
+          dot: "bg-muted-foreground/45",
+          text: "text-muted-foreground",
+          label: gt("Disconnected"),
+        };
     }
+  };
+
+  const transportLabels: Record<McpRegistryTransportFilter, string> = {
+    all: gt("All"),
+    remote: gt("Remote"),
+    local: gt("Local"),
   };
 
   const categoryLabels: Record<McpConnectorCatalogEntry["category"], string> = {
@@ -1364,7 +1395,7 @@ export function CustomizeConnectorsPanel({
     (activeRegistryEntry.trustTier === "community_namespace" || connTransportKind === "stdio");
 
   return (
-    <div data-testid="customize-connectors-panel" className="flex flex-col gap-9">
+    <div data-testid="customize-connectors-panel" className="flex flex-col gap-7">
       <Dialog open={connectorDialogOpen} onOpenChange={setConnectorDialogOpen}>
         <DialogPopup className="max-w-lg">
           <DialogHeader>
@@ -1405,35 +1436,40 @@ export function CustomizeConnectorsPanel({
           <DialogPanel>
             <div className="flex flex-col gap-3.5">
               {activeRegistryEntry ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/55 bg-card/70 px-3 py-2 text-xs">
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    <Badge variant={trustTierMeta(activeRegistryEntry.trustTier).variant} size="sm">
-                      {trustTierMeta(activeRegistryEntry.trustTier).label}
-                    </Badge>
-                    <code className="truncate font-mono text-2xs text-foreground">
-                      {activeRegistryEntry.serverName}
-                    </code>
-                    <span className="text-2xs text-muted-foreground">
-                      {gt("v{version}", { version: activeRegistryEntry.version })}
-                    </span>
+                <Card variant="subtle" padding="sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <Badge
+                        variant={trustTierMeta(activeRegistryEntry.trustTier).variant}
+                        size="sm"
+                      >
+                        {trustTierMeta(activeRegistryEntry.trustTier).label}
+                      </Badge>
+                      <code className="truncate font-mono text-2xs text-foreground">
+                        {activeRegistryEntry.serverName}
+                      </code>
+                      <span className="text-2xs text-muted-foreground">
+                        {gt("v{version}", { version: activeRegistryEntry.version })}
+                      </span>
+                    </div>
+                    {activeRegistryEntry.repositoryUrl ? (
+                      <Button
+                        size="xs"
+                        variant="ghost-muted"
+                        render={
+                          <a
+                            href={activeRegistryEntry.repositoryUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          />
+                        }
+                      >
+                        <ExternalLinkIcon className="size-3" aria-hidden />
+                        <T>Source</T>
+                      </Button>
+                    ) : null}
                   </div>
-                  {activeRegistryEntry.repositoryUrl ? (
-                    <Button
-                      size="xs"
-                      variant="ghost-muted"
-                      render={
-                        <a
-                          href={activeRegistryEntry.repositoryUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        />
-                      }
-                    >
-                      <ExternalLinkIcon className="size-3" aria-hidden />
-                      <T>Source</T>
-                    </Button>
-                  ) : null}
-                </div>
+                </Card>
               ) : null}
 
               {showRegistrySecurityWarning ? (
@@ -1464,54 +1500,56 @@ export function CustomizeConnectorsPanel({
 
               {activeRegistryEntry && activeRegistryEntry.installOptions.length > 1 ? (
                 <div className="flex flex-col gap-1.5">
-                  <span className="text-xs font-medium text-foreground">
+                  <Label>
                     <T>Install method</T>
-                  </span>
-                  <ToggleGroup
-                    value={[String(registryOptionIndex)]}
-                    onValueChange={(next) => {
-                      const rawIndex = next[0];
-                      if (rawIndex === undefined) return;
+                  </Label>
+                  <Tabs
+                    value={String(registryOptionIndex)}
+                    onValueChange={(rawIndex) => {
+                      if (typeof rawIndex !== "string") return;
                       const parsed = Number(rawIndex);
                       if (Number.isInteger(parsed) && parsed >= 0) {
                         applyRegistryInstallOption(activeRegistryEntry, parsed);
                       }
                     }}
                   >
-                    {activeRegistryEntry.installOptions.map((option, index) => (
-                      <Toggle key={installOptionKey(option)} value={String(index)}>
-                        {installOptionLabel(option)}
-                      </Toggle>
-                    ))}
-                  </ToggleGroup>
+                    <TabsList variant="default" size="sm">
+                      {activeRegistryEntry.installOptions.map((option, index) => (
+                        <TabsTab key={installOptionKey(option)} value={String(index)}>
+                          {installOptionLabel(option)}
+                        </TabsTab>
+                      ))}
+                    </TabsList>
+                  </Tabs>
                 </div>
               ) : !editingConnectorId && !activeRegistryEntry ? (
                 <div className="flex flex-col gap-1.5">
-                  <span className="text-xs font-medium text-foreground">
+                  <Label>
                     <T>Transport</T>
-                  </span>
-                  <ToggleGroup
-                    value={[connTransportKind]}
+                  </Label>
+                  <Tabs
+                    value={connTransportKind}
                     onValueChange={(next) => {
-                      const first = next[0];
-                      if (first === "http" || first === "stdio") setConnTransportKind(first);
+                      if (next === "http" || next === "stdio") setConnTransportKind(next);
                     }}
                   >
-                    <Toggle value="http">
-                      <T>Remote HTTP (MCP)</T>
-                    </Toggle>
-                    <Toggle value="stdio">
-                      <T>Local command (stdio)</T>
-                    </Toggle>
-                  </ToggleGroup>
+                    <TabsList variant="default" size="sm">
+                      <TabsTab value="http">
+                        <T>Remote HTTP (MCP)</T>
+                      </TabsTab>
+                      <TabsTab value="stdio">
+                        <T>Local command (stdio)</T>
+                      </TabsTab>
+                    </TabsList>
+                  </Tabs>
                 </div>
               ) : null}
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-foreground">
+                  <Label>
                     <T>Name</T>
-                  </label>
+                  </Label>
                   <Input
                     size="sm"
                     value={connName}
@@ -1520,9 +1558,9 @@ export function CustomizeConnectorsPanel({
                   />
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-foreground">
+                  <Label>
                     <T>Connector ID</T>
-                  </label>
+                  </Label>
                   <Input
                     size="sm"
                     disabled={editingConnectorId !== null}
@@ -1536,46 +1574,48 @@ export function CustomizeConnectorsPanel({
               {connTransportKind === "http" ? (
                 <>
                   {activeHttpOption && activeHttpOption.urlVariables.length > 0 ? (
-                    <div className="flex flex-col gap-2.5 rounded-xl border border-border/55 bg-card/50 p-3">
-                      <span className="text-xs font-medium text-foreground">
-                        <T>URL parameters</T>
-                      </span>
-                      {activeHttpOption.urlVariables.map((field) => (
-                        <div key={field.name} className="flex flex-col gap-1">
-                          <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                            <code className="font-mono text-2xs">{`{${field.name}}`}</code>
-                            <Badge variant="outline" size="sm">
-                              <T>Required</T>
-                            </Badge>
-                          </label>
-                          <Input
-                            size="sm"
-                            type={field.isSecret ? "password" : "text"}
-                            value={urlVariableValues[field.name] ?? ""}
-                            onChange={(event) => {
-                              const nextValues = {
-                                ...urlVariableValues,
-                                [field.name]: event.target.value,
-                              };
-                              setUrlVariableValues(nextValues);
-                              setConnUrl(
-                                expandUrlTemplate(activeHttpOption.urlTemplate, nextValues).url,
-                              );
-                            }}
-                            placeholder={field.defaultValue || field.name}
-                          />
-                          {field.description ? (
-                            <p className="text-2xs text-muted-foreground">{field.description}</p>
-                          ) : null}
-                        </div>
-                      ))}
-                    </div>
+                    <Card variant="subtle" padding="sm">
+                      <div className="flex flex-col gap-2.5">
+                        <span className="text-xs font-medium text-foreground">
+                          <T>URL parameters</T>
+                        </span>
+                        {activeHttpOption.urlVariables.map((field) => (
+                          <div key={field.name} className="flex flex-col gap-1">
+                            <Label>
+                              <code className="font-mono text-2xs">{`{${field.name}}`}</code>
+                              <Badge variant="outline" size="sm">
+                                <T>Required</T>
+                              </Badge>
+                            </Label>
+                            <Input
+                              size="sm"
+                              type={field.isSecret ? "password" : "text"}
+                              value={urlVariableValues[field.name] ?? ""}
+                              onChange={(event) => {
+                                const nextValues = {
+                                  ...urlVariableValues,
+                                  [field.name]: event.target.value,
+                                };
+                                setUrlVariableValues(nextValues);
+                                setConnUrl(
+                                  expandUrlTemplate(activeHttpOption.urlTemplate, nextValues).url,
+                                );
+                              }}
+                              placeholder={field.defaultValue || field.name}
+                            />
+                            {field.description ? (
+                              <p className="text-2xs text-muted-foreground">{field.description}</p>
+                            ) : null}
+                          </div>
+                        ))}
+                      </div>
+                    </Card>
                   ) : null}
 
                   <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-medium text-foreground">
+                    <Label>
                       <T>Server URL</T>
-                    </label>
+                    </Label>
                     <Input
                       size="sm"
                       readOnly={Boolean(
@@ -1587,9 +1627,9 @@ export function CustomizeConnectorsPanel({
                     />
                   </div>
                   <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-medium text-foreground">
+                    <Label>
                       <T>Authentication</T>
-                    </label>
+                    </Label>
                     <Select
                       value={connAuthMode}
                       onValueChange={(value) => {
@@ -1625,7 +1665,7 @@ export function CustomizeConnectorsPanel({
 
                   {connAuthMode === "bearer" ? (
                     <div className="flex flex-col gap-1.5">
-                      <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                      <Label>
                         <LockIcon className="size-3 text-muted-foreground" aria-hidden />
                         <T>Bearer token</T>
                         {activeHttpOption?.bearerRequired ? (
@@ -1633,7 +1673,7 @@ export function CustomizeConnectorsPanel({
                             <T>Required</T>
                           </Badge>
                         ) : null}
-                      </label>
+                      </Label>
                       <Input
                         size="sm"
                         type="password"
@@ -1659,9 +1699,9 @@ export function CustomizeConnectorsPanel({
                     <div className="flex flex-col gap-2">
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div className="flex flex-col gap-1.5">
-                          <label className="text-xs font-medium text-foreground">
+                          <Label>
                             <T>OAuth Client ID (optional)</T>
-                          </label>
+                          </Label>
                           <Input
                             size="sm"
                             value={connOAuthClientId}
@@ -1670,9 +1710,9 @@ export function CustomizeConnectorsPanel({
                           />
                         </div>
                         <div className="flex flex-col gap-1.5">
-                          <label className="text-xs font-medium text-foreground">
+                          <Label>
                             <T>Scopes (optional)</T>
-                          </label>
+                          </Label>
                           <Input
                             size="sm"
                             value={connOAuthScopes}
@@ -1692,56 +1732,58 @@ export function CustomizeConnectorsPanel({
                   ) : null}
 
                   {activeHttpOption && activeHttpOption.headers.length > 0 ? (
-                    <div className="flex flex-col gap-2.5 rounded-xl border border-border/55 bg-card/50 p-3">
-                      <span className="text-xs font-medium text-foreground">
-                        <T>Declared HTTP headers</T>
-                      </span>
-                      {activeHttpOption.headers.map((field) => (
-                        <div key={field.name} className="flex flex-col gap-1">
-                          <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                            {field.isSecret ? (
-                              <LockIcon className="size-3 text-muted-foreground" aria-hidden />
+                    <Card variant="subtle" padding="sm">
+                      <div className="flex flex-col gap-2.5">
+                        <span className="text-xs font-medium text-foreground">
+                          <T>Declared HTTP headers</T>
+                        </span>
+                        {activeHttpOption.headers.map((field) => (
+                          <div key={field.name} className="flex flex-col gap-1">
+                            <Label>
+                              {field.isSecret ? (
+                                <LockIcon className="size-3 text-muted-foreground" aria-hidden />
+                              ) : null}
+                              <code className="font-mono text-2xs">{field.name}</code>
+                              {field.isRequired ? (
+                                <Badge variant="outline" size="sm">
+                                  <T>Required</T>
+                                </Badge>
+                              ) : null}
+                              {field.isSecret ? (
+                                <Badge variant="secondary" size="sm">
+                                  <T>Secret</T>
+                                </Badge>
+                              ) : null}
+                            </Label>
+                            <Input
+                              size="sm"
+                              type={field.isSecret ? "password" : "text"}
+                              value={registryHeaderValues[field.name] ?? ""}
+                              onChange={(event) =>
+                                setRegistryHeaderValues((current) => ({
+                                  ...current,
+                                  [field.name]: event.target.value,
+                                }))
+                              }
+                              placeholder={
+                                field.isSecret
+                                  ? gt("Stored securely outside connectors.json")
+                                  : (field.defaultValue ?? field.name)
+                              }
+                            />
+                            {field.description ? (
+                              <p className="text-2xs text-muted-foreground">{field.description}</p>
                             ) : null}
-                            <code className="font-mono text-2xs">{field.name}</code>
-                            {field.isRequired ? (
-                              <Badge variant="outline" size="sm">
-                                <T>Required</T>
-                              </Badge>
-                            ) : null}
-                            {field.isSecret ? (
-                              <Badge variant="secondary" size="sm">
-                                <T>Secret</T>
-                              </Badge>
-                            ) : null}
-                          </label>
-                          <Input
-                            size="sm"
-                            type={field.isSecret ? "password" : "text"}
-                            value={registryHeaderValues[field.name] ?? ""}
-                            onChange={(event) =>
-                              setRegistryHeaderValues((current) => ({
-                                ...current,
-                                [field.name]: event.target.value,
-                              }))
-                            }
-                            placeholder={
-                              field.isSecret
-                                ? gt("Stored securely outside connectors.json")
-                                : (field.defaultValue ?? field.name)
-                            }
-                          />
-                          {field.description ? (
-                            <p className="text-2xs text-muted-foreground">{field.description}</p>
-                          ) : null}
-                        </div>
-                      ))}
-                    </div>
+                          </div>
+                        ))}
+                      </div>
+                    </Card>
                   ) : null}
 
                   <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-medium text-foreground">
+                    <Label>
                       <T>Extra HTTP headers (optional, Key=Value per line)</T>
-                    </label>
+                    </Label>
                     <Textarea
                       rows={2}
                       value={connHeadersText}
@@ -1753,19 +1795,21 @@ export function CustomizeConnectorsPanel({
               ) : (
                 <>
                   {activeStdioOption ? (
-                    <div className="flex flex-col gap-1 rounded-xl border border-border/55 bg-muted/40 px-3 py-2">
-                      <span className="text-2xs font-medium text-muted-foreground">
-                        <T>Command preview</T>
-                      </span>
-                      <code className="break-all font-mono text-xs text-foreground">
-                        {formatCommandPreview(connCommand.trim(), parseArgsLine(connArgsText))}
-                      </code>
-                    </div>
+                    <Card variant="subtle" padding="sm">
+                      <div className="flex flex-col gap-1">
+                        <span className="text-2xs font-medium text-muted-foreground">
+                          <T>Command preview</T>
+                        </span>
+                        <code className="break-all font-mono text-xs text-foreground">
+                          {formatCommandPreview(connCommand.trim(), parseArgsLine(connArgsText))}
+                        </code>
+                      </div>
+                    </Card>
                   ) : null}
                   <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-medium text-foreground">
+                    <Label>
                       <T>Executable command</T>
-                    </label>
+                    </Label>
                     <Input
                       size="sm"
                       value={connCommand}
@@ -1774,9 +1818,9 @@ export function CustomizeConnectorsPanel({
                     />
                   </div>
                   <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-medium text-foreground">
+                    <Label>
                       <T>Arguments</T>
-                    </label>
+                    </Label>
                     <Input
                       size="sm"
                       value={connArgsText}
@@ -1785,9 +1829,9 @@ export function CustomizeConnectorsPanel({
                     />
                   </div>
                   <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-medium text-foreground">
+                    <Label>
                       <T>Working directory (optional absolute path)</T>
-                    </label>
+                    </Label>
                     <Input
                       size="sm"
                       value={connCwd}
@@ -1796,55 +1840,57 @@ export function CustomizeConnectorsPanel({
                     />
                   </div>
                   {activeStdioOption && activeStdioOption.envVars.length > 0 ? (
-                    <div className="flex flex-col gap-2.5 rounded-xl border border-border/55 bg-card/50 p-3">
-                      <span className="text-xs font-medium text-foreground">
-                        <T>Declared environment variables</T>
-                      </span>
-                      {activeStdioOption.envVars.map((field) => (
-                        <div key={field.name} className="flex flex-col gap-1">
-                          <label className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                            {field.isSecret ? (
-                              <LockIcon className="size-3 text-muted-foreground" aria-hidden />
+                    <Card variant="subtle" padding="sm">
+                      <div className="flex flex-col gap-2.5">
+                        <span className="text-xs font-medium text-foreground">
+                          <T>Declared environment variables</T>
+                        </span>
+                        {activeStdioOption.envVars.map((field) => (
+                          <div key={field.name} className="flex flex-col gap-1">
+                            <Label>
+                              {field.isSecret ? (
+                                <LockIcon className="size-3 text-muted-foreground" aria-hidden />
+                              ) : null}
+                              <code className="font-mono text-2xs">{field.name}</code>
+                              {field.isRequired ? (
+                                <Badge variant="outline" size="sm">
+                                  <T>Required</T>
+                                </Badge>
+                              ) : null}
+                              {field.isSecret ? (
+                                <Badge variant="secondary" size="sm">
+                                  <T>Secret</T>
+                                </Badge>
+                              ) : null}
+                            </Label>
+                            <Input
+                              size="sm"
+                              type={field.isSecret ? "password" : "text"}
+                              value={registryEnvValues[field.name] ?? ""}
+                              onChange={(event) =>
+                                setRegistryEnvValues((current) => ({
+                                  ...current,
+                                  [field.name]: event.target.value,
+                                }))
+                              }
+                              placeholder={
+                                field.isSecret
+                                  ? gt("Stored securely outside connectors.json")
+                                  : (field.defaultValue ?? field.name)
+                              }
+                            />
+                            {field.description ? (
+                              <p className="text-2xs text-muted-foreground">{field.description}</p>
                             ) : null}
-                            <code className="font-mono text-2xs">{field.name}</code>
-                            {field.isRequired ? (
-                              <Badge variant="outline" size="sm">
-                                <T>Required</T>
-                              </Badge>
-                            ) : null}
-                            {field.isSecret ? (
-                              <Badge variant="secondary" size="sm">
-                                <T>Secret</T>
-                              </Badge>
-                            ) : null}
-                          </label>
-                          <Input
-                            size="sm"
-                            type={field.isSecret ? "password" : "text"}
-                            value={registryEnvValues[field.name] ?? ""}
-                            onChange={(event) =>
-                              setRegistryEnvValues((current) => ({
-                                ...current,
-                                [field.name]: event.target.value,
-                              }))
-                            }
-                            placeholder={
-                              field.isSecret
-                                ? gt("Stored securely outside connectors.json")
-                                : (field.defaultValue ?? field.name)
-                            }
-                          />
-                          {field.description ? (
-                            <p className="text-2xs text-muted-foreground">{field.description}</p>
-                          ) : null}
-                        </div>
-                      ))}
-                    </div>
+                          </div>
+                        ))}
+                      </div>
+                    </Card>
                   ) : null}
                   <div className="flex flex-col gap-1.5">
-                    <label className="text-xs font-medium text-foreground">
+                    <Label>
                       <T>Environment variables (optional, KEY=VALUE per line)</T>
-                    </label>
+                    </Label>
                     <Textarea
                       rows={2}
                       value={connEnvText}
@@ -1904,25 +1950,31 @@ export function CustomizeConnectorsPanel({
               <DialogPanel>
                 <div className="flex flex-col gap-3">
                   {inspectConnector.registryServerName ? (
-                    <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-border/55 bg-card/70 px-3 py-2 text-2xs text-muted-foreground">
-                      <span>
-                        {inspectConnector.registrySource
-                          ? registrySourceLabel(inspectConnector.registrySource)
-                          : gt("MCP Registry")}
-                      </span>
-                      <span aria-hidden>·</span>
-                      <code className="truncate font-mono text-foreground">
-                        {inspectConnector.registryServerName}
-                      </code>
-                      {inspectConnector.registryVersion ? (
-                        <>
-                          <span aria-hidden>·</span>
-                          <span>
-                            {gt("v{version}", { version: inspectConnector.registryVersion })}
-                          </span>
-                        </>
-                      ) : null}
-                    </div>
+                    <Card variant="subtle" padding="sm">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-2xs text-muted-foreground">
+                          {inspectConnector.registrySource
+                            ? registrySourceLabel(inspectConnector.registrySource)
+                            : gt("MCP Registry")}
+                        </span>
+                        <span className="text-2xs text-muted-foreground" aria-hidden>
+                          ·
+                        </span>
+                        <code className="truncate font-mono text-2xs text-foreground">
+                          {inspectConnector.registryServerName}
+                        </code>
+                        {inspectConnector.registryVersion ? (
+                          <>
+                            <span className="text-2xs text-muted-foreground" aria-hidden>
+                              ·
+                            </span>
+                            <span className="text-2xs text-muted-foreground">
+                              {gt("v{version}", { version: inspectConnector.registryVersion })}
+                            </span>
+                          </>
+                        ) : null}
+                      </div>
+                    </Card>
                   ) : null}
                   {inspectConnector.errorMessage ? (
                     <Alert variant="error">
@@ -1930,23 +1982,25 @@ export function CustomizeConnectorsPanel({
                     </Alert>
                   ) : null}
                   {inspectConnector.pluginId ? (
-                    <div className="flex items-center justify-between gap-2 rounded-xl border border-border/55 bg-card/70 px-3 py-2">
-                      <span className="text-xs text-muted-foreground">
-                        {gt("Imported from package {name}", { name: inspectConnector.pluginId })}
-                      </span>
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        onClick={() => {
-                          const pkgId = inspectConnector.pluginId;
-                          setInspectConnector(null);
-                          if (pkgId) onOpenPackage(pkgId);
-                        }}
-                      >
-                        <PackageIcon className="size-3.5" aria-hidden />
-                        <T>Manage package</T>
-                      </Button>
-                    </div>
+                    <Card variant="subtle" padding="sm">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs text-muted-foreground">
+                          {gt("Imported from package {name}", { name: inspectConnector.pluginId })}
+                        </span>
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          onClick={() => {
+                            const pkgId = inspectConnector.pluginId;
+                            setInspectConnector(null);
+                            if (pkgId) onOpenPackage(pkgId);
+                          }}
+                        >
+                          <PackageIcon className="size-3.5" aria-hidden />
+                          <T>Manage package</T>
+                        </Button>
+                      </div>
+                    </Card>
                   ) : null}
                   <div className="flex items-center justify-between text-xs text-muted-foreground">
                     <span>
@@ -1966,10 +2020,7 @@ export function CustomizeConnectorsPanel({
                   ) : (
                     <div className="flex max-h-72 flex-col gap-1.5 overflow-y-auto pr-1">
                       {inspectConnector.tools.map((tool) => (
-                        <div
-                          key={tool.proxyToolName}
-                          className="rounded-xl border border-border/55 bg-card/70 px-3 py-2"
-                        >
+                        <Card key={tool.proxyToolName} variant="subtle" padding="sm">
                           <div className="flex items-center justify-between gap-2">
                             <code className="truncate font-mono text-xs text-foreground">
                               {tool.name}
@@ -1992,7 +2043,7 @@ export function CustomizeConnectorsPanel({
                               {tool.description}
                             </p>
                           ) : null}
-                        </div>
+                        </Card>
                       ))}
                     </div>
                   )}
@@ -2046,28 +2097,30 @@ export function CustomizeConnectorsPanel({
               </DialogHeader>
               <DialogPanel>
                 <div className="flex flex-col gap-3">
-                  <div className="flex items-center justify-between gap-3 rounded-xl border border-border/60 bg-card/75 px-3.5 py-3">
-                    <code className="select-all font-mono text-lg font-semibold tracking-widest text-foreground">
-                      {oauthDialog.userCode}
-                    </code>
-                    <Button
-                      size="xs"
-                      variant="outline"
-                      onClick={() => void handleCopyDeviceCode(oauthDialog.userCode)}
-                    >
-                      {copiedDeviceCode ? (
-                        <>
-                          <CheckIcon className="size-3.5" aria-hidden />
-                          <T>Copied</T>
-                        </>
-                      ) : (
-                        <>
-                          <CopyIcon className="size-3.5" aria-hidden />
-                          <T>Copy code</T>
-                        </>
-                      )}
-                    </Button>
-                  </div>
+                  <Card variant="subtle" padding="default">
+                    <div className="flex items-center justify-between gap-3">
+                      <code className="select-all font-mono text-lg font-semibold tracking-widest text-foreground">
+                        {oauthDialog.userCode}
+                      </code>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        onClick={() => void handleCopyDeviceCode(oauthDialog.userCode)}
+                      >
+                        {copiedDeviceCode ? (
+                          <>
+                            <CheckIcon className="size-3.5" aria-hidden />
+                            <T>Copied</T>
+                          </>
+                        ) : (
+                          <>
+                            <CopyIcon className="size-3.5" aria-hidden />
+                            <T>Copy code</T>
+                          </>
+                        )}
+                      </Button>
+                    </div>
+                  </Card>
                   <p className="truncate font-mono text-2xs text-muted-foreground">
                     {oauthDialog.verificationUri}
                   </p>
@@ -2078,7 +2131,7 @@ export function CustomizeConnectorsPanel({
                     </Alert>
                   ) : oauthDialog.waiting ? (
                     <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                      <Loader2Icon className="size-3.5 animate-spin" aria-hidden />
+                      <Spinner size="sm" aria-hidden />
                       <span>
                         <T>Waiting for browser approval…</T>
                       </span>
@@ -2238,82 +2291,84 @@ export function CustomizeConnectorsPanel({
                       const key = localConnectorSelectionKey(item);
                       const checked = selectedLocalKeys.includes(key);
                       return (
-                        <button
+                        <Card
                           key={key}
-                          type="button"
-                          onClick={() => toggleLocalSelection(key)}
-                          className="flex w-full cursor-pointer items-start gap-2.5 rounded-xl border border-border/55 bg-card/70 px-3 py-2.5 text-left outline-none transition-colors hover:border-border focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                          variant="subtle"
+                          padding="sm"
+                          interactive
+                          render={
+                            <button type="button" onClick={() => toggleLocalSelection(key)} />
+                          }
+                          className="w-full"
                         >
-                          <div className="pt-0.5">
-                            <CheckboxMark checked={checked} />
-                          </div>
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="truncate text-xs font-medium text-foreground">
-                                {item.name}
-                              </span>
-                              <Badge variant="secondary" size="sm">
-                                {localSourceLabel(item.source)}
-                              </Badge>
-                              <Badge variant="outline" size="sm">
-                                {item.transportKind === "http" ? "HTTP" : "stdio"}
-                              </Badge>
-                              {item.secretCount > 0 ? (
-                                <Badge variant="info" size="sm">
-                                  <T>Credentials</T>
-                                </Badge>
-                              ) : null}
-                              {item.alreadyConfigured ? (
-                                <Badge variant="warning" size="sm">
-                                  <T>Already added</T>
-                                </Badge>
-                              ) : null}
+                          <div className="flex w-full items-start gap-2.5">
+                            <div className="pt-0.5">
+                              <CheckboxMark checked={checked} />
                             </div>
-                            <p className="truncate font-mono text-2xs text-muted-foreground">
-                              {item.summary}
-                            </p>
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="truncate text-xs font-medium text-foreground">
+                                  {item.name}
+                                </span>
+                                <Badge variant="secondary" size="sm">
+                                  {localSourceLabel(item.source)}
+                                </Badge>
+                                <Badge variant="outline" size="sm">
+                                  {item.transportKind === "http" ? "HTTP" : "stdio"}
+                                </Badge>
+                                {item.secretCount > 0 ? (
+                                  <Badge variant="info" size="sm">
+                                    <T>Credentials</T>
+                                  </Badge>
+                                ) : null}
+                                {item.alreadyConfigured ? (
+                                  <Badge variant="warning" size="sm">
+                                    <T>Already added</T>
+                                  </Badge>
+                                ) : null}
+                              </div>
+                              <p className="truncate font-mono text-2xs text-muted-foreground">
+                                {item.summary}
+                              </p>
+                            </div>
                           </div>
-                        </button>
+                        </Card>
                       );
                     })}
                   </div>
 
-                  <div className="flex items-center justify-between gap-3 rounded-xl border border-border/55 bg-card/70 px-3 py-2.5">
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-foreground">
-                        <T>Enable imported connectors immediately</T>
-                      </div>
-                      <p className="text-2xs text-muted-foreground">
-                        <T>Leave off to review imported servers before connecting them.</T>
-                      </p>
-                    </div>
-                    <Switch
-                      size="sm"
-                      checked={localImportEnabled}
-                      onCheckedChange={setLocalImportEnabled}
-                    />
-                  </div>
+                  <WorkSettingStrip
+                    title={<T>Enable imported connectors immediately</T>}
+                    description={
+                      <T>Leave off to review imported servers before connecting them.</T>
+                    }
+                    control={
+                      <Switch
+                        size="sm"
+                        checked={localImportEnabled}
+                        onCheckedChange={setLocalImportEnabled}
+                      />
+                    }
+                  />
 
                   {localCandidates.some(
                     (item) =>
                       item.alreadyConfigured &&
                       selectedLocalKeys.includes(localConnectorSelectionKey(item)),
                   ) ? (
-                    <div className="flex items-center justify-between gap-3 rounded-xl border border-border/55 bg-card/70 px-3 py-2.5">
-                      <div className="min-w-0">
-                        <div className="text-xs font-medium text-foreground">
-                          <T>Overwrite already added connectors</T>
-                        </div>
-                        <p className="text-2xs text-muted-foreground">
-                          <T>Replace existing AnyWork connector entries with the same ID.</T>
-                        </p>
-                      </div>
-                      <Switch
-                        size="sm"
-                        checked={localImportOverwrite}
-                        onCheckedChange={setLocalImportOverwrite}
-                      />
-                    </div>
+                    <WorkSettingStrip
+                      title={<T>Overwrite already added connectors</T>}
+                      description={
+                        <T>Replace existing AnyWork connector entries with the same ID.</T>
+                      }
+                      control={
+                        <Switch
+                          size="sm"
+                          checked={localImportOverwrite}
+                          onCheckedChange={setLocalImportOverwrite}
+                        />
+                      }
+                    />
                   ) : null}
                 </>
               )}
@@ -2342,7 +2397,7 @@ export function CustomizeConnectorsPanel({
         surface="plain"
         headerAction={
           <Button
-            size="sm"
+            size="xs"
             variant="ghost-muted"
             disabled={!canManage || refreshingAll}
             onClick={() => void handleRefreshAll()}
@@ -2355,32 +2410,26 @@ export function CustomizeConnectorsPanel({
           </Button>
         }
       >
-        <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-border/60 bg-card/75 px-3.5 py-3 shadow-xs/5">
-          <div className="flex min-w-0 items-center gap-3">
-            <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-border/50 bg-card text-foreground/80">
-              <ShieldCheckIcon className="size-4" aria-hidden />
-            </span>
-            <div className="min-w-0 space-y-0.5">
-              <div className="text-sm font-medium text-foreground">
-                <T>Use AnyWork MCP Hub exclusively</T>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                <T>
-                  Disable local Codex, Claude Code, Cursor, and fx MCP configs (plus hosted
-                  Codex/Claude connectors) so sessions only use connectors enabled here.
-                </T>
-              </p>
-            </div>
-          </div>
-          <Switch
-            size="sm"
-            checked={isolateProviderMcpServers}
-            disabled={!canUpdateSettings || updatingIsolation}
-            onCheckedChange={(checked) => void handleToggleIsolateProviderMcp(checked)}
-          />
-        </div>
+        <WorkSettingStrip
+          icon={<ShieldCheckIcon className="size-4" aria-hidden />}
+          title={<T>Use AnyWork MCP Hub exclusively</T>}
+          description={
+            <T>
+              Disable local Codex, Claude Code, Cursor, and fx MCP configs (plus hosted Codex/Claude
+              connectors) so sessions only use connectors enabled here.
+            </T>
+          }
+          control={
+            <Switch
+              size="sm"
+              checked={isolateProviderMcpServers}
+              disabled={!canUpdateSettings || updatingIsolation}
+              onCheckedChange={(checked) => void handleToggleIsolateProviderMcp(checked)}
+            />
+          }
+        />
         {filteredConnectors.length === 0 ? (
-          <div className="border-t border-border/50 pt-4">
+          <div className="pt-2">
             <Empty size="compact">
               <EmptyMedia variant="icon">
                 <PlugIcon />
@@ -2400,7 +2449,7 @@ export function CustomizeConnectorsPanel({
             </Empty>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-x-6 gap-y-2 border-t border-border/50 pt-3 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
             {filteredConnectors.map((connector) => {
               const status = statusMeta(connector.status);
               const isOAuth =
@@ -2411,125 +2460,136 @@ export function CustomizeConnectorsPanel({
                 (!oauthConnected ||
                   connector.status === "auth_required" ||
                   connector.status === "error");
+              const hasMenuActions = canManage || connector.pluginId !== undefined;
               return (
-                <div
+                <WorkResourceCard
                   key={connector.id}
-                  className="flex min-w-0 items-center gap-3 rounded-2xl border border-border/60 bg-card/75 px-3.5 py-3 shadow-xs/5 transition-colors hover:border-border/80"
-                >
-                  <button
-                    type="button"
-                    onClick={() => setInspectConnector(connector)}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                  >
+                  variant="default"
+                  onSelect={() => setInspectConnector(connector)}
+                  icon={
                     <ConnectorIcon
                       iconUrl={connector.iconUrl}
                       darkIconUrl={connector.darkIconUrl}
                       transportKind={connector.transport.kind}
                     />
-                    <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-sm font-medium text-foreground">
-                          {connector.name}
-                        </span>
-                        <span className="inline-flex shrink-0 items-center gap-1.5 text-2xs text-muted-foreground">
-                          <span aria-hidden className={cn("size-1.5 rounded-full", status.dot)} />
-                          {status.label}
-                        </span>
-                        {connector.pluginId ? (
-                          <Badge variant="secondary" size="sm">
-                            {connector.pluginId}
-                          </Badge>
-                        ) : null}
-                      </div>
-                      <p className="truncate text-xs text-muted-foreground">
-                        {connector.errorMessage
-                          ? connector.errorMessage
-                          : connector.toolCount > 0
-                            ? connector.uiAppCount > 0
-                              ? gt("{tools} tools · {apps} UI apps", {
-                                  tools: connector.toolCount,
-                                  apps: connector.uiAppCount,
-                                })
-                              : gt("{tools} tools", { tools: connector.toolCount })
-                            : (connector.description ??
-                              (connector.transport.kind === "http"
-                                ? connector.transport.url
-                                : connector.transport.command))}
-                      </p>
-                    </div>
-                  </button>
-
-                  <div className="flex shrink-0 items-center gap-1.5">
-                    {connector.pluginId ? (
-                      <Button
-                        size="icon-xs"
-                        variant="ghost-muted"
-                        aria-label={gt("Manage owning package")}
-                        onClick={() => onOpenPackage(connector.pluginId!)}
-                      >
-                        <PackageIcon className="size-3.5" aria-hidden />
-                      </Button>
-                    ) : null}
-                    {canManage && needsOAuthSignIn ? (
-                      <Button
-                        size="xs"
-                        variant="secondary"
-                        disabled={startingOAuthId !== null}
-                        onClick={() => void handleStartOAuth(connector)}
-                      >
-                        {startingOAuthId === connector.id ? (
-                          <Loader2Icon className="size-3.5 animate-spin" aria-hidden />
-                        ) : (
-                          <KeyRoundIcon className="size-3.5" aria-hidden />
+                  }
+                  title={connector.name}
+                  badges={
+                    <>
+                      <span
+                        className={cn(
+                          "inline-flex shrink-0 items-center gap-1.5 text-2xs",
+                          status.text,
                         )}
-                        {startingOAuthId === connector.id ? (
-                          <T>Starting…</T>
-                        ) : oauthConnected || connector.oauthState?.expired ? (
-                          <T>Reconnect</T>
-                        ) : (
-                          <T>Sign in</T>
-                        )}
-                      </Button>
-                    ) : null}
-                    {canManage && isOAuth && oauthConnected ? (
-                      <Button
-                        size="icon-xs"
-                        variant="ghost-muted"
-                        aria-label={gt("Sign out")}
-                        onClick={() => void handleDisconnectOAuth(connector)}
                       >
-                        <UnplugIcon className="size-3.5" aria-hidden />
-                      </Button>
-                    ) : null}
-                    {canManage ? (
-                      <>
+                        <span aria-hidden className={cn("size-1.5 rounded-full", status.dot)} />
+                        {status.label}
+                      </span>
+                      {connector.pluginId ? (
+                        <Badge variant="secondary" size="sm">
+                          {connector.pluginId}
+                        </Badge>
+                      ) : null}
+                    </>
+                  }
+                  description={
+                    connector.errorMessage
+                      ? connector.errorMessage
+                      : connector.toolCount > 0
+                        ? connector.uiAppCount > 0
+                          ? gt("{tools} tools · {apps} UI apps", {
+                              tools: connector.toolCount,
+                              apps: connector.uiAppCount,
+                            })
+                          : gt("{tools} tools", { tools: connector.toolCount })
+                        : (connector.description ??
+                          (connector.transport.kind === "http"
+                            ? connector.transport.url
+                            : connector.transport.command))
+                  }
+                  actions={
+                    <>
+                      {canManage && needsOAuthSignIn ? (
                         <Button
-                          size="icon-xs"
-                          variant="ghost-muted"
-                          aria-label={gt("Configure connector")}
-                          onClick={() => openEditConnectorDialog(connector)}
+                          size="xs"
+                          variant="outline"
+                          disabled={startingOAuthId !== null}
+                          onClick={() => void handleStartOAuth(connector)}
                         >
-                          <Settings2Icon className="size-3.5" aria-hidden />
+                          {startingOAuthId === connector.id ? (
+                            <Spinner size="xs" aria-hidden />
+                          ) : (
+                            <KeyRoundIcon className="size-3.5" aria-hidden />
+                          )}
+                          {startingOAuthId === connector.id ? (
+                            <T>Starting…</T>
+                          ) : oauthConnected || connector.oauthState?.expired ? (
+                            <T>Reconnect</T>
+                          ) : (
+                            <T>Sign in</T>
+                          )}
                         </Button>
-                        <Button
-                          size="icon-xs"
-                          variant="ghost-destructive"
-                          aria-label={gt("Remove connector")}
-                          onClick={() => void handleDeleteConnector(connector)}
-                        >
-                          <Trash2Icon className="size-3.5" aria-hidden />
-                        </Button>
+                      ) : null}
+                      {canManage ? (
                         <Switch
                           size="sm"
+                          aria-label={connector.name}
                           checked={connector.enabled}
                           onCheckedChange={(checked) =>
                             void handleToggleConnector(connector, checked)
                           }
                         />
-                      </>
-                    ) : null}
-                  </div>
-                </div>
+                      ) : null}
+                      {hasMenuActions ? (
+                        <Menu>
+                          <MenuTrigger
+                            render={
+                              <Button
+                                size="icon-xs"
+                                variant="ghost-muted"
+                                aria-label={gt("Actions for {title}", { title: connector.name })}
+                              >
+                                <MoreHorizontalIcon className="size-3.5" aria-hidden />
+                              </Button>
+                            }
+                          />
+                          <MenuPopup align="end">
+                            {canManage ? (
+                              <MenuItem onClick={() => openEditConnectorDialog(connector)}>
+                                <Settings2Icon className="size-3.5" aria-hidden />
+                                {gt("Configure connector")}
+                              </MenuItem>
+                            ) : null}
+                            {connector.pluginId ? (
+                              <MenuItem onClick={() => onOpenPackage(connector.pluginId!)}>
+                                <PackageIcon className="size-3.5" aria-hidden />
+                                {gt("Manage owning package")}
+                              </MenuItem>
+                            ) : null}
+                            {canManage && isOAuth && oauthConnected ? (
+                              <MenuItem onClick={() => void handleDisconnectOAuth(connector)}>
+                                <UnplugIcon className="size-3.5" aria-hidden />
+                                {gt("Sign out")}
+                              </MenuItem>
+                            ) : null}
+                            {canManage ? (
+                              <>
+                                <MenuSeparator />
+                                <MenuItem
+                                  variant="destructive"
+                                  onClick={() => void handleDeleteConnector(connector)}
+                                >
+                                  <Trash2Icon className="size-3.5" aria-hidden />
+                                  {gt("Remove connector")}
+                                </MenuItem>
+                              </>
+                            ) : null}
+                          </MenuPopup>
+                        </Menu>
+                      ) : null}
+                    </>
+                  }
+                />
               );
             })}
           </div>
@@ -2541,7 +2601,7 @@ export function CustomizeConnectorsPanel({
         surface="plain"
         headerAction={
           <Button
-            size="sm"
+            size="xs"
             variant="ghost-muted"
             disabled={
               !environmentId ||
@@ -2561,42 +2621,40 @@ export function CustomizeConnectorsPanel({
       >
         <div className="flex flex-col gap-4">
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <ToggleGroup
-              value={[marketplaceSource]}
+            <Tabs
+              value={marketplaceSource}
               onValueChange={(next) => {
-                const first = next[0];
-                if (first === "github" || first === "official") {
-                  handleSelectMarketplaceSource(first);
+                if (next === "github" || next === "official") {
+                  handleSelectMarketplaceSource(next);
                 }
               }}
             >
-              <Toggle value="github">
-                <T>Featured</T>
-              </Toggle>
-              <Toggle value="official">
-                <T>Community</T>
-              </Toggle>
-            </ToggleGroup>
+              <TabsList variant="default" size="sm">
+                <TabsTab value="github">
+                  <T>Featured</T>
+                </TabsTab>
+                <TabsTab value="official">
+                  <T>Community</T>
+                </TabsTab>
+              </TabsList>
+            </Tabs>
 
-            <ToggleGroup
-              value={[transportFilter]}
+            <WorkBreadcrumbFilter
+              value={transportFilter}
+              label={transportLabels[transportFilter]}
+              ariaLabel={gt("Transport")}
+              separateFirst
+              options={[
+                { value: "all", label: transportLabels.all },
+                { value: "remote", label: transportLabels.remote },
+                { value: "local", label: transportLabels.local },
+              ]}
               onValueChange={(next) => {
-                const first = next[0];
-                if (first === "all" || first === "remote" || first === "local") {
-                  handleSelectTransportFilter(first);
+                if (next === "all" || next === "remote" || next === "local") {
+                  handleSelectTransportFilter(next);
                 }
               }}
-            >
-              <Toggle value="all">
-                <T>All</T>
-              </Toggle>
-              <Toggle value="remote">
-                <T>Remote</T>
-              </Toggle>
-              <Toggle value="local">
-                <T>Local</T>
-              </Toggle>
-            </ToggleGroup>
+            />
           </div>
 
           {marketplaceSource === "github" && registryStale && registryWarning ? (
@@ -2669,24 +2727,23 @@ export function CustomizeConnectorsPanel({
                   </Button>
                 ) : null}
               </div>
-              <div className="grid grid-cols-1 gap-x-6 gap-y-2 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-x-4 gap-y-1.5 md:grid-cols-2">
                 {visibleBuiltinCatalog.map((entry) => {
                   const configuredConnector = matchInstalledCatalogConnector(entry, connectors);
                   return (
-                    <div
+                    <WorkResourceCard
                       key={entry.id}
-                      className="flex min-w-0 items-center gap-3.5 rounded-2xl px-3 py-3 transition-colors hover:bg-accent/45"
-                    >
-                      <ConnectorIcon
-                        iconUrl={entry.iconUrl}
-                        darkIconUrl={entry.darkIconUrl}
-                        transportKind="http"
-                      />
-                      <div className="min-w-0 flex-1 space-y-0.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="truncate text-sm font-medium text-foreground">
-                            {entry.name}
-                          </span>
+                      variant="ghost"
+                      icon={
+                        <ConnectorIcon
+                          iconUrl={entry.iconUrl}
+                          darkIconUrl={entry.darkIconUrl}
+                          transportKind="http"
+                        />
+                      }
+                      title={entry.name}
+                      badges={
+                        <>
                           <Badge variant="secondary" size="sm">
                             {categoryLabels[entry.category]}
                           </Badge>
@@ -2695,44 +2752,44 @@ export function CustomizeConnectorsPanel({
                               <T>MCP Apps</T>
                             </Badge>
                           ) : null}
-                        </div>
-                        <p className="line-clamp-1 text-xs text-muted-foreground">
-                          {entry.description}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <Button
-                          size="icon-sm"
-                          variant="ghost-muted"
-                          aria-label={gt("Open documentation")}
-                          render={
-                            <a href={entry.docsUrl} target="_blank" rel="noopener noreferrer" />
-                          }
-                        >
-                          <ExternalLinkIcon className="size-3.5" aria-hidden />
-                        </Button>
-                        {configuredConnector ? (
+                        </>
+                      }
+                      description={entry.description}
+                      actions={
+                        <>
                           <Button
-                            size="sm"
+                            size="icon-xs"
                             variant="ghost-muted"
-                            onClick={() => setInspectConnector(configuredConnector)}
+                            aria-label={gt("Open documentation")}
+                            render={
+                              <a href={entry.docsUrl} target="_blank" rel="noopener noreferrer" />
+                            }
                           >
-                            <CheckIcon className="size-3.5 text-success" aria-hidden />
-                            {gt("Added")}
+                            <ExternalLinkIcon className="size-3.5" aria-hidden />
                           </Button>
-                        ) : (
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            disabled={!canManage}
-                            onClick={() => openNewConnectorDialog(entry)}
-                          >
-                            <PlusIcon className="size-3.5" aria-hidden />
-                            <T>Add</T>
-                          </Button>
-                        )}
-                      </div>
-                    </div>
+                          {configuredConnector ? (
+                            <Button
+                              size="xs"
+                              variant="ghost-muted"
+                              onClick={() => setInspectConnector(configuredConnector)}
+                            >
+                              <CheckIcon className="size-3.5 text-success" aria-hidden />
+                              {gt("Added")}
+                            </Button>
+                          ) : (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              disabled={!canManage}
+                              onClick={() => openNewConnectorDialog(entry)}
+                            >
+                              <PlusIcon className="size-3.5" aria-hidden />
+                              <T>Add</T>
+                            </Button>
+                          )}
+                        </>
+                      }
+                    />
                   );
                 })}
               </div>
@@ -2827,7 +2884,7 @@ export function CustomizeConnectorsPanel({
 
               {dedupedRegistryEntries.length > 0 ? (
                 <>
-                  <div className="grid grid-cols-1 gap-x-6 gap-y-2 md:grid-cols-2">
+                  <div className="grid grid-cols-1 gap-x-4 gap-y-1.5 md:grid-cols-2">
                     {dedupedRegistryEntries.map((entry) => {
                       const configuredConnector = matchInstalledRegistryConnector(
                         entry,
@@ -2837,20 +2894,19 @@ export function CustomizeConnectorsPanel({
                       const tier = trustTierMeta(entry.trustTier);
                       const primaryKind = entry.hasRemote ? "http" : "stdio";
                       return (
-                        <div
+                        <WorkResourceCard
                           key={`${entry.source}:${entry.serverName}`}
-                          className="flex min-w-0 items-center gap-3.5 rounded-2xl px-3 py-3 transition-colors hover:bg-accent/45"
-                        >
-                          <ConnectorIcon
-                            iconUrl={entry.iconUrl}
-                            darkIconUrl={entry.darkIconUrl}
-                            transportKind={primaryKind}
-                          />
-                          <div className="min-w-0 flex-1 space-y-0.5">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="truncate text-sm font-medium text-foreground">
-                                {entry.title}
-                              </span>
+                          variant="ghost"
+                          icon={
+                            <ConnectorIcon
+                              iconUrl={entry.iconUrl}
+                              darkIconUrl={entry.darkIconUrl}
+                              transportKind={primaryKind}
+                            />
+                          }
+                          title={entry.title}
+                          badges={
+                            <>
                               <Badge variant={tier.variant} size="sm">
                                 {tier.label}
                               </Badge>
@@ -2869,52 +2925,50 @@ export function CustomizeConnectorsPanel({
                                   {formatCompactStarCount(entry.stargazerCount)}
                                 </span>
                               ) : null}
-                            </div>
-                            <p className="line-clamp-1 text-xs text-muted-foreground">
-                              {entry.description || entry.serverName}
-                            </p>
-                            <p className="truncate font-mono text-2xs text-muted-foreground/75">
-                              {gt("{name} · v{version}", {
-                                name: entry.serverName,
-                                version: entry.version,
-                              })}
-                            </p>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            {docsUrl ? (
-                              <Button
-                                size="icon-sm"
-                                variant="ghost-muted"
-                                aria-label={gt("Open documentation")}
-                                render={
-                                  <a href={docsUrl} target="_blank" rel="noopener noreferrer" />
-                                }
-                              >
-                                <ExternalLinkIcon className="size-3.5" aria-hidden />
-                              </Button>
-                            ) : null}
-                            {configuredConnector ? (
-                              <Button
-                                size="sm"
-                                variant="ghost-muted"
-                                onClick={() => setInspectConnector(configuredConnector)}
-                              >
-                                <CheckIcon className="size-3.5 text-success" aria-hidden />
-                                {gt("Added")}
-                              </Button>
-                            ) : (
-                              <Button
-                                size="sm"
-                                variant="outline"
-                                disabled={!canManage}
-                                onClick={() => openRegistryConnectorDialog(entry)}
-                              >
-                                <PlusIcon className="size-3.5" aria-hidden />
-                                <T>Add</T>
-                              </Button>
-                            )}
-                          </div>
-                        </div>
+                            </>
+                          }
+                          description={entry.description || entry.serverName}
+                          secondaryDescription={gt("{name} · v{version}", {
+                            name: entry.serverName,
+                            version: entry.version,
+                          })}
+                          actions={
+                            <>
+                              {docsUrl ? (
+                                <Button
+                                  size="icon-xs"
+                                  variant="ghost-muted"
+                                  aria-label={gt("Open documentation")}
+                                  render={
+                                    <a href={docsUrl} target="_blank" rel="noopener noreferrer" />
+                                  }
+                                >
+                                  <ExternalLinkIcon className="size-3.5" aria-hidden />
+                                </Button>
+                              ) : null}
+                              {configuredConnector ? (
+                                <Button
+                                  size="xs"
+                                  variant="ghost-muted"
+                                  onClick={() => setInspectConnector(configuredConnector)}
+                                >
+                                  <CheckIcon className="size-3.5 text-success" aria-hidden />
+                                  {gt("Added")}
+                                </Button>
+                              ) : (
+                                <Button
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={!canManage}
+                                  onClick={() => openRegistryConnectorDialog(entry)}
+                                >
+                                  <PlusIcon className="size-3.5" aria-hidden />
+                                  <T>Add</T>
+                                </Button>
+                              )}
+                            </>
+                          }
+                        />
                       );
                     })}
                   </div>

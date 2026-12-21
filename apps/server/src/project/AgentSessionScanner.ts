@@ -918,6 +918,19 @@ export const make = Effect.gen(function* () {
   const runtimes = yield* ProviderSessionRuntime.ProviderSessionRuntimeRepository;
   const baseDir = path.resolve(serverConfig.baseDir);
   const worktreesDir = path.resolve(serverConfig.worktreesDir);
+  const realBaseDir = yield* fileSystem.realPath(baseDir).pipe(Effect.orElseSucceed(() => baseDir));
+  const realWorktreesDir = yield* fileSystem
+    .realPath(worktreesDir)
+    .pipe(
+      Effect.orElseSucceed(() =>
+        realBaseDir !== baseDir && worktreesDir.startsWith(`${baseDir}${path.sep}`)
+          ? path.join(realBaseDir, path.relative(baseDir, worktreesDir))
+          : worktreesDir,
+      ),
+    );
+  const excludedBaseDirs = realBaseDir === baseDir ? [baseDir] : [baseDir, realBaseDir];
+  const managedWorktreesDirs =
+    realWorktreesDir === worktreesDir ? [worktreesDir] : [worktreesDir, realWorktreesDir];
   const platform = yield* HostProcess.Platform;
   const isWindows = platform === "win32";
   const foldWorktreeCase = isWindows;
@@ -941,10 +954,12 @@ export const make = Effect.gen(function* () {
         normalizeForWorktreeMatch(ancestor, foldWorktreeCase),
       ),
     ) ||
-    normalizeForWorktreeMatch(candidatePath, foldWorktreeCase).startsWith(
-      normalizeForWorktreeMatch(baseDir, foldWorktreeCase),
+    excludedBaseDirs.some((dir) =>
+      normalizeForWorktreeMatch(candidatePath, foldWorktreeCase).startsWith(
+        normalizeForWorktreeMatch(dir, foldWorktreeCase),
+      ),
     ) ||
-    isT3ManagedWorktree(candidatePath, worktreesDir, foldWorktreeCase);
+    managedWorktreesDirs.some((dir) => isT3ManagedWorktree(candidatePath, dir, foldWorktreeCase));
 
   const listDirectory = (directory: string) =>
     fileSystem.readDirectory(directory).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));

@@ -1296,6 +1296,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
   const terminationErrorRef = yield* Ref.make<Option.Option<EffectAcpErrors.AcpError>>(
     Option.none(),
   );
+  const terminationShutdownFiberIdRef = yield* Ref.make<Option.Option<number>>(Option.none());
   const stoppingRef = yield* Ref.make(false);
   const terminationRecorded = yield* Deferred.make<void>();
   const stderrFailure = yield* Deferred.make<never, EffectAcpErrors.AcpError>();
@@ -1401,10 +1402,41 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     method: string,
     payload: unknown,
     effect: Effect.Effect<A, EffectAcpErrors.AcpError>,
-  ): Effect.Effect<A, EffectAcpErrors.AcpError> =>
-    logRequest({ method, payload, status: "started" }).pipe(
+  ): Effect.Effect<A, EffectAcpErrors.AcpError> => {
+    // Closing `runtimeScope` on process termination interrupts pending RPC calls in `RpcClient`
+    // before `ClientProtocolError` can be delivered; surface the recorded termination error instead.
+    const guardedEffect = Effect.withFiber((requestFiber) =>
+      effect.pipe(
+        Effect.catchCauseIf(
+          (cause) => Cause.hasInterruptsOnly(cause),
+          (cause) =>
+            Effect.gen(function* () {
+              const terminationError = yield* Ref.get(terminationErrorRef);
+              if (Option.isNone(terminationError)) {
+                return yield* Effect.failCause(cause);
+              }
+              const shutdownFiberId = yield* Ref.get(terminationShutdownFiberIdRef);
+              const interruptors = Cause.interruptors(cause);
+              const fromRuntimeTermination =
+                interruptors.size === 0 ||
+                [...interruptors].every(
+                  (id) =>
+                    id === requestFiber.id ||
+                    (Option.isSome(shutdownFiberId) && id === shutdownFiberId.value),
+                );
+              return fromRuntimeTermination
+                ? yield* terminationError.value
+                : yield* Effect.failCause(cause);
+            }),
+        ),
+      ),
+    );
+    return logRequest({ method, payload, status: "started" }).pipe(
       Effect.flatMap(() =>
-        (options.onStderr ? Effect.raceFirst(effect, Deferred.await(stderrFailure)) : effect).pipe(
+        (options.onStderr
+          ? Effect.raceFirst(guardedEffect, Deferred.await(stderrFailure))
+          : guardedEffect
+        ).pipe(
           Effect.catch((error) =>
             enrichProcessExitWithStderr(error).pipe(Effect.flatMap(Effect.fail)),
           ),
@@ -1427,6 +1459,7 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         ),
       ),
     );
+  };
 
   const spawnCommand =
     options.spawn.shell === false
@@ -1731,7 +1764,11 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
       onTermination: (error) =>
         recordTermination(error).pipe(
           Effect.ensuring(
-            Scope.close(runtimeScope, Exit.fail(error)).pipe(Effect.forkDetach, Effect.asVoid),
+            Effect.withFiber((fiber) =>
+              Ref.set(terminationShutdownFiberIdRef, Option.some(fiber.id)).pipe(
+                Effect.andThen(Scope.close(runtimeScope, Exit.fail(error))),
+              ),
+            ).pipe(Effect.forkDetach, Effect.asVoid),
           ),
         ),
       ...(options.onOutgoingResponseFailure

@@ -38,11 +38,9 @@ export function CloudAccountDialog() {
 
   const handleSignOut = async () => {
     setSigningOut(true);
-    try {
-      await signOut();
-    } finally {
+    await signOut().finally(() => {
       setSigningOut(false);
-    }
+    });
   };
 
   return (

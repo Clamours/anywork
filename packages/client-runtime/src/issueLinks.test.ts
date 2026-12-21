@@ -79,7 +79,7 @@ describe("resolveIssueLinkTarget", () => {
     expect(custom?.ref).toMatchObject({ projectId: "custom", host: "code.acme.test", key: "7" });
   });
 
-  it("reads a Linear link through the project bound to its team, else any bound to Linear", () => {
+  it("leaves standalone tracker links as ordinary links when no standalone tracker is registered", () => {
     const trackers = {
       trackers: [
         {
@@ -101,20 +101,9 @@ describe("resolveIssueLinkTarget", () => {
       },
     };
     const resolve = (url: string) => resolveIssueLinkTarget({ url, projects, trackers });
-    expect(resolve("https://linear.app/acme/issue/WEB-17/fix-it")?.ref).toEqual({
-      projectId: "p2",
-      tracker: "linear",
-      host: "linear.app",
-      scope: "WEB",
-      key: "WEB-17",
-    });
-    expect(resolve("https://linear.app/acme/issue/OPS-3")?.ref).toMatchObject({
-      projectId: "p1",
-      scope: "OPS",
-      key: "OPS-3",
-    });
+    expect(resolve("https://linear.app/acme/issue/WEB-17/fix-it")).toBeNull();
+    expect(resolve("https://linear.app/acme/issue/OPS-3")).toBeNull();
     expect(resolve("https://linear.app.evil.example/acme/issue/WEB-17")).toBeNull();
-    // Team keys repeat across workspaces; only the connected one's links are its issues.
     expect(resolve("https://linear.app/othercorp/issue/WEB-17")).toBeNull();
     expect(
       resolveIssueLinkTarget({ url: "https://linear.app/acme/issue/WEB-17", projects }),

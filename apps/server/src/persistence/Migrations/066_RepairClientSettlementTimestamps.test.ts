@@ -365,7 +365,16 @@ layer("066_RepairClientSettlementTimestamps", (it) => {
 
       const maintenance = yield* ProjectionReplay.ProjectionReplay;
       assert.isTrue((yield* maintenance.rebuild).valid);
-      assert.deepEqual(yield* imported, expectedImported);
+      // AnyWork retired V2 thread settlement projection fields (stripped in migration 107),
+      // so rebuilding from V2 events preserves the threads with null settlement columns.
+      assert.deepEqual(
+        yield* imported,
+        expectedImported.map((row) => ({
+          ...row,
+          settled_at: null,
+          settled_override: null,
+        })),
+      );
     }),
   );
 });

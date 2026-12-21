@@ -150,14 +150,12 @@ export function ProviderAuthenticationSection({
   async function refreshStatus() {
     if (pendingRef.current) return;
     setRefreshing(true);
-    try {
-      await run(
-        () => refresh({ environmentId, input: { instanceId, refreshModels: true } }),
-        gt("Refresh failed."),
-      );
-    } finally {
+    await run(
+      () => refresh({ environmentId, input: { instanceId, refreshModels: true } }),
+      gt("Refresh failed."),
+    ).finally(() => {
       setRefreshing(false);
-    }
+    });
   }
 
   async function send(response: ProviderAuthResponse) {

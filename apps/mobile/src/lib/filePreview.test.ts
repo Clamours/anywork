@@ -195,6 +195,9 @@ vi.mock("../state/presentation", () => ({
 vi.mock("../state/use-atom-query-runner", () => ({ useAtomQueryRunner: () => vi.fn() }));
 vi.mock("../state/use-atom-command", () => ({}));
 vi.mock("../state/v2-item-support", () => ({}));
+vi.mock("../state/queries", () => ({
+  useTurnItemDetail: () => ({ data: null, isLoading: false, error: null }),
+}));
 vi.mock("../native/SelectableMarkdownText", () => ({
   SelectableMarkdownText: (props: {
     markdown: string;
@@ -306,6 +309,15 @@ vi.mock("../features/threads/CollapsibleUserMessageBody", () => ({
 }));
 vi.mock("../features/threads/HtmlRenderWebView", () => ({}));
 vi.mock("../features/threads/McpAppWebView", () => ({}));
+vi.mock("../features/work/BotAvatar", () => ({
+  MobileBotAvatar: () => null,
+}));
+vi.mock("../features/threads/ConnectorProposalCard", () => ({
+  ConnectorProposalCard: () => null,
+}));
+vi.mock("../features/threads/ScheduledTaskProposalCard", () => ({
+  ScheduledTaskProposalCard: () => null,
+}));
 vi.mock("../features/layout/AdaptiveWorkspaceLayout", () => ({
   useWorkspacePaneState: () => ({ fileInspector: { supported: false } }),
 }));

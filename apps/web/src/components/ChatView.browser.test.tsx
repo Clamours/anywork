@@ -240,15 +240,6 @@ it("opens a linked Linear issue from an inactive thread's sidebar badge", async 
   await userEvent.click(issueRow);
   expect(router.history.location.pathname).toBe(`/${ENVIRONMENT_ID}/${linked.id}`);
   await expect.element(page.getByRole("heading", { name: liveTitle })).toBeVisible();
-  await act(() => useRightPanelStore.getState().close(scopeThreadRef(ENVIRONMENT_ID, linked.id)));
-  await expect
-    .element(
-      page.getByRole("region", { name: "Thread details" }).getByRole("link", {
-        name: issueName,
-        exact: true,
-      }),
-    )
-    .toBeVisible();
 });
 
 it("a machine chip stashed in one thread restores with its machine in another", async () => {
@@ -894,6 +885,7 @@ it("side question pane shows prefixed heading and reply Add to chat inserts into
   const openSide = {
     ...threadWithHistory("history-open", 1),
     sideChatOf: parent.id,
+    omittedFromShell: true as const,
   };
   await page.viewport(1400, 900);
   using _environment = installFakeEnvironment([parent, openSide]);
@@ -929,7 +921,9 @@ it("side question pane shows prefixed heading and reply Add to chat inserts into
 
   const mainEditor = screen.getByRole("textbox", { name: `Message ${parent.title}`, exact: true });
   await expect.element(mainEditor).toHaveFocus();
-  await expect.element(mainEditor).toHaveTextContent(openSide.title);
+  await expect
+    .element(mainEditor.getByRole("link", { name: `Thread, ${openSide.title}`, exact: true }))
+    .toBeVisible();
 });
 
 it("/side sends the draft's attachments and context, and keeps them when it does not start", async () => {

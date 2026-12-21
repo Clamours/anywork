@@ -11,8 +11,11 @@ import { setAgentAwarenessRelayTokenProvider } from "../agent-awareness/remoteRe
 import { requestConnectOnboarding } from "./connectOnboarding";
 import { restoreCloudComposerDrafts } from "../../state/use-composer-drafts";
 
+vi.mock("react-native", () => ({ Platform: { OS: "ios" } }));
+vi.mock("expo", () => ({ requireOptionalNativeModule: () => null }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { extra: {}, scheme: "anywork" } } }));
 vi.mock("expo-crypto", () => ({ getRandomBytes: (size: number) => new Uint8Array(size) }));
+vi.mock("expo-device", () => ({ osName: "iOS", osVersion: "18.0", modelName: "iPhone" }));
 vi.mock("expo-secure-store", () => ({
   getItemAsync: vi.fn(async () => null),
   setItemAsync: vi.fn(async () => undefined),
@@ -22,7 +25,7 @@ vi.mock("expo-web-browser", () => ({ openAuthSessionAsync: vi.fn() }));
 
 vi.mock("../../lib/runtime", () => ({
   runtime: {
-    runPromiseExit: vi.fn(),
+    runPromiseExit: vi.fn(async () => undefined),
   },
 }));
 

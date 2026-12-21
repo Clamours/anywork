@@ -48,7 +48,7 @@ it("opens the floating search dialog from the sidebar and drags a collapsed-fold
     // AppRoot brings its own router.
     router: false,
   });
-  const folder = page.getByRole("button", { name: /^render/ });
+  const folder = page.getByTestId("sidebar-project-folder").getByRole("button").first();
   await expect.element(folder).toHaveAttribute("aria-expanded", "true");
   const secondRow = page.getByTestId("sidebar-row-folder").filter({ hasText: second.title });
   await expect.element(secondRow).toBeInTheDocument();

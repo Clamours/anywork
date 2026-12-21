@@ -438,11 +438,11 @@ setInterval(() => {}, 1_000);
             "PATH=/bad",
             "Path=/bad",
             "ANYWORK_HOME=/bad",
-            "t3work_home=/bad",
+            "anywork_home=/bad",
             "ANYWORK_BOOT_SERVICE_UNIT=bad",
-            "t3work_boot_service_unit=bad",
+            "anywork_boot_service_unit=bad",
             "ANYWORK_SERVICE_LAUNCHER_CONTEXT=bad",
-            "t3work_service_launcher_context=bad",
+            "anywork_service_launcher_context=bad",
           ].join("\n"),
         );
         assert.deepEqual(yield* Effect.promise(() => readServiceEnvironment(root, inherited)), {

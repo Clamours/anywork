@@ -264,7 +264,7 @@ describe("DesktopLifecycle", () => {
         Effect.provideService(HostProcess.Arguments, [
           "/opt/AnyWork/anywork",
           "--no-sandbox",
-          "T3WORK://pair?token=spent",
+          "ANYWORK://pair?token=spent",
           "anywork://new?prompt=hello",
         ]),
       );

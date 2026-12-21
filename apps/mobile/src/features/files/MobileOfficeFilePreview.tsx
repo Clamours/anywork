@@ -43,6 +43,79 @@ type OfficeLoadResult =
       readonly bytes: Uint8Array;
     };
 
+async function loadMobileOfficeDocument(input: {
+  readonly uri: string;
+  readonly name: string;
+  readonly retryTick: number;
+  readonly signal: AbortSignal;
+  readonly tooLargeMessage: string;
+  readonly loadFailedMessage: string;
+  readonly previewFailedMessage: string;
+}): Promise<OfficeLoadResult | null> {
+  try {
+    let bytes: Uint8Array;
+    if (isLocalUri(input.uri)) {
+      const localFile = new File(input.uri);
+      const localBytes = await localFile.bytes();
+      if (localBytes.byteLength > MOBILE_OFFICE_MAX_BYTES) {
+        return {
+          uri: input.uri,
+          retryTick: input.retryTick,
+          status: "error",
+          message: input.tooLargeMessage,
+        };
+      }
+      bytes = localBytes;
+    } else {
+      const response = await fetch(input.uri, { signal: input.signal });
+      if (!response.ok) {
+        return {
+          uri: input.uri,
+          retryTick: input.retryTick,
+          status: "error",
+          message: input.loadFailedMessage,
+        };
+      }
+      const contentLength = Number(response.headers.get("content-length"));
+      if (Number.isFinite(contentLength) && contentLength > MOBILE_OFFICE_MAX_BYTES) {
+        return {
+          uri: input.uri,
+          retryTick: input.retryTick,
+          status: "error",
+          message: input.tooLargeMessage,
+        };
+      }
+      const buffer = await response.arrayBuffer();
+      if (buffer.byteLength > MOBILE_OFFICE_MAX_BYTES) {
+        return {
+          uri: input.uri,
+          retryTick: input.retryTick,
+          status: "error",
+          message: input.tooLargeMessage,
+        };
+      }
+      bytes = new Uint8Array(buffer);
+    }
+
+    const model = await parseMobileOfficePreview(input.name, bytes);
+    return {
+      uri: input.uri,
+      retryTick: input.retryTick,
+      status: "ready",
+      model,
+      bytes,
+    };
+  } catch (error) {
+    if (input.signal.aborted) return null;
+    return {
+      uri: input.uri,
+      retryTick: input.retryTick,
+      status: "error",
+      message: error instanceof Error ? error.message : input.previewFailedMessage,
+    };
+  }
+}
+
 export function MobileOfficeFilePreview(props: {
   readonly uri: string | null;
   readonly name: string;
@@ -98,88 +171,19 @@ export function MobileOfficeFilePreview(props: {
     let cancelled = false;
     const controller = new AbortController();
 
-    void (async () => {
-      try {
-        let bytes: Uint8Array;
-        if (isLocalUri(uri)) {
-          const localFile = new File(uri);
-          const localBytes = await localFile.bytes();
-          if (localBytes.byteLength > MOBILE_OFFICE_MAX_BYTES) {
-            if (!cancelled) {
-              setResult({
-                uri,
-                retryTick,
-                status: "error",
-                message: gt(
-                  "This file is over 15 MB. Open it in the system viewer to read in full.",
-                ),
-              });
-            }
-            return;
-          }
-          bytes = localBytes;
-        } else {
-          const response = await fetch(uri, { signal: controller.signal });
-          if (!response.ok) {
-            if (!cancelled) {
-              setResult({
-                uri,
-                retryTick,
-                status: "error",
-                message: gt("Could not load this Office document."),
-              });
-            }
-            return;
-          }
-          const contentLength = Number(response.headers.get("content-length"));
-          if (Number.isFinite(contentLength) && contentLength > MOBILE_OFFICE_MAX_BYTES) {
-            if (!cancelled) {
-              setResult({
-                uri,
-                retryTick,
-                status: "error",
-                message: gt(
-                  "This file is over 15 MB. Open it in the system viewer to read in full.",
-                ),
-              });
-            }
-            return;
-          }
-          const buffer = await response.arrayBuffer();
-          if (buffer.byteLength > MOBILE_OFFICE_MAX_BYTES) {
-            if (!cancelled) {
-              setResult({
-                uri,
-                retryTick,
-                status: "error",
-                message: gt(
-                  "This file is over 15 MB. Open it in the system viewer to read in full.",
-                ),
-              });
-            }
-            return;
-          }
-          bytes = new Uint8Array(buffer);
-        }
-
-        const model = await parseMobileOfficePreview(name, bytes);
-        if (!cancelled) {
-          setResult({ uri, retryTick, status: "ready", model, bytes });
-        }
-      } catch (error) {
-        if (!cancelled && !controller.signal.aborted) {
-          setResult({
-            uri,
-            retryTick,
-            status: "error",
-            message:
-              error instanceof Error
-                ? error.message
-                : gt("Could not preview this Office document."),
-          });
-        }
+    void loadMobileOfficeDocument({
+      uri,
+      name,
+      retryTick,
+      signal: controller.signal,
+      tooLargeMessage: gt("This file is over 15 MB. Open it in the system viewer to read in full."),
+      loadFailedMessage: gt("Could not load this Office document."),
+      previewFailedMessage: gt("Could not preview this Office document."),
+    }).then((next) => {
+      if (!cancelled && next !== null) {
+        setResult(next);
       }
-    })();
+    });
 
     return () => {
       cancelled = true;

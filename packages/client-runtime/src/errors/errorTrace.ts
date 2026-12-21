@@ -17,6 +17,7 @@ export function findErrorTraceId(error: unknown): string | null {
     const record = current as {
       readonly cause?: unknown;
       readonly errors?: unknown;
+      readonly relayError?: unknown;
       readonly traceId?: unknown;
     };
     if (typeof record.traceId === "string" && record.traceId.trim().length > 0) {
@@ -40,6 +41,9 @@ export function findErrorTraceId(error: unknown): string | null {
             break;
         }
       }
+    }
+    if ("relayError" in record) {
+      pending.push(record.relayError);
     }
     if ("cause" in record) {
       pending.push(record.cause);

@@ -1498,7 +1498,7 @@ it("keeps a workspace PDF open across URL renewals and reloads it when the file 
   const preview = (mutation: string) => (
     <WorkspaceBrowserPreview
       environmentId={EnvironmentId.make("test")}
-      threadRef={{ environmentId: EnvironmentId.make("test"), threadId: ThreadId.make("test") }}
+      threadRef={null}
       draft={false}
       workspaceRoot="/repo"
       absolutePath="/repo/planning.pdf"
@@ -1562,7 +1562,7 @@ it("loads an edited HTML file outside the workspace from a renewed URL", async (
   const preview = (mutation: string) => (
     <WorkspaceBrowserPreview
       environmentId={EnvironmentId.make("test")}
-      threadRef={{ environmentId: EnvironmentId.make("test"), threadId: ThreadId.make("test") }}
+      threadRef={null}
       draft={false}
       workspaceRoot="/repo"
       absolutePath="/tmp/report.html"

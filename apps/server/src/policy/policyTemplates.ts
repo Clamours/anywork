@@ -126,6 +126,12 @@ const policies = (): ReadonlyArray<Policy> => [
     toggle: "PreviewTunnel",
   },
   {
+    id: "ComputerUse",
+    title: "Allow computer use",
+    help: "Disabled stops agents from using desktop computer-use automation tools on this machine.\n\nEnabled or Not Configured leaves computer use available.",
+    toggle: "ComputerUse",
+  },
+  {
     id: "AllowedDrivers",
     title: "Allowed providers",
     help: "Only the checked providers may run. Threads on other providers stay, marked unavailable.\n\nDisabled or Not Configured: no restriction.",

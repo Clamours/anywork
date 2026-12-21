@@ -297,10 +297,21 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const samePath = (left: string, right: string) =>
+    path.resolve(left) === path.resolve(right)
+      ? Effect.succeed(true)
+      : Effect.all([
+          fileSystem.realPath(left).pipe(Effect.orElseSucceed(() => path.resolve(left))),
+          fileSystem.realPath(right).pipe(Effect.orElseSucceed(() => path.resolve(right))),
+        ]).pipe(Effect.map(([realLeft, realRight]) => realLeft === realRight));
+
   const isScratchRoot = (projectId: ProjectId, root: string) =>
     projects.getById(projectId).pipe(
-      Effect.map(
-        Option.exists((project) => path.resolve(project.workspaceRoot) === path.resolve(root)),
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.succeed(false),
+          onSome: (project) => samePath(project.workspaceRoot, root),
+        }),
       ),
       Effect.orElseSucceed(() => false),
     );

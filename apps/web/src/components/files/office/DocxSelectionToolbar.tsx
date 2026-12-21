@@ -413,16 +413,19 @@ export function DocxSelectionToolbar(props: DocxSelectionToolbarProps) {
   };
 
   const submitAiEdit = async (sendImmediately: boolean) => {
-    if (!props.onSubmitAiEdit || !trimmed || submitting) return;
+    const onSubmitAiEdit = props.onSubmitAiEdit;
+    if (!onSubmitAiEdit || !trimmed || submitting) return;
     setSubmitting(true);
-    try {
-      await props.onSubmitAiEdit(trimmed, { sendImmediately });
-      setValue("");
-      setExpanded(false);
-      notifyDismiss();
-    } finally {
-      setSubmitting(false);
-    }
+    await Promise.resolve()
+      .then(() => onSubmitAiEdit(trimmed, { sendImmediately }))
+      .then(() => {
+        setValue("");
+        setExpanded(false);
+        notifyDismiss();
+      })
+      .finally(() => {
+        setSubmitting(false);
+      });
   };
 
   const handleFormSubmit = (event: FormEvent) => {

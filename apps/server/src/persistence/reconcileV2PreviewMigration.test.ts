@@ -82,6 +82,14 @@ describe("V2 preview upgrade", () => {
         [100, "TurnStartReadIndexes"],
         [101, "DelegatedTaskReadIndexes"],
         [102, "ThreadItemCounts"],
+        [103, "ProjectionProjectsSpaceContext"],
+        [104, "ThreadFileChanges"],
+        [105, "Bots"],
+        [106, "BotWorkspaceAndAvatar"],
+        [107, "ClearThreadSettlementAndSnooze"],
+        [108, "BotRoutinesAndChannels"],
+        [109, "BackfillBotThreadOwnership"],
+        [110, "BotImChannels"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
@@ -207,6 +215,14 @@ describe("V2 preview upgrade", () => {
         [100, "TurnStartReadIndexes"],
         [101, "DelegatedTaskReadIndexes"],
         [102, "ThreadItemCounts"],
+        [103, "ProjectionProjectsSpaceContext"],
+        [104, "ThreadFileChanges"],
+        [105, "Bots"],
+        [106, "BotWorkspaceAndAvatar"],
+        [107, "ClearThreadSettlementAndSnooze"],
+        [108, "BotRoutinesAndChannels"],
+        [109, "BackfillBotThreadOwnership"],
+        [110, "BotImChannels"],
       ]);
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );

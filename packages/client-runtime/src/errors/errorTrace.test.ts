@@ -19,4 +19,17 @@ describe("findErrorTraceId", () => {
 
     expect(findErrorTraceId(cause)).toBe("trace-secondary");
   });
+
+  it("finds trace metadata nested under relayError", () => {
+    expect(
+      findErrorTraceId({
+        _tag: "ManagedRelayRequestFailedError",
+        relayError: {
+          code: "INVALID_REQUEST",
+          message: "Bad request",
+          traceId: "trace-relay-nested",
+        },
+      }),
+    ).toBe("trace-relay-nested");
+  });
 });

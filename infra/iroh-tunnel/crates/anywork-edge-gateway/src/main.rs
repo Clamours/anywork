@@ -395,7 +395,19 @@ async fn handle_client_connection(state: Arc<GatewayState>, mut tcp: TcpStream) 
                             write_simple_http_error(&mut tcp, 503, "Service Unavailable", "Environment is offline").await?;
                             return Ok(());
                         }
-                        maybe_hold_offline_webhook(&state, &route, &head, &buf[head.header_end..], &hook_id, &rewritten_path, &effective_delivery_id, tcp).await
+                        maybe_hold_offline_webhook(
+                            &state,
+                            &route,
+                            OfflineWebhookRequest {
+                                head: &head,
+                                already_read_body: &buf[head.header_end..],
+                                hook_id: &hook_id,
+                                rewritten_path: &rewritten_path,
+                                delivery_id: &effective_delivery_id,
+                            },
+                            tcp,
+                        )
+                        .await
                     }
                 },
                 Err(err) => {
@@ -405,7 +417,19 @@ async fn handle_client_connection(state: Arc<GatewayState>, mut tcp: TcpStream) 
                         write_simple_http_error(&mut tcp, 503, "Service Unavailable", "Environment is offline").await?;
                         return Ok(());
                     }
-                    maybe_hold_offline_webhook(&state, &route, &head, &buf[head.header_end..], &hook_id, &rewritten_path, &effective_delivery_id, tcp).await
+                    maybe_hold_offline_webhook(
+                        &state,
+                        &route,
+                        OfflineWebhookRequest {
+                            head: &head,
+                            already_read_body: &buf[head.header_end..],
+                            hook_id: &hook_id,
+                            rewritten_path: &rewritten_path,
+                            delivery_id: &effective_delivery_id,
+                        },
+                        tcp,
+                    )
+                    .await
                 }
             }
         }
@@ -462,16 +486,27 @@ async fn forward_over_iroh(
     Ok(())
 }
 
+struct OfflineWebhookRequest<'a> {
+    head: &'a ParsedHead,
+    already_read_body: &'a [u8],
+    hook_id: &'a str,
+    rewritten_path: &'a str,
+    delivery_id: &'a str,
+}
+
 async fn maybe_hold_offline_webhook(
     state: &GatewayState,
     route: &GatewayRouteRecord,
-    head: &ParsedHead,
-    already_read_body: &[u8],
-    hook_id: &str,
-    rewritten_path: &str,
-    delivery_id: &str,
+    request: OfflineWebhookRequest<'_>,
     mut tcp: TcpStream,
 ) -> Result<()> {
+    let OfflineWebhookRequest {
+        head,
+        already_read_body,
+        hook_id,
+        rewritten_path,
+        delivery_id,
+    } = request;
     if !route.hold_webhooks_while_offline {
         write_simple_http_error(&mut tcp, 503, "Service Unavailable", "Environment is offline").await?;
         return Ok(());
@@ -593,11 +628,11 @@ async fn dial_gateway_peer(state: &GatewayState, route: &GatewayRouteRecord) -> 
 }
 
 async fn evict_conn(state: &GatewayState, raw_peer_id: &str) {
-    if let Ok(peer_id) = EndpointId::from_str(raw_peer_id.trim()) {
-        if let Some(slot) = state.conn_pool.get(&peer_id).await {
-            let mut guard = slot.lock().await;
-            *guard = None;
-        }
+    if let Ok(peer_id) = EndpointId::from_str(raw_peer_id.trim())
+        && let Some(slot) = state.conn_pool.get(&peer_id).await
+    {
+        let mut guard = slot.lock().await;
+        *guard = None;
     }
 }
 

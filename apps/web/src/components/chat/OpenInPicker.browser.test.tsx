@@ -73,7 +73,7 @@ import {
 
 const primary = EnvironmentId.make("primary");
 const selected = EnvironmentId.make("selected");
-const editors: readonly EditorId[] = ["vscode"];
+const editors: readonly EditorId[] = ["file-manager"];
 
 async function setup() {
   state.allowed.clear();
@@ -123,7 +123,7 @@ async function setup() {
     return element!;
   }
 
-  const primaryButton = () => byLabel("Open file in preferred editor");
+  const primaryButton = () => byLabel("Open in Files");
   const menuItems = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
 
   async function click(element: HTMLElement) {
@@ -170,7 +170,7 @@ async function setup() {
 describe("host editor access", () => {
   it("uses the selected grant for both the button and a retained shortcut", async () => {
     await using fixture = await setup();
-    const { renderPicker, byLabel, primaryButton, click, pressOpenFavorite } = fixture;
+    const { renderPicker, primaryButton, click, pressOpenFavorite } = fixture;
     state.allowed.add(selected);
     await renderPicker();
     // Revoke without rerendering to exercise execution-time grant checks.
@@ -184,7 +184,6 @@ describe("host editor access", () => {
 
     await renderPicker();
     expect(primaryButton().disabled).toBe(true);
-    expect(byLabel("Choose editor").disabled).toBe(true);
     expect((await pressOpenFavorite()).defaultPrevented).toBe(false);
   });
 });
@@ -194,6 +193,7 @@ describe("remote editor links", () => {
     await using fixture = await setup();
     const { screen, pressOpenFavorite, FavoriteEditorFallback } = fixture;
     state.remote = { mode: "remote-links", host: { kind: "ssh-alias", host: "sol" } };
+    state.clientEditors = ["vscode"];
     // A successful open would announce on a real timer that fires in the next test.
     state.openUrl.mockResolvedValueOnce(false);
     await act(async () => screen.rerender(<FavoriteEditorFallback />));
@@ -203,22 +203,15 @@ describe("remote editor links", () => {
     expect(state.run).not.toHaveBeenCalled();
   });
 
-  it("explains why a phone or tablet browser has no editor to open", async () => {
+  it("hides the picker and ignores the shortcut when no remote file-manager option exists", async () => {
     await using fixture = await setup();
-    const { renderPicker, byLabel, primaryButton, menuItems, click, pressOpenFavorite } = fixture;
+    const { renderPicker, pressOpenFavorite } = fixture;
     state.remote = { mode: "remote-links", host: { kind: "ssh-alias", host: "sol" } };
     state.clientEditors = [];
     await renderPicker();
 
-    expect(primaryButton().disabled).toBe(true);
+    expect(document.querySelector('[aria-label^="Open"]')).toBeNull();
     expect((await pressOpenFavorite()).defaultPrevented).toBe(false);
-    await click(byLabel("Choose editor"));
-    await vi.waitFor(() =>
-      expect(menuItems().map((item) => item.textContent)).toEqual([
-        "Open from a computer to edit on Test host",
-      ]),
-    );
-    expect(menuItems()[0]!.getAttribute("aria-disabled")).toBe("true");
     expect(state.openUrl).not.toHaveBeenCalled();
   });
 });
@@ -244,7 +237,7 @@ describe("open in editor announcement", () => {
     await pressOpenFavorite();
     expect(await spoken()).toBe("");
     await pressOpenFavorite();
-    expect(await spoken()).toBe("Opened in VS Code");
+    expect(await spoken()).toBe("Opened in Files");
 
     for (const region of regions()) region.textContent = "";
     await act(async () => screen.rerender(<FavoriteEditorFallback />));
@@ -252,6 +245,6 @@ describe("open in editor announcement", () => {
     await pressOpenFavorite();
     expect(await spoken()).toBe("");
     await pressOpenFavorite();
-    expect(await spoken()).toBe("Opened in VS Code");
+    expect(await spoken()).toBe("Opened in Files");
   });
 });

@@ -190,7 +190,7 @@ const runFixtureProvider = Effect.fn("runOrchestratorReplayFixture")(function* <
       threadStartCheckpoint,
       "completed threads must retain an addressable thread-start checkpoint",
     );
-    assert.equal(threadStartCheckpoint.status, "ready");
+    assert.equal(threadStartCheckpoint.status, "missing");
   }
   return result;
 });

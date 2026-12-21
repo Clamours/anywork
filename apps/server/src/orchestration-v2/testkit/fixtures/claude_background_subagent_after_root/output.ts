@@ -98,7 +98,7 @@ export function assertClaudeBackgroundSubagentAfterRootOutput(
   }
   const continuationStartIndex = result.domainEvents.findIndex(
     (event) =>
-      event.type === "run.updated" &&
+      (event.type === "run.created" || event.type === "run.updated") &&
       event.payload.id === projection.runs[1]?.id &&
       event.payload.status === "starting",
   );

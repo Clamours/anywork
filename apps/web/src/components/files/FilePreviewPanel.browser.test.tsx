@@ -12,7 +12,7 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import { StrictMode, type ReactNode } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { cdp, userEvent } from "vite-plus/test/browser";
+import { cdp, page, userEvent } from "vite-plus/test/browser";
 import { act, fakeTimers, render } from "../../../test/render";
 import { __setClientSettingsForTests, persistClientSettingsPatch } from "~/hooks/useSettings";
 import appCss from "~/index.css?inline";
@@ -805,7 +805,9 @@ describe("direct-editable Markdown document", () => {
     const editor = screen.container.querySelector<HTMLElement>('[data-markdown-editor="true"]')!;
     expect(editor).not.toBeNull();
     expect(editor.getAttribute("contenteditable")).toBe("true");
-    await expect.element(screen.getByTestId("markdown-document-footer")).toHaveTextContent("chars");
+    await expect
+      .element(screen.getByTestId("markdown-document-footer"))
+      .toMatchTextContent(/chars/);
 
     await userEvent.click(screen.getByText("Calm walk by the river."));
     await userEvent.keyboard("!");
@@ -833,11 +835,11 @@ describe("direct-editable Markdown document", () => {
       isMacPlatform(navigator.platform) ? "{Meta>}a{/Meta}" : "{Control>}a{/Control}",
     );
 
-    await expect.element(screen.getByTestId("markdown-bubble-toolbar")).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "AI Edit" })).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "Bold" })).toBeVisible();
-    await expect.element(screen.getByRole("button", { name: "Underline" })).toBeVisible();
-    await expect.element(screen.getByTestId("markdown-document-footer")).toHaveTextContent("/");
+    await expect.element(page.getByTestId("markdown-bubble-toolbar")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "AI Edit" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Bold" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Underline" })).toBeVisible();
+    await expect.element(screen.getByTestId("markdown-document-footer")).toMatchTextContent(/\//);
   });
 
   it("renders, live-toggles, and edits LaTeX math in the Markdown canvas without losing TeX source", async () => {

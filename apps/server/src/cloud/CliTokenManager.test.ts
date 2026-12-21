@@ -87,8 +87,15 @@ const layerDeviceFlow = (server: DeviceFlowServer) =>
       Effect.suspend(() => {
         const body =
           request.body._tag === "Uint8Array" ? new TextDecoder().decode(request.body.body) : "";
-        server.requests.push({ url: request.url, params: new URLSearchParams(body) });
-        const reply = request.url.endsWith("/oauth/device_authorization")
+        const params = body.trim().startsWith("{")
+          ? new URLSearchParams(
+              Object.entries(JSON.parse(body) as Record<string, string>).map(
+                ([key, value]): [string, string] => [key, String(value)],
+              ),
+            )
+          : new URLSearchParams(body);
+        server.requests.push({ url: request.url, params });
+        const reply = request.url.endsWith("/api/auth/device/code")
           ? { status: 200, body: DEVICE_AUTHORIZATION_BODY }
           : ((server.tokenReplies.length > 1
               ? server.tokenReplies.shift()
@@ -108,7 +115,7 @@ const layerDeviceFlow = (server: DeviceFlowServer) =>
   );
 
 const tokenRequests = (requests: ReadonlyArray<RecordedTokenRequest>) =>
-  requests.filter((request) => request.url.endsWith("/oauth/token"));
+  requests.filter((request) => request.url.endsWith("/api/auth/device/token"));
 
 const expiredStoredToken = new TextEncoder().encode(
   JSON.stringify({ accessToken: "expired", refreshToken: "refresh-token-1", expiresAtEpochMs: 0 }),
@@ -287,14 +294,14 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         assert.equal(identity, "theo@example.test");
 
         const authorization = server.requests[0]!;
-        assert.equal(authorization.url, "https://clerk.example.test/oauth/device_authorization");
+        assert.equal(authorization.url, "https://api.connect.anywork.im/api/auth/device/code");
         assert.equal(authorization.params.get("client_id"), "oauth_client_test");
         assert.equal(authorization.params.get("scope"), "openid profile email offline_access");
 
         const polls = tokenRequests(server.requests);
         assert.lengthOf(polls, 2);
         for (const poll of polls) {
-          assert.equal(poll.url, "https://clerk.example.test/oauth/token");
+          assert.equal(poll.url, "https://api.connect.anywork.im/api/auth/device/token");
           assert.equal(
             poll.params.get("grant_type"),
             "urn:ietf:params:oauth:grant-type:device_code",

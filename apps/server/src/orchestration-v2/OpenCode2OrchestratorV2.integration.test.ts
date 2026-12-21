@@ -66,7 +66,10 @@ const mcpRules = (name: string, allowExternal = true) => [
   { action: `t3-code-thread_${name}_*`, resource: "*", effect: "allow" },
   ...(allowExternal
     ? []
-    : [{ action: `t3-code-thread_${name}_ext__*`, resource: "*", effect: "ask" }]),
+    : [
+        { action: `t3-code-thread_${name}_ext__*`, resource: "*", effect: "ask" },
+        { action: `t3-code-thread_${name}_tool_call`, resource: "*", effect: "ask" },
+      ]),
 ];
 const FULL_ACCESS = [{ action: "*", resource: "*", effect: "allow" }];
 

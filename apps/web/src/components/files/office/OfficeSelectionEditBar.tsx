@@ -122,14 +122,16 @@ export function OfficeSelectionEditBar(props: OfficeSelectionEditBarProps) {
   const submit = async (sendImmediately: boolean) => {
     if (!trimmed || submitting) return;
     setSubmitting(true);
-    try {
-      await props.onSubmit(trimmed, { sendImmediately });
-      setValue("");
-      setExpandedState(false);
-      notifyDismiss();
-    } finally {
-      setSubmitting(false);
-    }
+    await Promise.resolve()
+      .then(() => props.onSubmit(trimmed, { sendImmediately }))
+      .then(() => {
+        setValue("");
+        setExpandedState(false);
+        notifyDismiss();
+      })
+      .finally(() => {
+        setSubmitting(false);
+      });
   };
 
   const handleFormSubmit = (event: FormEvent) => {

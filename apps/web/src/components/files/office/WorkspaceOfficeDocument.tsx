@@ -72,6 +72,21 @@ const OfficeFilePreview = lazy(() =>
   import("../OfficeFilePreview").then((module) => ({ default: module.OfficeFilePreview })),
 );
 
+async function fetchOfficeDocumentBytes(
+  targetUrl: string | null,
+  missingUrlMessage: string,
+  loadFailedMessage: string,
+): Promise<Uint8Array> {
+  if (!targetUrl) {
+    throw new Error(missingUrlMessage);
+  }
+  const response = await fetch(targetUrl, { cache: "no-store" });
+  if (!response.ok) {
+    throw new Error(loadFailedMessage);
+  }
+  return new Uint8Array(await response.arrayBuffer());
+}
+
 function officeHostDisplayName(hostApp: OfficeHostApp, gt: ReturnType<typeof useGT>): string {
   switch (hostApp) {
     case "word":
@@ -477,43 +492,37 @@ export function WorkspaceOfficeDocument(props: WorkspaceOfficeDocumentProps) {
     setDownloadingCopy(true);
     try {
       const handle = editorHandleRef.current;
-      if (handle && saveSnapshot.dirty) {
-        const bytes = await handle.exportBytes();
-        if (bytes) {
-          downloadOfficeBytes(bytes, props.name, OFFICE_MIME_BY_KIND[props.kind]);
-          toastManager.add({
-            type: "success",
-            title: gt("Downloaded copy"),
-            description: props.name,
-          });
-          return;
-        }
+      const dirtyBytes = handle && saveSnapshot.dirty ? await handle.exportBytes() : null;
+      if (dirtyBytes) {
+        downloadOfficeBytes(dirtyBytes, props.name, OFFICE_MIME_BY_KIND[props.kind]);
+        toastManager.add({
+          type: "success",
+          title: gt("Downloaded copy"),
+          description: props.name,
+        });
+      } else {
+        const targetUrl =
+          (assetUrl._tag === "Success" ? assetUrl.url : null) ?? (await refreshAssetUrl());
+        const bytes = await fetchOfficeDocumentBytes(
+          targetUrl,
+          gt("Reconnect to the environment and try again."),
+          gt("The file could not be loaded. Try again."),
+        );
+        downloadOfficeBytes(bytes, props.name, OFFICE_MIME_BY_KIND[props.kind]);
+        toastManager.add({
+          type: "success",
+          title: gt("Downloaded copy"),
+          description: props.name,
+        });
       }
-      const targetUrl =
-        (assetUrl._tag === "Success" ? assetUrl.url : null) ?? (await refreshAssetUrl());
-      if (!targetUrl) {
-        throw new Error(gt("Reconnect to the environment and try again."));
-      }
-      const response = await fetch(targetUrl, { cache: "no-store" });
-      if (!response.ok) {
-        throw new Error(gt("The file could not be loaded. Try again."));
-      }
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      downloadOfficeBytes(bytes, props.name, OFFICE_MIME_BY_KIND[props.kind]);
-      toastManager.add({
-        type: "success",
-        title: gt("Downloaded copy"),
-        description: props.name,
-      });
     } catch (cause: unknown) {
       toastManager.add({
         type: "error",
         title: gt("Could not download copy"),
         description: thrownErrorMessage(cause, m) ?? gt("Try again."),
       });
-    } finally {
-      setDownloadingCopy(false);
     }
+    setDownloadingCopy(false);
   });
 
   const activeSrc = activeSrcState?.src ?? null;

@@ -1426,15 +1426,22 @@ describe("MessagesTimeline output reveal", () => {
 
     await using _screen = await renderTimeline(entries, {
       routeThreadKey: `${ENVIRONMENT_ID}:thread-output`,
-      turnDiffSummaries: [
+      threadContentChanges: [
         {
-          runId: targetRunId,
-          checkpointTurnCount: 1,
-          checkpointRef: "refs/t3/checkpoints/test" as never,
-          status: "ready",
-          completedAt: CREATED_AT,
-          assistantMessageId: targetMsgId,
-          files: [{ path: "outputs/ppt_expanded.pptx", kind: "added", additions: 0, deletions: 0 }],
+          id: "change-ppt-expanded" as never,
+          scope: "workspace",
+          source: "file_change",
+          title: "ppt_expanded.pptx",
+          workspaceRelativePath: "outputs/ppt_expanded.pptx",
+          localPath: null,
+          additions: 0,
+          deletions: 0,
+          sizeBytes: 0,
+          updatedAt: CREATED_AT,
+          latestRunId: targetRunId,
+          latestEntryId: targetMsgId,
+          sourceThreadId: threadRef.threadId,
+          runIds: [targetRunId],
         },
       ],
       outputRevealRequest,

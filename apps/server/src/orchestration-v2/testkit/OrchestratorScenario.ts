@@ -259,6 +259,7 @@ export function runOrchestratorV2Scenario(
   options: {
     readonly replayGate?: ProviderReplayGate;
     readonly afterSteps?: Effect.Effect<void>;
+    readonly hasActiveBackgroundConsumption?: (threadId: ThreadId) => Effect.Effect<boolean>;
   } = {},
 ): Effect.Effect<
   OrchestratorV2ScenarioResult,
@@ -379,7 +380,11 @@ export function runOrchestratorV2Scenario(
       > =>
         Effect.gen(function* () {
           const pending = (yield* orchestrator.getThreadShell(threadId))?.pendingBackgroundTasks;
-          if ((pending?.length ?? 0) === 0) {
+          const activeBackground =
+            options.hasActiveBackgroundConsumption === undefined
+              ? false
+              : yield* options.hasActiveBackgroundConsumption(threadId);
+          if ((pending?.length ?? 0) === 0 && !activeBackground) {
             return;
           }
           if (scenarioWaitExhausted(attemptsRemaining, deadlineAt)) {

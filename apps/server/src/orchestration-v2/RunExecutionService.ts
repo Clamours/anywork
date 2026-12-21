@@ -1135,10 +1135,12 @@ export const layer: Layer.Layer<
           attemptId: input.attempt.id,
           providerThreadId: input.providerThread.id,
         };
+        const subscribeEvents =
+          input.session.subscribeIngestionEvents ?? input.session.subscribeEvents;
         const eventSubscription =
-          input.session.subscribeEvents === undefined
+          subscribeEvents === undefined
             ? { events: input.session.events, close: Effect.void }
-            : yield* input.session.subscribeEvents;
+            : yield* subscribeEvents;
         const inheritedBackgroundTurnItems = yield* (
           input.loadInheritedBackgroundTurnItems?.() ?? Effect.succeed([])
         ).pipe(
@@ -1893,7 +1895,9 @@ export const layer: Layer.Layer<
                 ? flushIdleAssistantText(event.at)
                 : Effect.gen(function* () {
                     yield* ingestEvent(yield* routeEvent(event));
-                  }),
+                  }).pipe(
+                    Effect.ensuring(Effect.sync(() => eventSubscription.acknowledgeEvent?.(event))),
+                  ),
             Effect.gen(function* () {
               if (yield* agentTurnsSettled) yield* endPreviewActivity;
               return yield* shouldStopProviderEventIngestion;

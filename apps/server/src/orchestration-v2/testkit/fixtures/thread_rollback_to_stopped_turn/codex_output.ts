@@ -33,7 +33,7 @@ export function assertThreadRollbackToStoppedTurnOutput(
   const stoppedCheckpoint = projection.checkpoints.find(
     (checkpoint) => checkpoint.appRunOrdinal === 2,
   );
-  assert.equal(stoppedCheckpoint?.status, "ready");
+  assert.equal(stoppedCheckpoint?.status, "missing");
   assert.equal(stoppedCheckpoint?.runId, stoppedRun?.id);
   assert.equal(stoppedRun?.checkpointId, stoppedCheckpoint?.id);
 

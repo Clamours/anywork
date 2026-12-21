@@ -59,6 +59,11 @@ export const liveThreadShell = (
 
 export const liveThreadsLayer = Layer.mock(ThreadManagement.ThreadManagementService)({
   getThreadShell: (threadId) => Effect.succeed(liveThreadShell(threadId)),
+  getThreadRecords: ((threadId: ThreadId) =>
+    Effect.succeed(
+      idleThreadProjection(liveThreadShell(threadId)),
+    )) as ThreadManagement.ThreadManagementService["Service"]["getThreadRecords"],
+  dispatch: () => Effect.succeed({ sequence: 0, storedEvents: [] }),
 });
 
 export const idleThreadProjection = (

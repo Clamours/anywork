@@ -247,7 +247,7 @@ describe("DesktopPreReadyPlatform", () => {
         const entry = writeFileSyncMock.mock.calls.find(
           ([path]) => path === "/xdg/applications/im.anywork.desktop.desktop",
         )?.[1];
-        assert.include(entry, 'Exec="/opt/AnyWork/anywork" %U');
+        assert.include(entry, "Exec=/opt/AnyWork/anywork %U");
       }),
     ).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())));
   });

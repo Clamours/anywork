@@ -6,6 +6,7 @@ import { cn } from "../../lib/utils";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
 import { SettingsGroup } from "../settings/SettingsGroup";
 import { Button } from "../ui/button";
+import { Card, type CardVariant } from "../ui/card";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import {
   Menu,
@@ -79,7 +80,9 @@ export function WorkPageIntro(props: {
   return (
     <div className={cn("flex flex-wrap items-start justify-between gap-4", props.className)}>
       <div className="min-w-0 space-y-1">
-        <h1 className="text-2xl font-medium tracking-tight text-foreground">{props.title}</h1>
+        <h1 className="text-xl font-semibold tracking-tight text-foreground sm:text-2xl">
+          {props.title}
+        </h1>
         {props.description ? (
           <p className="max-w-2xl text-sm text-muted-foreground">{props.description}</p>
         ) : null}
@@ -253,7 +256,7 @@ export function WorkSection(props: {
         )}
       >
         <div className="flex min-w-0 items-center gap-1.5">
-          <h2 className="flex min-h-7 items-center gap-2 text-sm font-medium text-foreground">
+          <h2 className="flex min-h-7 items-center gap-2 text-sm font-semibold text-foreground">
             {props.title}
           </h2>
           {props.titleAction}
@@ -270,5 +273,147 @@ export function WorkSection(props: {
         props.children
       )}
     </section>
+  );
+}
+
+/** Full-width bottom-bordered bar hosting underline page Tabs on the left and filters on the right. */
+export function WorkTabsBar(props: {
+  readonly tabs: ReactNode;
+  readonly actions?: ReactNode;
+  readonly className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex flex-wrap items-end justify-between gap-3 border-b border-border/70",
+        props.className,
+      )}
+    >
+      <div className="-mb-px flex min-w-0 items-center">{props.tabs}</div>
+      {props.actions ? (
+        <div className="flex flex-wrap items-center gap-2 pb-2">{props.actions}</div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Compact recessed strip for section-level policy toggles, visually distinct from resource cards. */
+export function WorkSettingStrip(props: {
+  readonly icon?: ReactNode;
+  readonly title: ReactNode;
+  readonly description?: ReactNode;
+  readonly control: ReactNode;
+  readonly className?: string;
+}) {
+  return (
+    <Card variant="subtle" padding="sm" className={props.className}>
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex min-w-0 items-start gap-2.5">
+          {props.icon ? (
+            <span
+              aria-hidden
+              className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-muted-foreground"
+            >
+              {props.icon}
+            </span>
+          ) : null}
+          <div className="min-w-0 space-y-0.5">
+            <div className="text-xs font-medium text-foreground">{props.title}</div>
+            {props.description ? (
+              <p className="text-xs text-muted-foreground">{props.description}</p>
+            ) : null}
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">{props.control}</div>
+      </div>
+    </Card>
+  );
+}
+
+/** Shared horizontal card/row anatomy for Connectors, Marketplace entries, and Skills. */
+export function WorkResourceCard(props: {
+  readonly variant?: CardVariant;
+  readonly icon: ReactNode;
+  readonly title: ReactNode;
+  readonly badges?: ReactNode;
+  readonly description?: ReactNode;
+  readonly secondaryDescription?: ReactNode;
+  readonly trailing?: ReactNode;
+  readonly actions?: ReactNode;
+  readonly onSelect?: () => void;
+  readonly className?: string;
+}) {
+  const { variant = "default" } = props;
+  const content = (
+    <>
+      {props.icon}
+      <div className="min-w-0 flex-1 space-y-0.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="truncate text-sm font-medium text-foreground">{props.title}</span>
+          {props.badges}
+        </div>
+        {props.description ? (
+          <p className="truncate text-xs text-muted-foreground">{props.description}</p>
+        ) : null}
+        {props.secondaryDescription ? (
+          <p className="truncate font-mono text-2xs text-muted-foreground/75">
+            {props.secondaryDescription}
+          </p>
+        ) : null}
+      </div>
+      {props.trailing}
+    </>
+  );
+
+  if (props.onSelect && !props.actions) {
+    return (
+      <Card
+        variant={variant}
+        padding="sm"
+        interactive
+        render={<button type="button" onClick={props.onSelect} />}
+        className={cn("group min-w-0", props.className)}
+      >
+        <div className="flex min-w-0 items-center gap-3">{content}</div>
+      </Card>
+    );
+  }
+
+  if (props.onSelect) {
+    return (
+      <Card
+        variant={variant}
+        padding="none"
+        interactive
+        className={cn("group min-w-0", props.className)}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={props.onSelect}
+            className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl py-2.5 ps-3 pe-1 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            {content}
+          </button>
+          <div className="flex shrink-0 items-center gap-1.5 pe-3">{props.actions}</div>
+        </div>
+      </Card>
+    );
+  }
+
+  return (
+    <Card
+      variant={variant}
+      padding="sm"
+      interactive
+      className={cn("group min-w-0", props.className)}
+    >
+      <div className="flex min-w-0 items-center gap-3">
+        {content}
+        {props.actions ? (
+          <div className="flex shrink-0 items-center gap-1.5">{props.actions}</div>
+        ) : null}
+      </div>
+    </Card>
   );
 }

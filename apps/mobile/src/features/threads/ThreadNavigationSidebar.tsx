@@ -35,9 +35,9 @@ import {
   botPrimaryThreadKeysAtom,
   hiddenBotWorkspaceProjectKeysAtom,
   refreshEnvironmentBots,
-  useMobileActiveBots,
   type MobileActiveBotItem,
 } from "../../state/bots";
+import { useMobileActiveBots } from "../../state/use-bots";
 import { useProjects } from "../../state/entities";
 import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -97,7 +97,7 @@ import { useThreadRowProviderInstanceResolver } from "./thread-provider-instance
 import type { ThreadPrPresentation } from "../../state/thread-pr-presentation";
 import { ThreadPrDemandProvider } from "../../state/thread-pr-demand";
 import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
-import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
+import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 
 interface ThreadNavigationSidebarProps {

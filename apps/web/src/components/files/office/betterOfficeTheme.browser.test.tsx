@@ -659,8 +659,8 @@ describe("OfficeSelectionEditBar", () => {
         cancelable: true,
       }),
     );
-    expect(onSubmit).toHaveBeenCalledWith("Rename title only", { sendImmediately: true });
     await vi.waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith("Rename title only", { sendImmediately: true });
       expect(onDismiss).toHaveBeenCalledTimes(1);
     });
   });

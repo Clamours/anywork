@@ -173,6 +173,49 @@ interface UploadProgressState {
   readonly totalChunks: number;
 }
 
+async function uploadAllArchiveChunks(input: {
+  readonly file: File;
+  readonly httpBaseUrl: string;
+  readonly uploadBaseRelativeUrl: string;
+  readonly chunkBytes: number;
+  readonly totalChunks: number;
+  readonly signal: AbortSignal;
+  readonly missingChunkUrlMessage: string;
+  readonly onProgress: (progress: UploadProgressState) => void;
+}): Promise<{ readonly ok: true } | { readonly ok: false; readonly error: unknown }> {
+  try {
+    for (let chunkIndex = 0; chunkIndex < input.totalChunks; chunkIndex += 1) {
+      const start = chunkIndex * input.chunkBytes;
+      const end = Math.min(input.file.size, start + input.chunkBytes);
+      const chunk = input.file.slice(start, end);
+      const chunkUrl = resolveAssetUrl(
+        input.httpBaseUrl,
+        `${input.uploadBaseRelativeUrl}/${chunkIndex}`,
+      );
+      if (!chunkUrl) {
+        throw new Error(input.missingChunkUrlMessage);
+      }
+      await uploadArchiveChunk({
+        url: chunkUrl,
+        chunk,
+        signal: input.signal,
+        onProgress: (loaded) => {
+          input.onProgress({
+            fileName: input.file.name,
+            totalBytes: input.file.size,
+            uploadedBytes: Math.min(input.file.size, start + loaded),
+            chunkIndex: chunkIndex + 1,
+            totalChunks: input.totalChunks,
+          });
+        },
+      });
+    }
+    return { ok: true };
+  } catch (error) {
+    return { ok: false, error };
+  }
+}
+
 function DataMigrationEnvironmentView({
   environmentId,
   environmentLabel,
@@ -464,43 +507,25 @@ function DataMigrationEnvironmentView({
     }
 
     const { uploadId, chunkBytes, totalChunks, uploadBaseRelativeUrl } = initResult.value;
-    try {
-      for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex += 1) {
-        const start = chunkIndex * chunkBytes;
-        const end = Math.min(file.size, start + chunkBytes);
-        const chunk = file.slice(start, end);
-        const chunkUrl = resolveAssetUrl(
-          connection.httpBaseUrl,
-          `${uploadBaseRelativeUrl}/${chunkIndex}`,
-        );
-        if (!chunkUrl) {
-          throw new Error(gt("Could not resolve chunk upload URL for this environment."));
-        }
-        await uploadArchiveChunk({
-          url: chunkUrl,
-          chunk,
-          signal: controller.signal,
-          onProgress: (loaded) => {
-            setUploadProgress({
-              fileName: file.name,
-              totalBytes: file.size,
-              uploadedBytes: Math.min(file.size, start + loaded),
-              chunkIndex: chunkIndex + 1,
-              totalChunks,
-            });
-          },
-        });
-      }
-    } catch (error) {
+    const uploadResult = await uploadAllArchiveChunks({
+      file,
+      httpBaseUrl: connection.httpBaseUrl,
+      uploadBaseRelativeUrl,
+      chunkBytes,
+      totalChunks,
+      signal: controller.signal,
+      missingChunkUrlMessage: gt("Could not resolve chunk upload URL for this environment."),
+      onProgress: setUploadProgress,
+    });
+    if (uploadAbortRef.current === controller) {
+      uploadAbortRef.current = null;
+    }
+    if (!uploadResult.ok) {
       setUploadProgress(null);
       if (!controller.signal.aborted) {
-        setImportError(formatError(error, messages));
+        setImportError(formatError(uploadResult.error, messages));
       }
       return;
-    } finally {
-      if (uploadAbortRef.current === controller) {
-        uploadAbortRef.current = null;
-      }
     }
 
     setUploadProgress(null);

@@ -308,9 +308,12 @@ describe("mobile themes", () => {
       expect(
         contrastRatio(variables["--color-user-bubble-skill-foreground"], bubble),
       ).toBeGreaterThanOrEqual(4.5);
-      expect(variables["--color-user-bubble-skill-foreground"]).not.toBe(
-        variables["--color-user-bubble-foreground"],
-      );
+      const colors = appearance === "dark" ? T3_CODE_DARK_THEME_COLORS : T3_CODE_LIGHT_THEME_COLORS;
+      if (colors.messageAction !== colors.messageForeground) {
+        expect(variables["--color-user-bubble-skill-foreground"]).not.toBe(
+          variables["--color-user-bubble-foreground"],
+        );
+      }
       const fenceSurface = compositeOver(variables["--color-md-user-fence-bg"], bubble);
       expect(fenceSurface).not.toBe(bubble);
       expect(

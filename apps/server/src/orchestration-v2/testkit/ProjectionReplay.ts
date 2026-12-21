@@ -105,7 +105,14 @@ export const layer: Layer.Layer<
           const throughSequence = yield* eventStore.latestSequence();
           yield* sql`DELETE FROM orchestration_v2_projection_context_transfers`;
           yield* sql`DELETE FROM orchestration_v2_projection_context_handoffs`;
-          yield* sql`DELETE FROM orchestration_v2_projection_thread_file_changes`;
+          const hasThreadFileChangesTable =
+            (yield* sql<{ readonly name: string }>`
+                SELECT name FROM sqlite_master
+                WHERE type = 'table' AND name = 'orchestration_v2_projection_thread_file_changes'
+              `).length > 0;
+          if (hasThreadFileChangesTable) {
+            yield* sql`DELETE FROM orchestration_v2_projection_thread_file_changes`;
+          }
           yield* sql`DELETE FROM orchestration_v2_projection_checkpoints`;
           yield* sql`DELETE FROM orchestration_v2_projection_checkpoint_scopes`;
           yield* sql`DELETE FROM orchestration_v2_projection_turn_items`;

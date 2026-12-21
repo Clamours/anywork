@@ -25,6 +25,7 @@ import { pluginsEnvironment } from "../../state/plugins";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Card } from "../ui/card";
 import {
   Dialog,
   DialogDescription,
@@ -36,11 +37,13 @@ import {
 } from "../ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
 import { Input } from "../ui/input";
+import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
+import { Tabs, TabsList, TabsTab } from "../ui/tabs";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
-import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { WorkSettingStrip } from "./WorkPageChrome";
 
 export interface CustomizeSpaceOption {
   readonly routeProjectKey: string;
@@ -156,28 +159,29 @@ export function ImportPluginPackageDialog(props: {
         </DialogHeader>
         <DialogPanel>
           <div className="flex flex-col gap-3.5">
-            <ToggleGroup
-              value={[importKind]}
+            <Tabs
+              value={importKind}
               onValueChange={(next) => {
-                const first = next[0];
-                if (first === "git" || first === "manifest") setImportKind(first);
+                if (next === "git" || next === "manifest") setImportKind(next);
               }}
             >
-              <Toggle value="git">
-                <GitBranchIcon className="size-3.5" aria-hidden />
-                <T>Git repository</T>
-              </Toggle>
-              <Toggle value="manifest">
-                <PackageIcon className="size-3.5" aria-hidden />
-                <T>JSON bundle</T>
-              </Toggle>
-            </ToggleGroup>
+              <TabsList variant="default" size="sm">
+                <TabsTab value="git">
+                  <GitBranchIcon className="size-3.5" aria-hidden />
+                  <T>Git repository</T>
+                </TabsTab>
+                <TabsTab value="manifest">
+                  <PackageIcon className="size-3.5" aria-hidden />
+                  <T>JSON bundle</T>
+                </TabsTab>
+              </TabsList>
+            </Tabs>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-medium text-foreground">
+                <Label>
                   <T>Scope</T>
-                </label>
+                </Label>
                 <Select
                   value={importScope}
                   onValueChange={(value) => {
@@ -202,9 +206,9 @@ export function ImportPluginPackageDialog(props: {
 
               {importScope === "space" && spaces.length > 0 ? (
                 <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-foreground">
+                  <Label>
                     <T>Project</T>
-                  </label>
+                  </Label>
                   <Select
                     value={selectedSpace?.routeProjectKey ?? ""}
                     onValueChange={(value) => {
@@ -229,9 +233,9 @@ export function ImportPluginPackageDialog(props: {
             {importKind === "git" ? (
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div className="flex flex-col gap-1.5 sm:col-span-2">
-                  <label className="text-xs font-medium text-foreground">
+                  <Label>
                     <T>Repository URL</T>
-                  </label>
+                  </Label>
                   <Input
                     size="sm"
                     value={importGitUrl}
@@ -240,9 +244,9 @@ export function ImportPluginPackageDialog(props: {
                   />
                 </div>
                 <div className="flex flex-col gap-1.5">
-                  <label className="text-xs font-medium text-foreground">
+                  <Label>
                     <T>Branch / tag</T>
-                  </label>
+                  </Label>
                   <Input
                     size="sm"
                     value={importGitRef}
@@ -253,9 +257,9 @@ export function ImportPluginPackageDialog(props: {
               </div>
             ) : (
               <div className="flex flex-col gap-1.5">
-                <label className="text-xs font-medium text-foreground">
+                <Label>
                   <T>Package manifest JSON</T>
-                </label>
+                </Label>
                 <Textarea
                   rows={6}
                   value={importManifestJson}
@@ -265,21 +269,17 @@ export function ImportPluginPackageDialog(props: {
               </div>
             )}
 
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-border/55 bg-card/70 px-3 py-2.5">
-              <div className="min-w-0">
-                <div className="text-xs font-medium text-foreground">
-                  <T>Enable bundled MCP connectors immediately</T>
-                </div>
-                <p className="text-2xs text-muted-foreground">
-                  <T>Leave off to review bundled servers before starting them.</T>
-                </p>
-              </div>
-              <Switch
-                size="sm"
-                checked={importEnableConnectors}
-                onCheckedChange={setImportEnableConnectors}
-              />
-            </div>
+            <WorkSettingStrip
+              title={<T>Enable bundled MCP connectors immediately</T>}
+              description={<T>Leave off to review bundled servers before starting them.</T>}
+              control={
+                <Switch
+                  size="sm"
+                  checked={importEnableConnectors}
+                  onCheckedChange={setImportEnableConnectors}
+                />
+              }
+            />
           </div>
         </DialogPanel>
         <DialogFooter>
@@ -434,15 +434,9 @@ export function ManagePluginPackagesDialog(props: {
                 const isFocused = focusedPackageId === pkg.id;
                 const isBusy = busyPackageId === pkg.id;
                 return (
-                  <div
-                    key={pkg.id}
-                    className={cn(
-                      "rounded-2xl border bg-card/55 px-3.5 py-3 transition-colors",
-                      isFocused ? "border-primary/60 bg-card" : "border-border/55",
-                    )}
-                  >
+                  <Card key={pkg.id} variant={isFocused ? "default" : "subtle"} padding="default">
                     <div className="flex items-start gap-3">
-                      <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border border-border/50 bg-card text-foreground/80">
+                      <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted/80 text-foreground/80 dark:bg-secondary">
                         <PackageIcon className="size-4" aria-hidden />
                       </span>
                       <div className="min-w-0 flex-1 space-y-1">
@@ -544,7 +538,7 @@ export function ManagePluginPackagesDialog(props: {
                         ))}
                       </div>
                     ) : null}
-                  </div>
+                  </Card>
                 );
               })}
             </div>

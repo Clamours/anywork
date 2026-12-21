@@ -2445,7 +2445,8 @@ describe("orchestration v2 provider switching", () => {
             const keptOrdinal = scenario.history === "forked_to_baseline" ? 0 : first;
             const keptCheckpoint = beforeRollback.checkpoints.find(
               (checkpoint) =>
-                (checkpoint.appRunOrdinal ?? 0) === keptOrdinal && checkpoint.status === "ready",
+                (checkpoint.appRunOrdinal ?? 0) === keptOrdinal &&
+                (checkpoint.status === "ready" || checkpoint.status === "missing"),
             );
             if (keptCheckpoint === undefined) {
               return yield* Effect.die("Expected a checkpoint after the first turn.");

@@ -217,6 +217,7 @@ describe("V2 environment commands", () => {
       expect(commands).toEqual([
         {
           type: "checkpoint.rollback",
+          restoreFiles: false,
           commandId: "rollback-thread-start",
           threadId: v2ThreadId,
           scopeId,

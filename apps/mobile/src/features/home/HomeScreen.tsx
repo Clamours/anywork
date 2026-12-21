@@ -75,9 +75,9 @@ import { useQueuedThreadKeys } from "../../state/use-thread-outbox";
 import {
   botPrimaryThreadKeysAtom,
   hiddenBotWorkspaceProjectKeysAtom,
-  useMobileActiveBots,
   type MobileActiveBotItem,
 } from "../../state/bots";
+import { useMobileActiveBots } from "../../state/use-bots";
 import { isMobileScratchProject } from "../work/mobileWorkModel";
 import {
   buildGroupedThreadListItems,

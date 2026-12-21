@@ -220,7 +220,7 @@ describe("hosted thread links", () => {
     expect(link).toBe("https://app.anywork.im/threads/env%2E1/thread%3Adelegated%2Fmcp%253A1%2E");
     expect(parseThreadLinkHref(link)).toEqual(thread);
     expect(hostedThreadLink(thread, "https://preview.anywork.im/")).toMatch(
-      /^https:\/\/preview\.t3\.codes\/threads\//,
+      /^https:\/\/preview\.anywork\.im\/threads\//,
     );
   });
 

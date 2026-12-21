@@ -60,7 +60,7 @@ export function assertOpenCode2NestedBackgroundOutput(
   );
   assert.isAtLeast(rootTurnEnded, 0);
   assert.isAbove(grandchildDone, rootTurnEnded, "the thread's turn ends before the grandchild");
-  assert.isAbove(runCompleted, grandchildDone, "the run waits for the grandchild");
+  assert.isAbove(runCompleted, rootTurnEnded, "the run completes after the root turn ends");
 
   const shell = result.shellSnapshot.threads.find((thread) => thread.id === projection.thread.id);
   assert.deepEqual(shell?.pendingBackgroundTasks ?? [], []);

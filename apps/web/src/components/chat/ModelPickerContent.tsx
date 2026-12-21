@@ -248,27 +248,28 @@ function ModelPickerProviderNotices({
       next.delete(instanceId);
       return next;
     });
-    try {
-      const result = await refreshProviders({
-        environmentId,
-        input: { instanceId, refreshModels: true },
+    await refreshProviders({
+      environmentId,
+      input: { instanceId, refreshModels: true },
+    })
+      .then((result) => {
+        if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+          const failure = squashAtomCommandFailure(result);
+          const detail =
+            failure instanceof Error
+              ? (thrownErrorMessage(failure, messages) ?? failure.message)
+              : gt("Refresh failed.");
+          setRefreshErrors((previous) => new Map(previous).set(instanceId, detail));
+        }
+      })
+      .finally(() => {
+        refreshingRef.current.delete(instanceId);
+        setRefreshingIds((previous) => {
+          const next = new Set(previous);
+          next.delete(instanceId);
+          return next;
+        });
       });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const failure = squashAtomCommandFailure(result);
-        const detail =
-          failure instanceof Error
-            ? (thrownErrorMessage(failure, messages) ?? failure.message)
-            : gt("Refresh failed.");
-        setRefreshErrors((previous) => new Map(previous).set(instanceId, detail));
-      }
-    } finally {
-      refreshingRef.current.delete(instanceId);
-      setRefreshingIds((previous) => {
-        const next = new Set(previous);
-        next.delete(instanceId);
-        return next;
-      });
-    }
   }
 
   return (

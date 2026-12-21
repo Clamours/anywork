@@ -5433,9 +5433,9 @@ describe("OrchestratorMcpService thread list", () => {
       });
       assert.deepStrictEqual(
         [listed.threads.map((thread) => thread.threadId), listed.total, listed.nextCursor],
-        [["thread:a-snoozed"], 3, 1],
+        [["thread:a-one"], 3, 1],
       );
-      assert.deepStrictEqual(shellRequests, [[ThreadId.make("thread:a-snoozed")]]);
+      assert.deepStrictEqual(shellRequests, [[ThreadId.make("thread:a-one")]]);
     }).pipe(Effect.provide(service)),
   );
 
