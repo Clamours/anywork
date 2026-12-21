@@ -576,7 +576,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           expect(searched.entries).toContainEqual(expect.objectContaining(entry));
           expect(listed.entries).toContainEqual(expect.objectContaining(entry));
         }
-      }),
+      }).pipe(Effect.provide(TestClock.layer())),
     );
     it.effect("skips symlinks that ignore rules hide or that leave the workspace", () =>
       Effect.gen(function* () {
@@ -624,7 +624,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           expect(paths).not.toContain("ignored-link");
           expect(paths).not.toContain("outside-link");
         }
-      }),
+      }).pipe(Effect.provide(TestClock.layer())),
     );
     it.effect("lets the nearest .ignore rule decide a symlink, ahead of git's rules", () =>
       Effect.gen(function* () {
@@ -653,7 +653,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
         const listedPaths = listed.entries.map((entry) => entry.path);
         expect(listedPaths).toContain("sub/hide-real.ts");
         expect(listedPaths).toContain("keep-real.ts");
-      }),
+      }).pipe(Effect.provide(TestClock.layer())),
     );
     it.effect("matches .ignore rules against whole names and treats folder links as links", () =>
       Effect.gen(function* () {
@@ -679,7 +679,7 @@ it.layer(layerTest, { excludeTestServices: true })("WorkspaceEntries", (it) => {
           expect(paths).not.toContain("sub/blink");
           expect(paths).toContain("folder-link");
         }
-      }),
+      }).pipe(Effect.provide(TestClock.layer())),
     );
     it.effect("finds a path inside a gitignored nested git worktree only by its exact path", () =>
       Effect.gen(function* () {

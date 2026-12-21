@@ -650,7 +650,7 @@ it.effect("returns empty symlinks when a slow initial scan exceeds the cold wait
       );
 
       const coldCall = yield* Effect.forkChild(listedPaths(searchIndex));
-      yield* TestClock.adjust("50 millis");
+      yield* TestClock.adjust("250 millis");
       expect(yield* Fiber.join(coldCall)).toEqual([]);
 
       // The forked background scan finishes once unblocked, populating subsequent queries.

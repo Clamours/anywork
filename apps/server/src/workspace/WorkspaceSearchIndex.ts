@@ -75,7 +75,7 @@ const SYMLINK_SCAN_CONCURRENCY = 16;
 // A scan no watcher can invalidate is reused this long, so typing does not rescan every folder.
 const UNWATCHED_SYMLINK_SCAN_TTL_MS = 2_000;
 // A first symlink scan that outlasts this returns empty while finishing in the background.
-const INITIAL_SYMLINK_SCAN_WAIT = "50 millis";
+const INITIAL_SYMLINK_SCAN_WAIT = "250 millis";
 // A rescan that outlasts this leaves the read on the previous scan.
 const SYMLINK_RESCAN_WAIT = "5 millis";
 // Each page is a synchronous native call; small pages let searches run between them.
@@ -1073,9 +1073,10 @@ export const make = Effect.fn("WorkspaceSearchIndex.make")(function* (
     };
   });
 
-  // One scan runs at a time and outlives the reads that started it. Only the first read waits for
-  // it in full: after that a change or expiry marks the result stale, and reads wait briefly for
-  // the rescan before answering from the last finished one, so file churn cannot stall search.
+  // One scan runs at a time and outlives the reads that started it. The first read waits up to
+  // INITIAL_SYMLINK_SCAN_WAIT before answering empty while the scan finishes; after that a change
+  // or expiry marks the result stale, and reads wait briefly for the rescan before answering from
+  // the last finished one, so file churn cannot stall search.
   type SymlinkScan = Effect.Success<ReturnType<typeof scanSymlinkEntries>>;
   let lastSymlinkScan: SymlinkScan | undefined;
   let lastSymlinkScanExpiresAt: number | undefined;
