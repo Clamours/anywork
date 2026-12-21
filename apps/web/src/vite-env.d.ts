@@ -13,7 +13,6 @@ interface ImportMetaEnv {
   readonly VITE_CLERK_CLI_OAUTH_CLIENT_ID: string;
   readonly ANYWORK_DESKTOP_UPDATE_REPOSITORY: string;
   readonly ANYWORK_FEATURE_SECRETS: string;
-  readonly ANYWORK_FEATURE_BOTS: string;
   readonly APP_VERSION: string;
 }
 

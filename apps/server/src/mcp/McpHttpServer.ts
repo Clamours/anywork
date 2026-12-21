@@ -42,7 +42,6 @@ import {
   parseMcpToolExposureMode,
 } from "@t3tools/provider-core/server/mcpSession";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
-import { isMcpHubProxyToolName } from "@t3tools/shared/mcpHub";
 import * as McpHubService from "../plugins/McpHubService.ts";
 import { ConnectorToolkit } from "./toolkits/connector/tools.ts";
 import * as ConnectorHandlers from "./toolkits/connector/handlers.ts";
@@ -88,8 +87,6 @@ import { DeliverableToolkit } from "./toolkits/deliverable/tools.ts";
 import * as DeliverableHandlers from "./toolkits/deliverable/handlers.ts";
 import { MessageToolkit } from "./toolkits/message/tools.ts";
 import * as MessageHandlers from "./toolkits/message/handlers.ts";
-import { BotToolkit } from "./toolkits/bot/tools.ts";
-import * as BotHandlers from "./toolkits/bot/handlers.ts";
 import { HtmlPreviewTool, HtmlPreviewToolkit, HtmlRenderToolkit } from "./toolkits/html/tools.ts";
 import { MCP_HTTP_PATH } from "../httpCors.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -1262,8 +1259,6 @@ export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandl
 
 const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
-const layerBotToolkit = toolkitRegistration(BotToolkit, BotHandlers.layer);
-
 const layerPreviewControlsRegistration = toolkitRegistration(
   PreviewControlsToolkit,
   PreviewControlsHandlers.layer,
@@ -1642,7 +1637,6 @@ const layerDeferredListing = McpServer.visibility(
   Effect.gen(function* () {
     const exposure = yield* McpToolExposure.McpToolExposure;
     const officeBroker = yield* Effect.serviceOption(OfficeAutomationBroker.OfficeAutomationBroker);
-    const mcpHub = yield* Effect.serviceOption(McpHubService.McpHubService);
     // Untraced: it runs once per tool on every list request.
     return Effect.fnUntraced(function* ({ method, target, headers }: McpServer.MiddlewareOptions) {
       if (method !== "tools/list") return true;
@@ -1679,29 +1673,9 @@ const layerDeferredListing = McpServer.visibility(
       if (mode === undefined || providerSessionId === undefined) {
         return target !== McpToolExposure.TOOL_SEARCH && target !== McpToolExposure.TOOL_CALL;
       }
-      const botSession = McpInvocationContext.isBotSession(resolvedScope);
-      let directToolNames: ReadonlySet<string> | undefined;
-      if (
-        botSession &&
-        resolvedScope?.exposeReadOnlyConnectorToolsDirectly === true &&
-        Option.isSome(mcpHub) &&
-        isMcpHubProxyToolName(target)
-      ) {
-        const activeProxyTools = yield* mcpHub.value.listActiveProxyTools();
-        directToolNames = McpToolExposure.selectDirectReadOnlyConnectorTools(
-          activeProxyTools.map((descriptor) => ({
-            connectorId: descriptor.connectorId,
-            proxyToolName: descriptor.proxyToolName,
-            readOnlyHint: descriptor.upstreamTool.annotations?.readOnlyHint === true,
-          })),
-          resolvedScope.allowedConnectorIds,
-        );
-      }
       return exposure.isListed(providerSessionId, target, {
         mode,
-        isBotSession: botSession,
         officeHostConnected,
-        ...(directToolNames !== undefined ? { directToolNames } : {}),
       });
     });
   }),
@@ -1742,5 +1716,5 @@ export const layerToolSearch = Layer.mergeAll(
 ).pipe(Layer.provide(layerToolExposure));
 
 export const layer = layerMcpTransport(
-  Layer.mergeAll(layerTools, layerBotToolkit, layerComputerToolkit, layerToolSearch),
+  Layer.mergeAll(layerTools, layerComputerToolkit, layerToolSearch),
 );

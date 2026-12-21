@@ -24,10 +24,6 @@ import * as Stream from "effect/Stream";
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 
-import * as BotMemoryService from "../bots/BotMemoryService.ts";
-import * as BotNotificationService from "../bots/BotNotificationService.ts";
-import * as BotService from "../bots/BotService.ts";
-import * as BotStore from "../bots/BotStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import { CURRENT_DATABASE_MIGRATION_HEAD } from "../persistence/Migrations.ts";
@@ -47,7 +43,6 @@ function makeHomeLayer(
     readonly policy?: ManagedPolicyDocument;
     readonly onPluginResync?: () => void;
     readonly onMcpReload?: () => void;
-    readonly onBotNotify?: () => void;
     readonly onTaskNotify?: () => void;
     readonly onEventsPublished?: (events: ReadonlyArray<ApplicationStoredEvent>) => void;
     readonly omitPluginManager?: boolean;
@@ -76,17 +71,6 @@ function makeHomeLayer(
           }),
         ).pipe(Layer.provide(rawEventStoreLayer))
       : rawEventStoreLayer;
-  const botStoreLayer = BotStore.layer.pipe(Layer.provideMerge(sqliteLayer));
-  const botMemoryLayer = BotMemoryService.layer.pipe(Layer.provideMerge(botStoreLayer));
-  const botNotificationLayer = BotNotificationService.layer.pipe(
-    Layer.provideMerge(botMemoryLayer),
-  );
-  const botServiceLayer = Layer.mock(BotService.BotService)({
-    notifyChanged: () =>
-      Effect.sync(() => {
-        options?.onBotNotify?.();
-      }),
-  });
   const scheduledTaskServiceLayer = Layer.mock(ScheduledTaskService.ScheduledTaskService)({
     notifyChanged: () =>
       Effect.sync(() => {
@@ -103,8 +87,6 @@ function makeHomeLayer(
   const baseDeps = Layer.mergeAll(
     projectStoreLayer,
     eventStoreLayer,
-    botNotificationLayer,
-    botServiceLayer,
     scheduledTaskServiceLayer,
     policyLayer,
     mcpHubLayer,
@@ -132,10 +114,6 @@ async function seedSourceHome(sourceBaseDir: string, dbPath: string) {
   const scratchDir = NodePath.join(sourceBaseDir, "scratch", "scratch-1");
   const externalRepoDir = "/old/ext/repo";
   const windowsRepoDir = "C:\\Users\\alice\\win-repo";
-  const botDir = NodePath.join(stateDir, "bots", "bot-alpha");
-  const botMemLogDir = NodePath.join(botDir, "memory", "log");
-  const botMemFile = NodePath.join(botMemLogDir, "2026-12.md");
-  const botUserMemDir = NodePath.join(stateDir, "bots", "user-memory", "by-agent", "bot-alpha");
   const themesDir = NodePath.join(stateDir, "themes");
   const pluginsDir = NodePath.join(stateDir, "plugins");
   const skillsDir = NodePath.join(pluginsDir, "skills", "code-review");
@@ -146,8 +124,6 @@ async function seedSourceHome(sourceBaseDir: string, dbPath: string) {
     managedProjectDir,
     NodePath.join(managedProjectDir, ".anywork", "tmp"),
     scratchDir,
-    botMemLogDir,
-    botUserMemDir,
     themesDir,
     skillsDir,
     secretsDir,
@@ -249,20 +225,6 @@ async function seedSourceHome(sourceBaseDir: string, dbPath: string) {
         },
       ],
     }),
-  );
-
-  await NodeFSP.writeFile(NodePath.join(botDir, "SOUL.md"), "# Alpha Bot Persona\n");
-  await NodeFSP.writeFile(
-    NodePath.join(botDir, "memory", "profile.md"),
-    "# Agent profile\n\n- (2026-12-10) Uses structured release notes <!-- id:fact-profile source:user -->\n",
-  );
-  await NodeFSP.writeFile(
-    botMemFile,
-    "# Agent log\n\n- (2026-12-10) Prefers concise deployment checklists <!-- id:fact-1 source:user -->\n",
-  );
-  await NodeFSP.writeFile(
-    NodePath.join(botUserMemDir, "profile.md"),
-    "# User profile\n\n- (2026-12-10) Works in UTC+8 <!-- id:fact-user source:user -->\n",
   );
 
   // Portable + forbidden secrets (using real base64url slot names for MCP & provider instances)
@@ -690,69 +652,9 @@ async function seedSourceHome(sourceBaseDir: string, dbPath: string) {
 
     db.prepare(
       `INSERT INTO scheduled_task_runs
-       (run_id, task_id, bot_id, thread_id, trigger, status, delivered, started_at, completed_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run("task-run-1", "task-1", "bot-alpha", "thread-1", "cron", "completed", 1, now, now);
-
-    db.prepare(
-      `INSERT INTO bots
-       (bot_id, slug, name, description, status, home_project_id, managed_workspace_project_id, primary_thread_id, runtime_mode, interaction_mode, connector_policy_json, toolkit_policy_json, isolate_native_mcp, auto_memory, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      "bot-alpha",
-      "alpha-bot",
-      "Alpha Bot",
-      "Ops assistant",
-      "active",
-      "proj-managed",
-      "proj-managed",
-      "thread-1",
-      "auto",
-      "default",
-      '{"mode":"all","connectorIds":[]}',
-      '{"preset":"standard"}',
-      1,
-      1,
-      now,
-      now,
-    );
-
-    db.prepare(
-      `INSERT INTO bot_threads (thread_id, bot_id, role, created_at)
-       VALUES (?, ?, ?, ?)`,
-    ).run("thread-1", "bot-alpha", "primary", now);
-
-    db.prepare(
-      `INSERT INTO bot_memory_entries
-       (fact_id, owner_bot_id, scope, tier, date, content, source, file_path, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      "fact-1",
-      "bot-alpha",
-      "agent",
-      "log",
-      "2026-12-10",
-      "Prefers concise deployment checklists",
-      "user",
-      botMemFile,
-      now,
-    );
-
-    db.prepare(
-      `INSERT INTO bot_notification_channels
-       (channel_id, bot_id, name, kind, endpoint_url, events_json, enabled, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      "chan-1",
-      "bot-alpha",
-      "Ops Webhook",
-      "webhook",
-      "https://hooks.example.test/ops",
-      '["completed"]',
-      1,
-      now,
-      now,
-    );
+       (run_id, task_id, thread_id, trigger, status, delivered, started_at, completed_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run("task-run-1", "task-1", "thread-1", "cron", "completed", 1, now, now);
   } finally {
     db.close();
   }
@@ -760,7 +662,7 @@ async function seedSourceHome(sourceBaseDir: string, dbPath: string) {
 
 describe("DataMigrationService", () => {
   it.effect(
-    "exports sanitized archives and imports projects, threads, workspaces, tasks, bots, settings, and credentials with path rewrites, project dedup, FTS5 search, live events, and rollback backup",
+    "exports sanitized archives and imports projects, threads, workspaces, tasks, settings, and credentials with path rewrites, project dedup, FTS5 search, live events, and rollback backup",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -827,7 +729,6 @@ describe("DataMigrationService", () => {
           let targetStateDir = "";
           let targetConfig!: ServerConfig.ServerConfig["Service"];
           const publishedEvents: ApplicationStoredEvent[] = [];
-          let botNotifyCount = 0;
           let taskNotifyCount = 0;
           let mcpReloadCount = 0;
 
@@ -984,7 +885,6 @@ describe("DataMigrationService", () => {
             expect(goodPreflight.passphraseValid).toBe(true);
             expect(goodPreflight.counts.projects).toBe(3);
             expect(goodPreflight.counts.threads).toBe(3);
-            expect(goodPreflight.counts.bots).toBe(1);
             expect(goodPreflight.counts.scheduledTasks).toBe(1);
             expect(goodPreflight.maxRuntimeModeWarning).toBeDefined();
             const extMissing = goodPreflight.missingRepositories.find(
@@ -1015,7 +915,6 @@ describe("DataMigrationService", () => {
             ).toMatchObject({
               imported: 1,
             });
-            expect(botNotifyCount).toBeGreaterThanOrEqual(1);
             expect(taskNotifyCount).toBeGreaterThanOrEqual(1);
             expect(mcpReloadCount).toBeGreaterThanOrEqual(1);
             expect(
@@ -1108,9 +1007,6 @@ describe("DataMigrationService", () => {
                   limits: {
                     maxRuntimeMode: "approval-required",
                   },
-                },
-                onBotNotify: () => {
-                  botNotifyCount += 1;
                 },
                 onTaskNotify: () => {
                   taskNotifyCount += 1;
@@ -1405,32 +1301,7 @@ describe("DataMigrationService", () => {
               .all("task-1") as Array<{ run_id: string; thread_id: string }>;
             expect(taskRuns).toEqual([{ run_id: "task-run-1", thread_id: "thread-1" }]);
 
-            // Bot runtime mode clamped, bound to mapped project & primary_thread_id, bot_threads copied, channel disabled
-            const botRow = db
-              .prepare(
-                "SELECT bot_id, runtime_mode, home_project_id, managed_workspace_project_id, primary_thread_id FROM bots WHERE slug = ?",
-              )
-              .get("alpha-bot") as {
-              bot_id: string;
-              runtime_mode: string;
-              home_project_id: string | null;
-              managed_workspace_project_id: string | null;
-              primary_thread_id: string | null;
-            };
-            expect(botRow.runtime_mode).toBe("approval-required");
-            expect(botRow.home_project_id).toBe("proj-managed");
-            expect(botRow.managed_workspace_project_id).toBe("proj-managed");
-            expect(botRow.primary_thread_id).toBe("thread-1");
-            const botThreads = db
-              .prepare("SELECT thread_id, bot_id FROM bot_threads WHERE thread_id = ?")
-              .all("thread-1") as Array<{ thread_id: string; bot_id: string }>;
-            expect(botThreads).toEqual([{ thread_id: "thread-1", bot_id: botRow.bot_id }]);
-            const chanRow = db
-              .prepare("SELECT enabled FROM bot_notification_channels WHERE bot_id = ?")
-              .get(botRow.bot_id) as { enabled: number };
-            expect(chanRow.enabled).toBe(0);
-
-            // Both FTS5 indexes searchable (message search populated via automatic SQLite trigger!)
+            // Message FTS5 index searchable (populated via automatic SQLite trigger!)
             const msgMatches = db
               .prepare(
                 `SELECT m.thread_id
@@ -1440,11 +1311,6 @@ describe("DataMigrationService", () => {
               )
               .all("Quantum") as Array<{ thread_id: string }>;
             expect(msgMatches.map((m) => m.thread_id)).toEqual(["thread-1"]);
-
-            const botFtsMatches = db
-              .prepare("SELECT fact_id FROM bot_memory_fts WHERE bot_memory_fts MATCH ?")
-              .all("checklists") as Array<{ fact_id: string }>;
-            expect(botFtsMatches.map((m) => m.fact_id)).toEqual(["fact-1"]);
           } finally {
             db.close();
           }
@@ -1501,7 +1367,6 @@ describe("DataMigrationService", () => {
               attachments: { included: false, bytes: 0, fileCount: 0 },
               managedWorkspaces: { included: false, bytes: 0, fileCount: 0 },
               plugins: { included: false, bytes: 0, fileCount: 0 },
-              bots: { included: false, bytes: 0, fileCount: 0 },
               credentials: { included: false, bytes: 0, fileCount: 0 },
             },
             repositories: [],
@@ -1527,7 +1392,7 @@ describe("DataMigrationService", () => {
   );
 
   it.effect(
-    "supports config-only import with skip/overwrite conflicts, ManagedPolicy locks, Bot project unbinding, and chunked upload lifecycle",
+    "supports config-only import with skip/overwrite conflicts, ManagedPolicy locks, and chunked upload lifecycle",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
@@ -1706,17 +1571,7 @@ describe("DataMigrationService", () => {
             ) as { name: string };
             expect(themeAfterSkip.name).toBe("Local Aurora");
 
-            // Local project untouched, merged Bot unbound from source projects/threads & clamped!
-            const botStore = yield* BotStore.BotStore;
-            const bots = yield* botStore.list();
-            expect(bots).toHaveLength(1);
-            const mergedBot = bots[0]!;
-            expect(mergedBot.slug).toBe("alpha-bot");
-            expect(mergedBot.homeProjectId).toBeNull();
-            expect(mergedBot.managedWorkspaceProjectId).toBeNull();
-            expect(mergedBot.primaryThreadId).toBeNull();
-            expect(mergedBot.runtimeMode).toBe("approval-required");
-
+            // Local project untouched
             const db = new NodeSqlite.DatabaseSync(cfg.dbPath, { readOnly: true });
             try {
               const projects = db
@@ -1725,19 +1580,6 @@ describe("DataMigrationService", () => {
                 project_id: string;
               }>;
               expect(projects.map((p) => p.project_id)).toEqual(["local-proj"]);
-              const channels = db
-                .prepare("SELECT enabled FROM bot_notification_channels")
-                .all() as Array<{ enabled: number }>;
-              expect(channels).toEqual([{ enabled: 0 }]);
-              // Real bot memory shards (agent profile + agent log + user profile) synced into bot_memory_fts!
-              const mergedBotMemHits = db
-                .prepare("SELECT fact_id FROM bot_memory_fts WHERE bot_memory_fts MATCH ?")
-                .all("checklists") as Array<{ fact_id: string }>;
-              expect(mergedBotMemHits.map((r) => r.fact_id)).toEqual(["fact-1"]);
-              const mergedProfileHits = db
-                .prepare("SELECT fact_id FROM bot_memory_fts WHERE bot_memory_fts MATCH ?")
-                .all("release") as Array<{ fact_id: string }>;
-              expect(mergedProfileHits.map((r) => r.fact_id)).toEqual(["fact-profile"]);
             } finally {
               db.close();
             }

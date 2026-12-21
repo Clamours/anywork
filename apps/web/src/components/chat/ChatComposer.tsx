@@ -429,8 +429,6 @@ export interface ChatComposerProps {
   projectName?: string | undefined;
   /** Optional custom placeholder override when embedded in a specific surface (e.g. Space Overview). */
   placeholder?: string | undefined;
-  /** Renders a slim single-row IM pill composer without the model/mode footer bar (used for Bot DMs). */
-  minimalSurface?: boolean | undefined;
   /** Allows attaching optional per-quote comments to assistant citations. Disabled in side questions. */
   citationCommentsEnabled?: boolean | undefined;
 
@@ -552,7 +550,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     activeProjectId,
     projectName,
     placeholder: customPlaceholder,
-    minimalSurface = false,
     citationCommentsEnabled = true,
     compactThreadUnavailable,
     compactDisabled,
@@ -2594,9 +2591,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const hasBlockingComposerTopDrawer = pendingUserInputs.length > 0;
   const composerControlsCollapsed = isComposerCollapsedMobile;
   // The collapsed mobile web composer keeps a second controls row inside the card.
-  const showInlineRestingControls = !minimalSurface && isComposerCollapsedMobile;
-  const composerControlsHidden =
-    minimalSurface || (showInlineRestingControls && !restingControlsVisible);
+  const showInlineRestingControls = isComposerCollapsedMobile;
+  const composerControlsHidden = showInlineRestingControls && !restingControlsVisible;
   if (composerControlsHidden && isComposerModelPickerOpen) {
     setIsComposerModelPickerOpen(false);
   }
@@ -2630,7 +2626,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     : composerControlsCollapsed
       ? 0
       : expandedControlsIconOnlyBlockCount;
-  const composerControls = minimalSurface ? null : (
+  const composerControls = (
     <ComposerControlsBar
       environmentId={environmentId}
       workspaceCwd={gitCwd}
@@ -3592,16 +3588,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       focusComposer={focusComposer}
     />
   ) : null;
-  const useSingleRowPill =
-    minimalSurface &&
-    !isComposerCollapsedMobile &&
-    pendingUserInputs.length === 0 &&
-    !dictationTakesFooter;
   const composerPrimaryActionsNode = (
     <ComposerFooterPrimaryActions
       // Stop state belongs to one thread; the composer stays mounted across threads.
       key={`${environmentId}:${activeThreadId ?? "new"}`}
-      compact={useSingleRowPill ? true : isComposerPrimaryActionsCompact}
+      compact={isComposerPrimaryActionsCompact}
       canOperateThread={canOperateThread}
       pendingAction={pendingPrimaryAction}
       isRunning={(phase === "running" || phase === "connecting") && !draftRunsLocally}
@@ -3631,7 +3622,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       onPreviousPendingQuestion={onPreviousActivePendingUserInputQuestion}
       onInterrupt={handleInterruptPrimaryActionStable}
       compactBeforeSendTokens={props.resumeCompactionTokens}
-      hideCompactToggle={dictationTakesFooter || minimalSurface}
+      hideCompactToggle={dictationTakesFooter}
       keepFullHistory={props.keepFullHistory}
       onToggleKeepFullHistory={props.onToggleKeepFullHistory}
     >
@@ -3866,10 +3857,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 };
               }}
               data-chat-composer-body="true"
-              data-bot-im-composer={useSingleRowPill ? "true" : undefined}
               className={cn(
-                "relative",
-                useSingleRowPill ? "px-2.5 py-2" : "px-4 pb-2 pt-3.5 sm:pt-4",
+                "relative px-4 pb-2 pt-3.5 sm:pt-4",
                 isComposerCollapsedMobile && "hidden",
               )}
             >
@@ -3933,7 +3922,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
               {composerAttachmentFileList}
 
-              <div className={cn("relative", useSingleRowPill && "flex items-end gap-1.5")}>
+              <div className="relative">
                 {previewFile ? (
                   <ComposerFilePreviewDialog
                     file={previewFile}
@@ -3941,10 +3930,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     onPreviewFileIdChange={setPreviewFileId}
                   />
                 ) : null}
-                {useSingleRowPill && composerAttachButton ? (
-                  <div className="shrink-0 pb-0.5">{composerAttachButton}</div>
-                ) : null}
-                <div className={cn("relative min-w-0", useSingleRowPill && "flex-1 py-1.5 ps-1")}>
+                <div className="relative min-w-0">
                   <ComposerContextActionsContext value={composerContextActions}>
                     <ComposerPromptEditor
                       draftKey={composerDraftTargetKey}
@@ -3973,10 +3959,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       buildContextClipboardFragment={buildContextClipboardFragmentStable}
                       importContextFragment={importContextFragmentStable}
                       skills={selectedProviderSkills}
-                      className={cn(
-                        useSingleRowPill && "min-h-[calc(1lh+--spacing(2))]",
-                        showMobilePendingAnswerActions && "max-sm:pb-12",
-                      )}
+                      className={cn(showMobilePendingAnswerActions && "max-sm:pb-12")}
                       onChange={onPromptChangeStable}
                       onCommandKeyDown={onComposerCommandKeyStable}
                       onPageScrollKeyDown={onPageScrollKeyDown}
@@ -4023,14 +4006,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     />
                   </ComposerContextActionsContext>
                 </div>
-                {useSingleRowPill ? (
-                  <div
-                    data-chat-composer-actions="right"
-                    className="flex shrink-0 items-center gap-1 pb-0.5"
-                  >
-                    {composerPrimaryActionsNode}
-                  </div>
-                ) : null}
                 {showMobilePendingAnswerActions ? (
                   <div
                     data-chat-composer-mobile-pending-actions="true"
@@ -4073,8 +4048,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               </div>
             ) : null}
 
-            {useSingleRowPill ||
-            (isComposerCollapsedMobile && speechInput.state.phase === "idle") ? null : (
+            {isComposerCollapsedMobile && speechInput.state.phase === "idle" ? null : (
               <div
                 data-chat-composer-footer="true"
                 className={cn(

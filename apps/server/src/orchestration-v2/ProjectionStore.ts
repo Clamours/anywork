@@ -1,9 +1,5 @@
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
-import {
-  applyOrchestrationV2ThreadVisit,
-  BotId,
-  pendingGuestMessageCount,
-} from "@t3tools/contracts";
+import { applyOrchestrationV2ThreadVisit, pendingGuestMessageCount } from "@t3tools/contracts";
 import { applyThreadPullRequestLinkUpdate } from "../sourceControl/threadPullRequests.ts";
 import { projectTurnItemForWire } from "./WireProjection.ts";
 import { extractFileChangeEntries, isRetainedFileChangeStatus } from "./threadFileChangeExtract.ts";
@@ -472,7 +468,7 @@ export interface ActiveShellIndexEntry extends Pick<
 /** What thread listings filter and order an active thread by, without building its shell. */
 export type ActiveThreadListEntry = Pick<
   OrchestrationV2ThreadShell,
-  "id" | "projectId" | "title" | "lineage" | "delegatedFrom" | "botOwnership" | "updatedAt"
+  "id" | "projectId" | "title" | "lineage" | "delegatedFrom" | "updatedAt"
 >;
 
 export interface ProjectionStoreV2Shape {
@@ -1842,9 +1838,6 @@ export function threadShellFromProjection(
     ...(projection.thread.delegatedFrom === undefined
       ? {}
       : { delegatedFrom: projection.thread.delegatedFrom }),
-    ...(projection.thread.botOwnership === undefined
-      ? {}
-      : { botOwnership: projection.thread.botOwnership }),
     latestRunId: latestRun?.id ?? null,
     latestRunRequestedAt: latestRun?.requestedAt ?? null,
     latestRunStartedAt: latestRun?.startedAt ?? null,
@@ -2155,9 +2148,6 @@ function shellFromState(input: {
     ...(input.state.thread.delegatedFrom === undefined
       ? {}
       : { delegatedFrom: input.state.thread.delegatedFrom }),
-    ...(input.state.thread.botOwnership === undefined
-      ? {}
-      : { botOwnership: input.state.thread.botOwnership }),
     latestRunId: input.state.latestRunId,
     latestRunRequestedAt: input.state.latestRunRequestedAt,
     latestRunStartedAt: input.state.latestRunStartedAt,
@@ -9260,8 +9250,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
         readonly delegated_from_environment_id: string | null;
         readonly delegated_from_thread_id: string | null;
         readonly delegated_from_title: string | null;
-        readonly bot_ownership_bot_id: string | null;
-        readonly bot_ownership_role: string | null;
       }>`
         SELECT
           t.thread_id,
@@ -9274,9 +9262,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
           json_extract(t.payload_json, '$.lineage.sideChat') AS side_chat,
           json_extract(t.payload_json, '$.delegatedFrom.environmentId') AS delegated_from_environment_id,
           json_extract(t.payload_json, '$.delegatedFrom.threadId') AS delegated_from_thread_id,
-          json_extract(t.payload_json, '$.delegatedFrom.title') AS delegated_from_title,
-          json_extract(t.payload_json, '$.botOwnership.botId') AS bot_ownership_bot_id,
-          json_extract(t.payload_json, '$.botOwnership.role') AS bot_ownership_role
+          json_extract(t.payload_json, '$.delegatedFrom.title') AS delegated_from_title
         FROM orchestration_v2_projection_threads t
         WHERE t.deleted_at IS NULL
           AND t.archived_at IS NULL${projectId === undefined ? sql`` : sql` AND t.project_id = ${projectId}`}
@@ -9295,15 +9281,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                 title: row.delegated_from_title ?? "",
               },
             }),
-        ...(row.bot_ownership_bot_id !== null &&
-        (row.bot_ownership_role === "primary" || row.bot_ownership_role === "scheduled")
-          ? {
-              botOwnership: {
-                botId: BotId.make(row.bot_ownership_bot_id),
-                role: row.bot_ownership_role,
-              },
-            }
-          : {}),
         updatedAt: DateTime.makeUnsafe(row.updated_at),
       }));
     }, Effect.mapError(shellSnapshotReadError));

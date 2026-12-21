@@ -1,5 +1,4 @@
 import {
-  BotMemoryDistillationOutput,
   DEFAULT_TEXT_GENERATION_REASONING_EFFORT,
   MUSE_DEFAULT_MODEL,
   type ModelSelection,
@@ -394,15 +393,6 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
         modelSelection: input.modelSelection,
       });
     });
-  const generateBotMemoryDistillation: ProviderTextGeneration["generateBotMemoryDistillation"] =
-    Effect.fn("MuseTextGeneration.generateBotMemoryDistillation")(function* (input) {
-      return yield* runMuseJson({
-        operation: "generateBotMemoryDistillation",
-        prompt: input.prompt,
-        outputSchema: BotMemoryDistillationOutput,
-        modelSelection: input.modelSelection,
-      });
-    });
   const generateSkillGrouping: ProviderTextGeneration["generateSkillGrouping"] = Effect.fn(
     "MuseTextGeneration.generateSkillGrouping",
   )(function* (input) {
@@ -422,7 +412,6 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
-    generateBotMemoryDistillation,
     generateSkillGrouping,
   } satisfies ProviderTextGeneration;
 });

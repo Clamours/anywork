@@ -204,23 +204,4 @@ describe("createThreadNotificationGate", () => {
       expect(notify).not.toHaveBeenCalled();
     }
   });
-
-  it("notifies once on proactive Bot assistant deliveries without a new run transition", () => {
-    const { notify, observe } = harness();
-    // Initial sighting with an existing proactive message must not fire.
-    observe({ ...completed(10), proactiveMessageAt: 10 });
-    expect(notify).not.toHaveBeenCalled();
-
-    // A background routine appends a new assistant message without changing latestRun.
-    observe({ ...completed(10), proactiveMessageAt: 20 });
-    expect(notify.mock.calls).toEqual([["thread", "completion"]]);
-
-    // Re-observing the same proactive message does not duplicate.
-    observe({ ...completed(10), proactiveMessageAt: 20 });
-    expect(notify).toHaveBeenCalledTimes(1);
-
-    // Normal run completion with matching assistant message timestamp fires only once.
-    observe({ ...completed(30), proactiveMessageAt: 30 });
-    expect(notify).toHaveBeenCalledTimes(2);
-  });
 });

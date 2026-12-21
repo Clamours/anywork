@@ -21,7 +21,6 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import * as BotContextService from "../bots/BotContextService.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import { ServerConfig } from "../config.ts";
 import * as OfficeAutomationBroker from "../mcp/OfficeAutomationBroker.ts";
@@ -136,7 +135,6 @@ export const layer: Layer.Layer<
     const officeBrokerOption = yield* Effect.serviceOption(
       OfficeAutomationBroker.OfficeAutomationBroker,
     );
-    const botContextOption = yield* Effect.serviceOption(BotContextService.BotContextService);
     const serverConfigOption = yield* Effect.serviceOption(ServerConfig);
     const fileSystemOption = yield* Effect.serviceOption(FileSystem.FileSystem);
     const pathOption = yield* Effect.serviceOption(Path.Path);
@@ -474,18 +472,6 @@ export const layer: Layer.Layer<
             : yield* officeBrokerOption.value
                 .promptContextForThread(input.threadId)
                 .pipe(Effect.orElseSucceed(() => null));
-          const botTurnContext = Option.isNone(botContextOption)
-            ? null
-            : yield* botContextOption.value
-                .buildTurnContext({
-                  threadId: input.threadId,
-                  providerThreadId: loaded.providerThread.id,
-                })
-                .pipe(
-                  Effect.map((ctxOpt) => (Option.isSome(ctxOpt) ? ctxOpt.value : null)),
-                  Effect.orElseSucceed(() => null),
-                );
-          const botContextBlock = botTurnContext?.inlinePrefix ?? null;
           const projectedText = withMessageSenderNote(
             message,
             projectComposerContextForProvider({
@@ -493,13 +479,10 @@ export const layer: Layer.Layer<
               records: message.context?.records ?? [],
             }),
           );
-          const steerPrefixes = [botContextBlock, officeContextBlock].filter(
-            (block): block is string => block !== null && block.length > 0,
-          );
           const steerText =
-            steerPrefixes.length === 0
+            officeContextBlock === null || officeContextBlock.length === 0
               ? projectedText
-              : `${steerPrefixes.join("\n\n")}\n\n${projectedText}`;
+              : `${officeContextBlock}\n\n${projectedText}`;
           let stagedAttachmentPaths: Record<string, string> = {};
           if (
             message.attachments.length > 0 &&
@@ -567,7 +550,6 @@ export const layer: Layer.Layer<
               },
             })
             .pipe(
-              Effect.tap(() => (botTurnContext !== null ? botTurnContext.commit : Effect.void)),
               Effect.catchTags({
                 ProviderAdapterSteerDeclinedError: (cause) =>
                   Effect.fail(

@@ -121,18 +121,8 @@ export class ManagedProjectFolders extends Context.Service<
       ScratchFolderError
     >;
     readonly namedProjectsRoot: string;
-    readonly botWorkspacesRoot?: string;
     /** Removes failed/cancelled creations' folders only while no project owns them. */
     readonly createNamedProject: (input: { readonly name: string }) => Effect.Effect<
-      {
-        readonly projectId: ProjectId;
-        readonly workspaceRoot: string;
-        readonly commitError?: string;
-      },
-      NamedProjectError
-    >;
-    /** Creates a private Bot-owned workspace under `botWorkspacesRoot`, isolated from user projects. */
-    readonly createBotWorkspace: (input: { readonly name: string }) => Effect.Effect<
       {
         readonly projectId: ProjectId;
         readonly workspaceRoot: string;
@@ -480,7 +470,6 @@ const make = Effect.gen(function* () {
   });
 
   const namedProjectsRoot = path.resolve(config.baseDir, "projects");
-  const botWorkspacesRoot = path.resolve(config.stateDir, "bots", "workspaces");
 
   const claimFolderUnder = Effect.fn("ManagedProjectFolders.claimFolderUnder")(function* (
     rootDir: string,
@@ -561,9 +550,6 @@ const make = Effect.gen(function* () {
   const createNamedProject: ManagedProjectFolders["Service"]["createNamedProject"] = (input) =>
     createWorkspaceUnder(namedProjectsRoot, "named-project", input);
 
-  const createBotWorkspace: ManagedProjectFolders["Service"]["createBotWorkspace"] = (input) =>
-    createWorkspaceUnder(botWorkspacesRoot, "bot-workspace", input);
-
   return ManagedProjectFolders.of({
     scratchRoot,
     ensureScratchProject,
@@ -571,9 +557,7 @@ const make = Effect.gen(function* () {
     folderForThread,
     forkFolderForThread,
     namedProjectsRoot,
-    botWorkspacesRoot,
     createNamedProject,
-    createBotWorkspace,
   });
 });
 

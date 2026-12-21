@@ -16,8 +16,6 @@ import * as Redacted from "effect/Redacted";
 import { Argument, Command, Flag, GlobalFlag, Prompt } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
-import * as BotMemoryService from "../bots/BotMemoryService.ts";
-import * as BotStore from "../bots/BotStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as DataMigrationService from "../migration/DataMigrationService.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -80,7 +78,7 @@ function parseMergeCategories(
       new CliError.UserError({
         cause: raw.value,
         userMessage:
-          "Invalid --categories list. Allowed values: projects, threads, workspaces, tasks, settings, keybindings, themes, skills, plugins, mcp, bots.",
+          "Invalid --categories list. Allowed values: projects, threads, workspaces, tasks, settings, keybindings, themes, skills, plugins, mcp.",
       }),
     );
   }
@@ -92,7 +90,6 @@ function parseMergeCategories(
     themes: boolean;
     skillsAndPlugins: boolean;
     mcpConnectors: boolean;
-    bots: boolean;
   } = {
     projectsAndThreads: false,
     scheduledTasks: false,
@@ -101,7 +98,6 @@ function parseMergeCategories(
     themes: false,
     skillsAndPlugins: false,
     mcpConnectors: false,
-    bots: false,
   };
   for (const token of tokens) {
     switch (token) {
@@ -134,14 +130,11 @@ function parseMergeCategories(
       case "connectors":
         selected.mcpConnectors = true;
         break;
-      case "bots":
-        selected.bots = true;
-        break;
       default:
         return Effect.fail(
           new CliError.UserError({
             cause: token,
-            userMessage: `Unknown category '${token}'. Allowed: projects, threads, workspaces, tasks, settings, keybindings, themes, skills, plugins, mcp, bots.`,
+            userMessage: `Unknown category '${token}'. Allowed: projects, threads, workspaces, tasks, settings, keybindings, themes, skills, plugins, mcp.`,
           }),
         );
     }
@@ -207,11 +200,10 @@ const makeImportLayer = (config: ServerConfig.ServerConfig["Service"]) => {
     RepositoryIdentityResolver.layer,
   );
   const dbLayer = SqlitePersistence.layerConfig.pipe(Layer.provide(configLayer));
-  const dataLayers = Layer.mergeAll(
-    ProjectStore.layer,
-    OrchestrationEventStore.layer,
-    BotMemoryService.layer.pipe(Layer.provideMerge(BotStore.layer)),
-  ).pipe(Layer.provideMerge(dbLayer), Layer.provide(configLayer));
+  const dataLayers = Layer.mergeAll(ProjectStore.layer, OrchestrationEventStore.layer).pipe(
+    Layer.provideMerge(dbLayer),
+    Layer.provide(configLayer),
+  );
   return DataMigrationService.layer.pipe(Layer.provide(dataLayers), Layer.provide(baseLayer));
 };
 
@@ -226,7 +218,7 @@ export const exportCommand = Command.make("export", {
   ),
   withCredentials: Flag.Boolean("with-credentials").pipe(
     Flag.withDescription(
-      "Encrypt and include portable provider, MCP, and bot credentials (requires a passphrase).",
+      "Encrypt and include portable provider and MCP credentials (requires a passphrase).",
     ),
     Flag.withDefault(false),
   ),
@@ -241,13 +233,13 @@ export const exportCommand = Command.make("export", {
     Flag.withDefault(false),
   ),
   noWorkspaces: Flag.Boolean("no-workspaces").pipe(
-    Flag.withDescription("Exclude managed projects/, scratch/, and bot workspaces."),
+    Flag.withDescription("Exclude managed projects/ and scratch/ workspaces."),
     Flag.withDefault(false),
   ),
 }).pipe(
   Command.withShortDescription("Pack AnyWork user data into a portable .anywork-backup archive."),
   Command.withDescription(
-    "Export database, settings, keybindings, themes, skills, plugins, MCP connectors, bots, and optionally attachments, managed workspaces, and encrypted credentials into a portable .anywork-backup archive.",
+    "Export database, settings, keybindings, themes, skills, plugins, MCP connectors, and optionally attachments, managed workspaces, and encrypted credentials into a portable .anywork-backup archive.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -319,9 +311,7 @@ export const importCommand = Command.make("import", {
     Flag.atLeast(0),
   ),
   keepEnabled: Flag.Boolean("keep-enabled").pipe(
-    Flag.withDescription(
-      "Keep scheduled tasks and bot IM channels enabled instead of pausing them on import.",
-    ),
+    Flag.withDescription("Keep scheduled tasks enabled instead of pausing them on import."),
     Flag.withDefault(false),
   ),
   passphrase: Flag.String("passphrase").pipe(
@@ -338,14 +328,14 @@ export const importCommand = Command.make("import", {
   ),
   categories: Flag.String("categories").pipe(
     Flag.withDescription(
-      "Comma-separated categories to import (projects,tasks,settings,keybindings,themes,skills,plugins,mcp,bots). Defaults to all.",
+      "Comma-separated categories to import (projects,tasks,settings,keybindings,themes,skills,plugins,mcp). Defaults to all.",
     ),
     Flag.optional,
   ),
 }).pipe(
   Command.withShortDescription("Import an AnyWork .anywork-backup archive."),
   Command.withDescription(
-    "Verify and import projects, threads, workspaces, scheduled tasks, settings, themes, skills, plugins, MCP connectors, and bots from an AnyWork .anywork-backup archive.",
+    "Verify and import projects, threads, workspaces, scheduled tasks, settings, themes, skills, plugins, and MCP connectors from an AnyWork .anywork-backup archive.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -373,7 +363,7 @@ export const importCommand = Command.make("import", {
         `  Source:     ${report.manifest.source.platform}/${report.manifest.source.arch} (AnyWork ${report.manifest.appVersion}, schema v${report.manifest.databaseMigrationHead})`,
       );
       yield* Console.log(
-        `  Contents:   ${report.counts.projects} projects, ${report.counts.threads} threads, ${report.counts.bots} bots, ${report.counts.skills} skills, ${report.counts.plugins} plugins, ${report.counts.mcpConnectors} MCP connectors, ${report.counts.scheduledTasks} tasks`,
+        `  Contents:   ${report.counts.projects} projects, ${report.counts.threads} threads, ${report.counts.skills} skills, ${report.counts.plugins} plugins, ${report.counts.mcpConnectors} MCP connectors, ${report.counts.scheduledTasks} tasks`,
       );
       yield* Console.log(
         `  Credentials: ${report.requiresPassphrase ? "Encrypted (secrets.enc present)" : "Not included"}`,

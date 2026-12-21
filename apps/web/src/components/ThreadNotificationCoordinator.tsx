@@ -11,7 +11,6 @@ import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entitie
 import type { EnvironmentId, OrchestrationV2ThreadShell, ThreadId } from "@t3tools/contracts";
 import { monitorHoldsWakeCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ClientSettings } from "@t3tools/contracts/settings";
-import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import type { AtomRegistry } from "effect/reactivity";
 import {
@@ -27,9 +26,7 @@ import {
   subscribeClientSettings,
   subscribeClientSettingsHydration,
 } from "../hooks/useSettings";
-import { isBotsFeatureEnabled } from "../env";
 import { isWindowsPlatform } from "../lib/utils";
-import { botByPrimaryThreadKeyAtom, botScopeThreadKey } from "../state/bots";
 import { environmentSummaries } from "../state/presentation";
 import { environmentShell } from "../state/shell";
 import { environmentThreadShells } from "../state/threads";
@@ -111,41 +108,11 @@ export function startThreadNotifications(
       environmentId?: EnvironmentId;
       threadId?: ThreadId;
     };
-  const activeBotSelection = () => {
-    if (!isBotsFeatureEnabled) return null;
-    const location = router.state.location;
-    if (location?.pathname !== "/bots") return null;
-    const search = (location.search ?? {}) as { bot?: string; env?: string };
-    return typeof search.bot === "string" && search.bot.length > 0
-      ? {
-          botId: search.bot,
-          environmentId:
-            typeof search.env === "string" && search.env.length > 0 ? search.env : null,
-        }
-      : null;
-  };
   const closeOpenedThreadToasts = () => {
     const { environmentId, threadId } = activeThread();
     if (environmentId !== undefined && threadId !== undefined) {
       const opened = threadKey({ environmentId, threadId });
       closeToasts((key) => key === opened);
-      return;
-    }
-    const activeBot = activeBotSelection();
-    if (activeBot === null) return;
-    const botMap = registry.get(botByPrimaryThreadKeyAtom);
-    for (const entry of botMap.values()) {
-      if (entry.bot.id !== activeBot.botId) continue;
-      if (activeBot.environmentId !== null && entry.environmentId !== activeBot.environmentId) {
-        continue;
-      }
-      if (entry.bot.primaryThreadId !== null) {
-        const opened = threadKey({
-          environmentId: entry.environmentId,
-          threadId: entry.bot.primaryThreadId,
-        });
-        closeToasts((key) => key === opened);
-      }
     }
   };
   // A notification shown before the tag filter turned on must not stay on screen. While hiding,
@@ -185,20 +152,7 @@ export function startThreadNotifications(
       return;
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
     const active = activeThread();
-    const activeBot = activeBotSelection();
-    const botEntry = registry
-      .get(botByPrimaryThreadKeyAtom)
-      .get(botScopeThreadKey(environmentId, thread.id));
-    if (!isBotsFeatureEnabled && (state.raw.botOwnership !== undefined || botEntry !== undefined)) {
-      return;
-    }
-    const bot = botEntry?.bot ?? null;
-    const isViewingTarget =
-      (active.environmentId === environmentId && active.threadId === thread.id) ||
-      (bot !== null &&
-        activeBot !== null &&
-        activeBot.botId === bot.id &&
-        (activeBot.environmentId === null || activeBot.environmentId === environmentId));
+    const isViewingTarget = active.environmentId === environmentId && active.threadId === thread.id;
 
     const statusLabel =
       status === "approval"
@@ -210,32 +164,9 @@ export function startThreadNotifications(
             : status === "request"
               ? m(msg("Guest request"))
               : m(msg("Input needed"));
-    const title =
-      bot !== null
-        ? kind === "completion"
-          ? bot.name
-          : `${bot.name} (${statusLabel})`
-        : kind === "completion"
-          ? m(msg("Thread completed"))
-          : statusLabel;
-    const latestAssistantPreview =
-      bot !== null && state.raw.latestVisibleMessage?.role === "assistant"
-        ? state.raw.latestVisibleMessage.text.replace(/\s+/g, " ").trim().slice(0, 140)
-        : "";
-    const body =
-      bot !== null
-        ? latestAssistantPreview.length > 0
-          ? latestAssistantPreview
-          : bot.description.trim() || thread.title
-        : thread.title;
+    const title = kind === "completion" ? m(msg("Thread completed")) : statusLabel;
+    const body = thread.title;
     const openTarget = () => {
-      if (bot !== null) {
-        void router.navigate({
-          to: "/bots",
-          search: { bot: bot.id, env: environmentId },
-        });
-        return;
-      }
       void router.navigate({
         to: "/$environmentId/$threadId",
         params: { environmentId, threadId: thread.id },
@@ -274,7 +205,7 @@ export function startThreadNotifications(
             ),
         },
         actionProps: {
-          children: bot !== null ? m(msg("Open bot")) : m(msg("Open thread")),
+          children: m(msg("Open thread")),
           onClick: () => {
             toastManager.close(toastId);
             openTarget();
@@ -322,14 +253,9 @@ export function startThreadNotifications(
       environmentThreadShells.pendingSubagentRequestsAtom(environmentId),
     );
     const delegatedUnderParent = registry.get(environmentThreadShells.delegatedUnderParentAtom);
-    const botByPrimaryThreadKey = registry.get(botByPrimaryThreadKeyAtom);
     const changed: Array<[NotificationState | undefined, NotificationState]> = [];
     for (const rawThread of threads) {
       if (
-        rawThread.botOwnership?.role === "scheduled" ||
-        (!isBotsFeatureEnabled &&
-          (rawThread.botOwnership !== undefined ||
-            botByPrimaryThreadKey.has(botScopeThreadKey(environmentId, rawThread.id)))) ||
         isShownUnderParent(
           { environmentId, threadId: rawThread.id },
           rawThread.lineage,
@@ -369,15 +295,6 @@ export function startThreadNotifications(
       const settled = completed && !monitorHoldsWakeCompletion(rawThread);
       const parsedCompletedAt = Date.parse(thread.latestRun?.completedAt ?? "");
       const completedAt = Number.isFinite(parsedCompletedAt) ? parsedCompletedAt : null;
-      const isBotPrimaryThread = botByPrimaryThreadKey.has(
-        botScopeThreadKey(environmentId, rawThread.id),
-      );
-      const latestAssistant =
-        isBotPrimaryThread && rawThread.latestVisibleMessage?.role === "assistant"
-          ? rawThread.latestVisibleMessage
-          : null;
-      const proactiveMessageAt =
-        latestAssistant !== null ? DateTime.toEpochMillis(latestAssistant.updatedAt) : null;
       const state = {
         raw: rawThread,
         subagentRequest,
@@ -388,7 +305,6 @@ export function startThreadNotifications(
         settled,
         completedAt: settled ? completedAt : null,
         backgroundWake: rawThread.latestRunBackgroundWake === true,
-        proactiveMessageAt,
       };
       next.set(thread.id, state);
       changed.push([prior, state]);

@@ -914,7 +914,6 @@ describe("PluginManagerService", () => {
               } as unknown as ProviderRegistry.ProviderRegistry["Service"]),
               Layer.succeed(TextGeneration.TextGeneration, {
                 generateTranscriptionPostProcessing: () => Effect.die("unused"),
-                generateBotMemoryDistillation: () => Effect.die("unused"),
                 generateCommitMessage: () => Effect.die("unused"),
                 generatePrContent: () => Effect.die("unused"),
                 generateBranchName: () => Effect.die("unused"),

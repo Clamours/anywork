@@ -22,7 +22,6 @@ import {
 } from "lucide-react";
 import { memo, useState } from "react";
 
-import { isBotsFeatureEnabled } from "../../env";
 import { m } from "../../i18n/messages";
 import { useProjects } from "../../state/entities";
 import { useEnvironment } from "../../state/environments";
@@ -98,7 +97,6 @@ export const ScheduledTaskProposalCard = memo(function ScheduledTaskProposalCard
       project.id === (liveTask?.projectId ?? proposal.projectId),
   );
   const projectLabel = liveProject?.title ?? proposal.projectName ?? null;
-  const isBotRoutine = isBotsFeatureEnabled && (liveTask?.botId ?? proposal.botId) != null;
   const promptLines = displayPrompt.split("\n").length;
   const canCollapsePrompt = displayPrompt.length > 180 || promptLines > 3;
 
@@ -192,7 +190,7 @@ export const ScheduledTaskProposalCard = memo(function ScheduledTaskProposalCard
               className="size-3.5 shrink-0 text-muted-foreground"
             />
             <Badge variant="secondary" size="sm">
-              {isBotRoutine ? <T>Suggested routine</T> : <T>Suggested schedule</T>}
+              <T>Suggested schedule</T>
             </Badge>
             <span className="truncate text-xs text-muted-foreground">{cadenceText}</span>
           </div>
@@ -220,13 +218,7 @@ export const ScheduledTaskProposalCard = memo(function ScheduledTaskProposalCard
         ) : null}
 
         <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-2xs text-muted-foreground">
-          {isBotsFeatureEnabled && proposal.botName ? (
-            <span>
-              <T>
-                Bot: <Var>{proposal.botName}</Var>
-              </T>
-            </span>
-          ) : projectLabel ? (
+          {projectLabel ? (
             <span>
               <T>
                 Project: <Var>{projectLabel}</Var>

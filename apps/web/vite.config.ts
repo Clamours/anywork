@@ -49,7 +49,6 @@ const configuredDesktopUpdateRepository =
   process.env.GITHUB_REPOSITORY?.trim() ||
   "";
 const configuredFeatureSecrets = process.env.ANYWORK_FEATURE_SECRETS?.trim() || "";
-const configuredFeatureBots = process.env.ANYWORK_FEATURE_BOTS?.trim() || "";
 const configuredHostedAppUrl = (() => {
   const explicitHostedAppUrl = process.env.VITE_HOSTED_APP_URL?.trim();
   if (explicitHostedAppUrl) {
@@ -362,7 +361,6 @@ export default defineConfig(({ command }) => {
         configuredDesktopUpdateRepository,
       ),
       "import.meta.env.ANYWORK_FEATURE_SECRETS": JSON.stringify(configuredFeatureSecrets),
-      "import.meta.env.ANYWORK_FEATURE_BOTS": JSON.stringify(configuredFeatureBots),
       "import.meta.env.VITE_RELEASE_CHANNEL": JSON.stringify(configuredReleaseChannel),
       "import.meta.env.APP_VERSION": JSON.stringify(configuredAppVersion),
     },

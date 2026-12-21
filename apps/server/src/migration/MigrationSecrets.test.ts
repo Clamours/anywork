@@ -35,7 +35,6 @@ describe("MigrationSecrets", () => {
       "mcp-connector-oauth-notion",
       "mcp-connector-oauth-dcr-notion",
       "issue-tracker-jira-token",
-      "bot-notification-channel-feishu-1",
       "bitbucket-access-token",
       "bitbucket-api-token",
       "github-token-default",

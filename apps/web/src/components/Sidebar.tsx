@@ -60,7 +60,7 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { isBotsFeatureEnabled, isElectron } from "../env";
+import { isElectron } from "../env";
 import {
   resolveShortcutCommand,
   shortcutLabelForCommand,
@@ -180,7 +180,6 @@ import {
 import { SidebarContent, SidebarGroup, useSidebar } from "./ui/sidebar";
 import { SidebarChromeFooter, SidebarChromeHeader } from "./sidebar/SidebarChrome";
 import { SidebarHeaderIconButton, SidebarThreadHeader } from "./sidebar/SidebarThreadHeader";
-import { SidebarBotsSection } from "./sidebar/SidebarBotsSection";
 import { SidebarWorkNav } from "./sidebar/SidebarWorkNav";
 import { Tooltip, TooltipPopup, TooltipProvider, TooltipTrigger } from "./ui/tooltip";
 import {
@@ -2137,7 +2136,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         onNavigateToDraft={navigateToDraft}
                         onDraftContextMenu={handleDraftContextMenu}
                       />,
-                      ...(isBotsFeatureEnabled ? [<SidebarBotsSection key="section-bots" />] : []),
                     ];
 
                     if (projectFolders.length > 0) {

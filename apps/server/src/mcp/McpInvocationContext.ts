@@ -1,6 +1,5 @@
 import {
   type AuthMcpClientAccess,
-  type BotId,
   ComputerAutomationUnavailableError,
   type EnvironmentId,
   McpCapabilityUnavailableError,
@@ -31,7 +30,6 @@ const ALL_MCP_CAPABILITIES = [
   "pull-requests",
   "issues",
   "background-wait",
-  "bot-memory",
 ] as const;
 export type McpCapability = (typeof ALL_MCP_CAPABILITIES)[number];
 
@@ -41,8 +39,6 @@ export interface McpThreadCaller {
   readonly providerInstanceId: ProviderInstanceId;
   /** A delegated child task; its parent owns the work it hands back. */
   readonly subagent?: boolean;
-  /** Present when this thread is owned by a persistent Bot. */
-  readonly botId?: BotId;
 }
 
 export interface McpClientCaller {
@@ -170,15 +166,10 @@ export interface McpInvocationScope {
   /** False when the calling thread's project is on no forge T3 reads; `/mcp` reads it per request. */
   readonly forge?: boolean;
   /**
-   * Optional per-session MCP Hub connector allowlist (enforced for Bots).
+   * Optional per-session MCP Hub connector allowlist.
    * `null` or `undefined` allows all enabled connectors.
    */
   readonly allowedConnectorIds?: ReadonlySet<McpConnectorId> | null;
-  /**
-   * When true for a Bot session, up to a bounded cap of allowed read-only MCP Hub connector
-   * proxy tools (`ext__*` with `readOnlyHint: true`) are exposed directly without `tool_search`.
-   */
-  readonly exposeReadOnlyConnectorToolsDirectly?: boolean;
   /** Requested deferred MCP exposure mode from `t3-tool-exposure` header, if any. */
   readonly toolExposure?: McpToolExposureMode | undefined;
 }
@@ -249,23 +240,13 @@ export const hiddenWithoutForge = (): boolean => {
   return scope?.forge !== false;
 };
 
-/** `McpSchema.EnabledWhen` for persistent Bot memory tools; hidden outside Bot threads. */
-export const hiddenOutsideBotThreads = (): boolean => {
-  const fiber = Fiber.getCurrent();
-  const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
-  return scope?.thread?.botId !== undefined && scope.capabilities.has("bot-memory");
-};
-
-/** Checks per-session MCP Hub connector allowlist (enforced for Bot sessions). */
+/** Checks per-session MCP Hub connector allowlist. */
 export const allowsConnector = (connectorId: McpConnectorId): boolean => {
   const fiber = Fiber.getCurrent();
   const scope = fiber && Context.getOrUndefined(fiber.context, McpInvocationContext);
   const allowed = scope?.allowedConnectorIds;
   return allowed === undefined || allowed === null || allowed.has(connectorId);
 };
-
-export const isBotSession = (scope: McpInvocationScope | undefined): boolean =>
-  scope?.thread?.botId !== undefined;
 
 export type McpCapabilityError<C extends McpCapability> = C extends "preview"
   ? PreviewAutomationUnavailableError

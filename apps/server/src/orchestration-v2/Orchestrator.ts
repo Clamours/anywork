@@ -3981,7 +3981,6 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ...(command.linkOrigin === undefined || command.delegatedFrom === undefined
         ? {}
         : { delegatedFrom: command.delegatedFrom }),
-      ...(command.botOwnership === undefined ? {} : { botOwnership: command.botOwnership }),
       lineage: {
         parentThreadId: null,
         relationshipToParent: null,

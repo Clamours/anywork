@@ -146,7 +146,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  type ReactNode,
 } from "react";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
 import { WorkspaceMutationIdContext } from "./chat/ChatMarkdownMedia";
@@ -316,7 +315,6 @@ import {
 import type { AssistantCitationRequest } from "./chat/AssistantCitationSource";
 import { useCitedHistory } from "./chat/citationProcedure";
 import type { MessagesTimelineHistoryControls } from "./chat/MessagesTimeline";
-import type { BotTimelinePresentation } from "./chat/botTimelineDecorations";
 import { ThreadTimeline } from "./chat/ThreadTimeline";
 import { NativeChildWorkDialog } from "./chat/NativeChildWorkDialog";
 import { ProviderSubagentBar } from "./chat/ProviderSubagentBar";
@@ -445,13 +443,6 @@ type ChatViewProps =
       forceExpandedMobileComposer?: boolean;
       /** A side chat in its parent's right panel; the parent keeps the keyboard and workspace UI. */
       embedded?: SideChatParentPanel;
-      /** Customizes header, timeline, composer, and empty state for Bot IM direct messages. */
-      botSurface?: {
-        readonly header: ReactNode;
-        readonly bot: BotTimelinePresentation;
-        readonly composerPlaceholder?: string | undefined;
-        readonly emptyState?: ReactNode;
-      };
       routeKind: "server";
       draftId?: never;
     }
@@ -488,7 +479,6 @@ export default function ChatView(props: ChatViewProps) {
     embedded: parentPanel,
   } = props;
   const embedded = parentPanel !== undefined;
-  const botSurface = routeKind === "server" ? props.botSurface : undefined;
   const inlineComposer = routeKind === "draft" ? props.inlineComposer : undefined;
   const suppressShellChrome = embedded || inlineComposer !== undefined;
   const canOperateThread = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
@@ -1835,7 +1825,6 @@ export default function ChatView(props: ChatViewProps) {
         );
   const showComposerContextStrip =
     !embedded &&
-    botSurface === undefined &&
     !showProviderSubagentBar &&
     shouldShowComposerContextStrip({
       isDraftHeroState,
@@ -3461,7 +3450,7 @@ export default function ChatView(props: ChatViewProps) {
     onToggleThreadPanel: toggleThreadPanelStable,
     onToggleRightPanel: toggleRightPanelStable,
   } satisfies PanelLayoutControlsProps;
-  const showThreadDetailsSurface = botSurface === undefined && !isDraftHeroState && !timelineEmpty;
+  const showThreadDetailsSurface = !isDraftHeroState && !timelineEmpty;
   const panelToggleControls = (
     <PanelLayoutControls
       {...panelToggleControlProps}
@@ -3595,8 +3584,7 @@ export default function ChatView(props: ChatViewProps) {
               activeThreadModelSelection={activeThread?.modelSelection}
               activeProjectId={activeProject?.id ?? null}
               projectName={activeProject?.title}
-              placeholder={botSurface?.composerPlaceholder ?? inlineComposer?.placeholder}
-              minimalSurface={botSurface !== undefined}
+              placeholder={inlineComposer?.placeholder}
               citationCommentsEnabled={!embedded && activeThread?.lineage.sideChat !== true}
               compactThreadUnavailable={compactThreadUnavailable}
               compactDisabled={compactDisabled}
@@ -3757,9 +3745,7 @@ export default function ChatView(props: ChatViewProps) {
           state={deviceState}
         />
       )}
-      {rightPanelControlsAtRoot && !embedded && botSurface === undefined
-        ? panelLayoutControls
-        : null}
+      {rightPanelControlsAtRoot && !embedded ? panelLayoutControls : null}
       <div
         className={cn(
           "flex min-h-0 min-w-0 flex-col overflow-x-hidden",
@@ -3776,7 +3762,6 @@ export default function ChatView(props: ChatViewProps) {
             data-chat-header
             className={cn(
               "relative select-none bg-background [[data-panel-animations=true]_&]:motion-safe:transition-[padding-left] [[data-panel-animations=true]_&]:motion-safe:duration-(--panel-animation-duration) [[data-panel-animations=true]_&]:motion-safe:ease-out",
-              botSurface !== undefined && "border-b border-border/50",
               isElectron
                 ? cn(
                     "drag-region flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center px-3 sm:px-5",
@@ -3788,21 +3773,15 @@ export default function ChatView(props: ChatViewProps) {
               COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
             )}
           >
-            {isElectron && rightPanelControlsAtRoot && botSurface === undefined ? (
+            {isElectron && rightPanelControlsAtRoot ? (
               <span
                 aria-hidden
                 className="pointer-events-none fixed top-[var(--workspace-controls-top)] right-[var(--workspace-controls-right)] h-[var(--workspace-topbar-height)] w-28 [-webkit-app-region:no-drag]"
               />
             ) : null}
-            {!rightPanelControlsAtRoot && !rightPanelControlsInPanel && botSurface === undefined
-              ? panelLayoutControls
-              : null}
-            {inlineRightPanelOwnsTitleBar && botSurface === undefined
-              ? threadPanelHeaderControl
-              : null}
-            {botSurface !== undefined ? (
-              botSurface.header
-            ) : isDraftHeroState && !isServerThread ? null : (
+            {!rightPanelControlsAtRoot && !rightPanelControlsInPanel ? panelLayoutControls : null}
+            {inlineRightPanelOwnsTitleBar ? threadPanelHeaderControl : null}
+            {isDraftHeroState && !isServerThread ? null : (
               <ChatHeader
                 activeThreadEnvironmentId={activeThread.environmentId}
                 activeThreadId={activeThread.id}
@@ -3981,31 +3960,14 @@ export default function ChatView(props: ChatViewProps) {
                   onIsAtEndChange={onIsAtEndChangeStable}
                   onViewportAttach={attachTimelineViewport}
                   onFooterGrow={onTimelineFooterGrowStable}
-                  hideEmptyPlaceholder={
-                    isDraftHeroState || threadDetailLoading || botSurface?.emptyState !== undefined
-                  }
+                  hideEmptyPlaceholder={isDraftHeroState || threadDetailLoading}
                   emptyPlaceholderInset={composerReservedHeight}
                   topFadeEnabled={!hasTimelineTopBanner}
-                  botPresentation={botSurface?.bot}
                   {...(threadHistoryControls === undefined
                     ? {}
                     : { historyControls: threadHistoryControls })}
                 />
               </WorkspaceMutationIdContext>
-
-              {botSurface?.emptyState !== undefined &&
-              timelineEntriesInput.optimisticMessages.length === 0 &&
-              timelineEntriesInput.anchoredMessages.length === 0 &&
-              (serverProjection?.visibleTurnItems.length ?? 0) === 0 &&
-              !isWorking &&
-              !threadDetailLoading ? (
-                <div
-                  className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-6"
-                  style={{ paddingBottom: composerReservedHeight }}
-                >
-                  <div className="pointer-events-auto w-full max-w-lg">{botSurface.emptyState}</div>
-                </div>
-              ) : null}
 
               {showScrollToBottom && !isThreadFindActive && (
                 <ScrollToEndButton

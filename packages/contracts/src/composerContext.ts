@@ -221,7 +221,7 @@ export const ThreadContextRecord = Schema.Struct({
 export type ThreadContextRecord = typeof ThreadContextRecord.Type;
 
 /**
- * A project/space attached as context so an agent (or Bot) can inspect its workspace,
+ * A project/space attached as context so an agent can inspect its workspace,
  * list its threads, or launch new work in it without guessing paths.
  */
 export const ProjectContextRecord = Schema.Struct({

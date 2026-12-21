@@ -15,11 +15,10 @@ import {
 } from "./DataMigrationSection.logic";
 
 const sampleEstimate: MigrationEstimateResult = {
-  totalBytes: 1000,
+  totalBytes: 950,
   database: { bytes: 500, itemCount: 1 },
   config: { bytes: 50, itemCount: 3 },
   plugins: { bytes: 100, itemCount: 5 },
-  bots: { bytes: 50, itemCount: 2 },
   attachments: { bytes: 200, itemCount: 4 },
   managedWorkspaces: { bytes: 80, itemCount: 6 },
   credentials: { bytes: 20, itemCount: 2 },
@@ -31,7 +30,7 @@ const basePreflight: MigrationPreflightReport = {
     schemaVersion: 1,
     createdAt: "2026-12-15T00:00:00.000Z",
     appVersion: "1.0.0",
-    databaseMigrationHead: 110,
+    databaseMigrationHead: 106,
     source: {
       platform: "darwin",
       arch: "arm64",
@@ -44,20 +43,18 @@ const basePreflight: MigrationPreflightReport = {
       attachments: { included: true, bytes: 200, fileCount: 4 },
       managedWorkspaces: { included: true, bytes: 80, fileCount: 6 },
       plugins: { included: true, bytes: 100, fileCount: 5 },
-      bots: { included: true, bytes: 50, fileCount: 2 },
       credentials: { included: true, bytes: 20, fileCount: 2 },
     },
     repositories: [],
     files: [],
   },
-  currentDatabaseMigrationHead: 110,
+  currentDatabaseMigrationHead: 106,
   compatible: true,
   requiresPassphrase: true,
   passphraseValid: false,
   counts: {
     projects: 1,
     threads: 2,
-    bots: 1,
     skills: 1,
     plugins: 0,
     mcpConnectors: 1,
@@ -86,14 +83,14 @@ describe("DataMigrationSection.logic", () => {
         includeManagedWorkspaces: false,
         includeCredentials: false,
       }),
-    ).toBe(700);
+    ).toBe(650);
     expect(
       computeEstimatedExportBytes(sampleEstimate, {
         includeAttachments: true,
         includeManagedWorkspaces: true,
         includeCredentials: true,
       }),
-    ).toBe(1000);
+    ).toBe(950);
   });
 
   it("prefills suggested local paths and omits unchanged or empty mappings", () => {
@@ -111,7 +108,7 @@ describe("DataMigrationSection.logic", () => {
   });
 
   it("gates execution on compatibility, disk space, passphrase unlock, permissions, and selected categories", () => {
-    expect(countSelectedMergeCategories(DEFAULT_MIGRATION_MERGE_CATEGORIES)).toBe(8);
+    expect(countSelectedMergeCategories(DEFAULT_MIGRATION_MERGE_CATEGORIES)).toBe(7);
 
     // Locked credentials block execution when includeCredentials is true, but allow when false.
     expect(
@@ -148,7 +145,6 @@ describe("DataMigrationSection.logic", () => {
       themes: false,
       skillsAndPlugins: false,
       mcpConnectors: false,
-      bots: false,
     };
     expect(
       canExecutePreparedImport({

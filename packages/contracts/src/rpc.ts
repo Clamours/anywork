@@ -506,39 +506,6 @@ import {
   ComputerSubscribeStateInput,
 } from "./computer.ts";
 import {
-  BotDeleteInput,
-  BotDetail,
-  BotError,
-  BotGetInput,
-  BotListInput,
-  BotListResult,
-  BotMemoryDeleteInput,
-  BotMemoryDeleteResult,
-  BotMemoryListInput,
-  BotMemoryListResult,
-  BotMemoryWriteInput,
-  BotMemoryWriteResult,
-  BotNotificationChannelDeleteInput,
-  BotNotificationChannelDeleteResult,
-  BotNotificationChannelListInput,
-  BotNotificationChannelListResult,
-  BotNotificationChannelTestInput,
-  BotNotificationChannelTestResult,
-  BotNotificationChannelUpsertInput,
-  BotNotificationChannelUpsertResult,
-  BotOpenPrimaryThreadInput,
-  BotMarkReadInput,
-  BotMarkReadResult,
-  BotOpenPrimaryThreadResult,
-  BotRecord,
-  BotSetStatusInput,
-  BotUpsertInput,
-  ThreadWatchCancelInput,
-  ThreadWatchCancelResult,
-  ThreadWatchListInput,
-  ThreadWatchListResult,
-} from "./bot.ts";
-import {
   ManagedSkillDeleteInput,
   ManagedSkillDetail,
   ManagedSkillGetInput,
@@ -786,24 +753,6 @@ export const WS_METHODS = {
   scheduledTasksListWebhookDeliveries: "scheduledTasks.listWebhookDeliveries",
   scheduledTasksGetWebhookDelivery: "scheduledTasks.getWebhookDelivery",
   scheduledTasksListRuns: "scheduledTasks.listRuns",
-
-  botsList: "bots.list",
-  botsSubscribe: "bots.subscribe",
-  botsGet: "bots.get",
-  botsUpsert: "bots.upsert",
-  botsSetStatus: "bots.setStatus",
-  botsDelete: "bots.delete",
-  botsOpenPrimaryThread: "bots.openPrimaryThread",
-  botsMarkRead: "bots.markRead",
-  botsMemoryList: "bots.memory.list",
-  botsMemoryWrite: "bots.memory.write",
-  botsMemoryDelete: "bots.memory.delete",
-  botsWatchesList: "bots.watches.list",
-  botsWatchesCancel: "bots.watches.cancel",
-  botsChannelsList: "bots.channels.list",
-  botsChannelsUpsert: "bots.channels.upsert",
-  botsChannelsDelete: "bots.channels.delete",
-  botsChannelsTest: "bots.channels.test",
 
   cloudGetRelayClientStatus: "cloud.getRelayClientStatus",
   cloudInstallRelayClient: "cloud.installRelayClient",
@@ -2770,109 +2719,6 @@ const WsScheduledTasksListRunsRpc = Rpc.make(WS_METHODS.scheduledTasksListRuns, 
   error: Schema.Union([ScheduledTaskError, EnvironmentAuthorizationError]),
 });
 
-const WsBotsListRpc = Rpc.make(WS_METHODS.botsList, {
-  payload: BotListInput,
-  success: BotListResult,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-});
-
-const WsBotsSubscribeRpc = Rpc.make(WS_METHODS.botsSubscribe, {
-  payload: BotListInput,
-  success: BotListResult,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-  stream: true,
-});
-
-const WsBotsGetRpc = Rpc.make(WS_METHODS.botsGet, {
-  payload: BotGetInput,
-  success: BotDetail,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-});
-
-const WsBotsUpsertRpc = Rpc.make(WS_METHODS.botsUpsert, {
-  payload: BotUpsertInput,
-  success: BotDetail,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-});
-
-const WsBotsSetStatusRpc = Rpc.make(WS_METHODS.botsSetStatus, {
-  payload: BotSetStatusInput,
-  success: BotRecord,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-});
-
-const WsBotsDeleteRpc = Rpc.make(WS_METHODS.botsDelete, {
-  payload: BotDeleteInput,
-  success: Schema.Void,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-});
-
-const WsBotsOpenPrimaryThreadRpc = Rpc.make(WS_METHODS.botsOpenPrimaryThread, {
-  payload: BotOpenPrimaryThreadInput,
-  success: BotOpenPrimaryThreadResult,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-});
-
-const WsBotsMarkReadRpc = Rpc.make(WS_METHODS.botsMarkRead, {
-  payload: BotMarkReadInput,
-  success: BotMarkReadResult,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-});
-
-const WsBotsMemoryListRpc = Rpc.make(WS_METHODS.botsMemoryList, {
-  payload: BotMemoryListInput,
-  success: BotMemoryListResult,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-});
-
-const WsBotsMemoryWriteRpc = Rpc.make(WS_METHODS.botsMemoryWrite, {
-  payload: BotMemoryWriteInput,
-  success: BotMemoryWriteResult,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-});
-
-const WsBotsMemoryDeleteRpc = Rpc.make(WS_METHODS.botsMemoryDelete, {
-  payload: BotMemoryDeleteInput,
-  success: BotMemoryDeleteResult,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-});
-
-const WsBotsWatchesListRpc = Rpc.make(WS_METHODS.botsWatchesList, {
-  payload: ThreadWatchListInput,
-  success: ThreadWatchListResult,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-});
-
-const WsBotsWatchesCancelRpc = Rpc.make(WS_METHODS.botsWatchesCancel, {
-  payload: ThreadWatchCancelInput,
-  success: ThreadWatchCancelResult,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-});
-
-const WsBotsChannelsListRpc = Rpc.make(WS_METHODS.botsChannelsList, {
-  payload: BotNotificationChannelListInput,
-  success: BotNotificationChannelListResult,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-});
-
-const WsBotsChannelsUpsertRpc = Rpc.make(WS_METHODS.botsChannelsUpsert, {
-  payload: BotNotificationChannelUpsertInput,
-  success: BotNotificationChannelUpsertResult,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-});
-
-const WsBotsChannelsDeleteRpc = Rpc.make(WS_METHODS.botsChannelsDelete, {
-  payload: BotNotificationChannelDeleteInput,
-  success: BotNotificationChannelDeleteResult,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-});
-
-const WsBotsChannelsTestRpc = Rpc.make(WS_METHODS.botsChannelsTest, {
-  payload: BotNotificationChannelTestInput,
-  success: BotNotificationChannelTestResult,
-  error: Schema.Union([BotError, EnvironmentAuthorizationError]),
-});
-
 const WsSubscribeAuthAccessRpc = Rpc.make(WS_METHODS.subscribeAuthAccess, {
   payload: Schema.Struct({}),
   success: AuthAccessStreamEvent,
@@ -2981,23 +2827,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsScheduledTasksListWebhookDeliveriesRpc,
   WsScheduledTasksGetWebhookDeliveryRpc,
   WsScheduledTasksListRunsRpc,
-  WsBotsListRpc,
-  WsBotsSubscribeRpc,
-  WsBotsGetRpc,
-  WsBotsUpsertRpc,
-  WsBotsSetStatusRpc,
-  WsBotsDeleteRpc,
-  WsBotsOpenPrimaryThreadRpc,
-  WsBotsMemoryListRpc,
-  WsBotsMemoryWriteRpc,
-  WsBotsMemoryDeleteRpc,
-  WsBotsWatchesListRpc,
-  WsBotsWatchesCancelRpc,
-  WsBotsChannelsListRpc,
-  WsBotsChannelsUpsertRpc,
-  WsBotsChannelsDeleteRpc,
-  WsBotsChannelsTestRpc,
-  WsBotsMarkReadRpc,
   WsServerReportClientActivityRpc,
   WsCloudGetRelayClientStatusRpc,
   WsCloudInstallRelayClientRpc,

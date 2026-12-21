@@ -22,9 +22,7 @@ import {
   ScreenScrollViewSurface,
 } from "../../components/ui/ScreenScrollView";
 import { cn } from "../../lib/cn";
-import { scopedProjectKey } from "../../lib/scopedEntities";
 import { uuidv4 } from "../../lib/uuid";
-import { botPrimaryThreadKeysAtom, hiddenBotWorkspaceProjectKeysAtom } from "../../state/bots";
 import { useProjects } from "../../state/entities";
 import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
@@ -39,8 +37,6 @@ export function SpacesRouteScreen() {
   const insets = useSafeAreaInsets();
   const rippleStyle = useResolveClassNames("bg-subtle-strong");
   const projects = useProjects();
-  const hiddenBotWorkspaceProjectKeys = useAtomValue(hiddenBotWorkspaceProjectKeysAtom);
-  const botPrimaryThreadKeys = useAtomValue(botPrimaryThreadKeysAtom);
   const groupingSettings = useMobileProjectGroupingSettings();
   const threads = useAtomValue(steadyNavigationThreadShellsAtom);
   const { environments, state: catalogState } = useWorkspaceState();
@@ -54,7 +50,6 @@ export function SpacesRouteScreen() {
   const threadCountByProject = new Map<string, number>();
   for (const thread of threads) {
     if (thread.archivedAt) continue;
-    if (botPrimaryThreadKeys.has(`${thread.environmentId}:${thread.id}`)) continue;
     const key = `${thread.environmentId}:${thread.projectId}`;
     threadCountByProject.set(key, (threadCountByProject.get(key) ?? 0) + 1);
   }
@@ -74,15 +69,13 @@ export function SpacesRouteScreen() {
       sensitivity: "base",
     });
   };
-  const isVisibleNonBotProject = (project: (typeof projects)[number]) =>
-    !isMobileScratchProject(project) &&
-    !hiddenBotWorkspaceProjectKeys.has(scopedProjectKey(project.environmentId, project.id));
+  const isVisibleSpace = (project: (typeof projects)[number]) => !isMobileScratchProject(project);
   const visibleSpaces = projects
-    .filter((project) => !project.archivedAt && isVisibleNonBotProject(project))
+    .filter((project) => !project.archivedAt && isVisibleSpace(project))
     .filter(matchesQuery)
     .sort(compareProjects);
   const archivedSpaces = projects
-    .filter((project) => Boolean(project.archivedAt) && isVisibleNonBotProject(project))
+    .filter((project) => Boolean(project.archivedAt) && isVisibleSpace(project))
     .filter(matchesQuery)
     .sort(compareProjects);
   const archivedExpanded = showArchived || (query.length > 0 && archivedSpaces.length > 0);

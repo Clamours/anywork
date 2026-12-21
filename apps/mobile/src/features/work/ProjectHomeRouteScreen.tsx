@@ -33,7 +33,6 @@ import { cn } from "../../lib/cn";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { relativeTime } from "../../lib/time";
 import { uuidv4 } from "../../lib/uuid";
-import { botPrimaryThreadKeysAtom } from "../../state/bots";
 import { useProjects } from "../../state/entities";
 import { useEnvironmentPresentation } from "../../state/presentation";
 import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
@@ -70,7 +69,6 @@ export function ProjectHomeRouteScreen(props: StaticScreenProps<ProjectHomeRoute
   const rippleStyle = useResolveClassNames("bg-subtle-strong");
   const projects = useProjects();
   const threads = useAtomValue(steadyNavigationThreadShellsAtom);
-  const botPrimaryThreadKeys = useAtomValue(botPrimaryThreadKeysAtom);
   const groupingSettings = useMobileProjectGroupingSettings();
   const { environments } = useWorkspaceState();
 
@@ -126,8 +124,7 @@ export function ProjectHomeRouteScreen(props: StaticScreenProps<ProjectHomeRoute
       (thread) =>
         thread.archivedAt === null &&
         thread.environmentId === project.environmentId &&
-        thread.projectId === project.id &&
-        !botPrimaryThreadKeys.has(`${thread.environmentId}:${thread.id}`),
+        thread.projectId === project.id,
     );
     return [...filtered].sort((left, right) => {
       const leftPinned = left.pinnedAt != null;
@@ -137,7 +134,7 @@ export function ProjectHomeRouteScreen(props: StaticScreenProps<ProjectHomeRoute
       const rightTs = Date.parse(resolveThreadActivityTimestamp(right) ?? right.createdAt) || 0;
       return rightTs - leftTs;
     });
-  }, [project, threads, botPrimaryThreadKeys]);
+  }, [project, threads]);
 
   const outputs = useMemo(() => {
     if (!project || !canRead) return [];

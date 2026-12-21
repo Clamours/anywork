@@ -131,11 +131,6 @@ vi.mock("../../state/session", () => ({
   readEnvironmentScope: () => true,
   usePreparedConnection: () => ({ _tag: "None" }),
 }));
-vi.mock("../../state/bots", () => ({
-  botsEnvironment: {
-    list: () => ({}),
-  },
-}));
 vi.mock("../../state/server", () => ({
   serverEnvironment: {
     scheduledTasksLive: () => ({}),

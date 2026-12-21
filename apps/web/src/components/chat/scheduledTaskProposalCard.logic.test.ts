@@ -1,5 +1,4 @@
 import {
-  BotId,
   CommandId,
   ProjectId,
   ProviderInstanceId,
@@ -26,8 +25,6 @@ function makeProposal(overrides: Partial<ScheduledTaskProposal> = {}): Scheduled
     projectName: "t3code",
     threadId: null,
     threadMode: "new_thread",
-    botId: BotId.make("bot-1"),
-    botName: "Upstream Bot",
     silentUnlessSent: true,
     workspaceStrategy: { type: "root" },
     modelSelection: { instanceId: ProviderInstanceId.make("claude-1"), model: "claude-sonnet" },
@@ -47,7 +44,6 @@ function makeTask(proposal: ScheduledTaskProposal, enabled: boolean): ScheduledT
     projectId: proposal.projectId,
     threadId: proposal.threadId,
     threadMode: proposal.threadMode,
-    ...(proposal.botId != null ? { botId: proposal.botId } : {}),
     ...(proposal.silentUnlessSent ? { silentUnlessSent: true } : {}),
     workspaceStrategy: proposal.workspaceStrategy,
     modelSelection: proposal.modelSelection,
@@ -101,7 +97,6 @@ describe("scheduledTaskProposalToDraftPreset", () => {
       scheduleMode: "fixed",
       timeOfDay: "09:05",
       weekdays: [1, 2, 3, 4, 5],
-      botId: BotId.make("bot-1"),
       silentUnlessSent: true,
     });
 

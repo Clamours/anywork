@@ -109,7 +109,7 @@ export interface ComposerProjectItem {
 const COMPOSER_PROJECT_RESULT_LIMIT = 5;
 
 /**
- * Projects to reference from the composer `@` picker so agents and Bots can inspect
+ * Projects to reference from the composer `@` picker so agents can inspect
  * or coordinate work across projects without switching threads.
  */
 export function matchComposerProjectItems(

@@ -112,12 +112,8 @@ import Migration0101 from "./Migrations/101_DelegatedTaskReadIndexes.ts";
 import Migration0102 from "./Migrations/102_ThreadItemCounts.ts";
 import Migration0103 from "./Migrations/103_ProjectionProjectsSpaceContext.ts";
 import Migration0104 from "./Migrations/104_ThreadFileChanges.ts";
-import Migration0105 from "./Migrations/105_Bots.ts";
-import Migration0106 from "./Migrations/106_BotWorkspaceAndAvatar.ts";
-import Migration0107 from "./Migrations/107_ClearThreadSettlementAndSnooze.ts";
-import Migration0108 from "./Migrations/108_BotRoutinesAndChannels.ts";
-import Migration0109 from "./Migrations/109_BackfillBotThreadOwnership.ts";
-import Migration0110 from "./Migrations/110_BotImChannels.ts";
+import Migration0105 from "./Migrations/105_ScheduledTaskRunsAndQuietMode.ts";
+import Migration0106 from "./Migrations/106_ClearThreadSettlementAndSnooze.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -225,12 +221,8 @@ const migrationEntries = [
   [102, "ThreadItemCounts", Migration0102],
   [103, "ProjectionProjectsSpaceContext", Migration0103],
   [104, "ThreadFileChanges", Migration0104],
-  [105, "Bots", Migration0105],
-  [106, "BotWorkspaceAndAvatar", Migration0106],
-  [107, "ClearThreadSettlementAndSnooze", Migration0107],
-  [108, "BotRoutinesAndChannels", Migration0108],
-  [109, "BackfillBotThreadOwnership", Migration0109],
-  [110, "BotImChannels", Migration0110],
+  [105, "ScheduledTaskRunsAndQuietMode", Migration0105],
+  [106, "ClearThreadSettlementAndSnooze", Migration0106],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

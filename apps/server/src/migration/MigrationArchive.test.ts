@@ -27,7 +27,7 @@ function makeManifest(
     schemaVersion: DATA_MIGRATION_SCHEMA_VERSION,
     createdAt: "2026-12-15T00:00:00.000Z",
     appVersion: "1.0.0",
-    databaseMigrationHead: 110,
+    databaseMigrationHead: 106,
     source: {
       platform: "darwin",
       arch: "arm64",
@@ -40,7 +40,6 @@ function makeManifest(
       attachments: { included: false, bytes: 0, fileCount: 0 },
       managedWorkspaces: { included: false, bytes: 0, fileCount: 0 },
       plugins: { included: false, bytes: 0, fileCount: 0 },
-      bots: { included: false, bytes: 0, fileCount: 0 },
       credentials: { included: false, bytes: 0, fileCount: 0 },
     },
     repositories: [],

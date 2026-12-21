@@ -20,7 +20,7 @@ const SCRYPT_KEY_LEN = 32;
 const SCRYPT_MAXMEM = 64 * 1024 * 1024;
 const AAD_DOMAIN = "anywork-migration-secrets-v1";
 
-/** Strict prefix whitelist for portable user/provider/MCP/bot secrets in `userdata/secrets/*.bin`. */
+/** Strict prefix whitelist for portable user/provider/MCP secrets in `userdata/secrets/*.bin`. */
 const PORTABLE_SECRET_PREFIXES = [
   "provider-config-",
   "provider-env-",
@@ -34,7 +34,6 @@ const PORTABLE_SECRET_PREFIXES = [
   "mcp-hub-",
   "mcp-connector-oauth-",
   "mcp-connector-oauth-dcr-",
-  "bot-notification-channel-",
   "github-token-",
 ] as const;
 
@@ -92,14 +91,8 @@ export function isMcpConnectorSecretName(name: string): boolean {
   );
 }
 
-export function isBotChannelSecretName(name: string): boolean {
-  return isPortableSecretName(name) && name.startsWith("bot-notification-channel-");
-}
-
 export function isSettingsSecretName(name: string): boolean {
-  return (
-    isPortableSecretName(name) && !isMcpConnectorSecretName(name) && !isBotChannelSecretName(name)
-  );
+  return isPortableSecretName(name) && !isMcpConnectorSecretName(name);
 }
 
 export const MigrationSecretFileRecord = Schema.Struct({

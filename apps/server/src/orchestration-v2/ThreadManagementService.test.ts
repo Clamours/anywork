@@ -1,6 +1,5 @@
 import { expect, it } from "@effect/vitest";
 import {
-  BotId,
   CommandId,
   EnvironmentId,
   MessageId,
@@ -64,16 +63,12 @@ it("stamps authoritative provenance on commands that create threads or messages"
     interactionMode: "default",
     branch: null,
     worktreePath: null,
-    // A client cannot claim a linked environment's origin, a parent there, or Bot ownership.
+    // A client cannot claim a linked environment's origin or a parent there.
     linkOrigin: { sessionId: "forged", label: "Somewhere else" },
     delegatedFrom: {
       environmentId: EnvironmentId.make("environment:elsewhere"),
       threadId: ThreadId.make("thread:elsewhere"),
       title: "Somewhere else",
-    },
-    botOwnership: {
-      botId: BotId.make("bot:forged"),
-      role: "primary",
     },
     // A client's message goes through intake; only the server folds one into the creation.
     initialMessage: {
@@ -93,7 +88,6 @@ it("stamps authoritative provenance on commands that create threads or messages"
   });
   expect(stamped).not.toHaveProperty("linkOrigin");
   expect(stamped).not.toHaveProperty("delegatedFrom");
-  expect(stamped).not.toHaveProperty("botOwnership");
   expect(stamped).not.toHaveProperty("initialMessage");
 
   const forkCommand: OrchestrationV2Command = {

@@ -95,11 +95,6 @@ export type T3McpToolSummaryAction =
   | "office-document-preview"
   | "office-document-check"
   | "send-to-user"
-  | "bot-memory-update"
-  | "bot-memory-delete"
-  | "bot-memory-recall"
-  | "bot-soul-update"
-  | "thread-watch"
   | "connector-list"
   | "connector-search"
   | "connector-propose";
@@ -495,11 +490,6 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
     "office-document-check",
   ),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
-  bot_memory_update: tool(["Save", "Saving", "Saved", "bot memory"], "bot-memory-update"),
-  bot_memory_delete: tool(["Remove", "Removing", "Removed", "bot memory"], "bot-memory-delete"),
-  bot_memory_recall: tool(["Recall", "Recalling", "Recalled", "bot memory"], "bot-memory-recall"),
-  bot_soul_update: tool(["Update", "Updating", "Updated", "bot instructions"], "bot-soul-update"),
-  t3_thread_watch: tool(["Watch", "Watching", "Watching", "a thread"], "thread-watch"),
   t3_connector_list: tool(["List", "Listing", "Listed", "MCP connectors"], "connector-list"),
   t3_connector_search_registry: tool(
     ["Search", "Searching", "Searched", "MCP connector registry"],

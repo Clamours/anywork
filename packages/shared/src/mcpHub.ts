@@ -3,10 +3,6 @@ import * as Predicate from "effect/Predicate";
 const MCP_HUB_SERVER_PREFIX = "t3-hub:";
 const MCP_HUB_TOOL_PREFIX = "ext__";
 
-export function isMcpHubProxyToolName(toolName: string): boolean {
-  return toolName.startsWith(MCP_HUB_TOOL_PREFIX);
-}
-
 const MAX_TOOL_NAME_LENGTH = 64;
 const SANITIZE_SEGMENT = /[^a-zA-Z0-9_-]+/g;
 

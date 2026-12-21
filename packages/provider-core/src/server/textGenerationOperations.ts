@@ -2,7 +2,6 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import {
-  BotMemoryDistillationOutput,
   type ChatAttachment,
   type ModelSelection,
   SkillGroupingOutput,
@@ -188,17 +187,6 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
       });
     });
 
-  const generateBotMemoryDistillation: ProviderTextGeneration["generateBotMemoryDistillation"] =
-    Effect.fn(`${name}.generateBotMemoryDistillation`)(function* (input) {
-      return yield* run({
-        operation: "generateBotMemoryDistillation",
-        cwd: input.cwd,
-        prompt: input.prompt,
-        outputSchema: BotMemoryDistillationOutput,
-        modelSelection: input.modelSelection,
-      });
-    });
-
   const generateSkillGrouping: ProviderTextGeneration["generateSkillGrouping"] = Effect.fn(
     `${name}.generateSkillGrouping`,
   )(function* (input) {
@@ -230,7 +218,6 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
-    generateBotMemoryDistillation,
     generateSkillGrouping,
   } satisfies ProviderTextGeneration;
 }

@@ -92,7 +92,6 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import * as BotStore from "../bots/BotStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   subagentResultForRun,
@@ -1287,7 +1286,6 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
-  const botStoreOpt = yield* Effect.serviceOption(BotStore.BotStore);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -2341,12 +2339,9 @@ const make = Effect.gen(function* () {
       const projectId = yield* resolveProjectTarget(parent, input.projectId);
       yield* assertLiveCallerForOtherProject(scope, parent, projectId);
       const project = yield* requireProject(projectId);
-      const callerBotId = scope.thread?.botId ?? null;
-      // Bot routines default to isolated background threads so quiet checks never pollute the DM;
-      // callers can still pass `bindToCurrentThread: true` to explicitly target the DM thread.
       const bindToCurrentThread =
         input.bindToCurrentThread ??
-        (callerBotId === null && parent !== undefined && parent.thread.projectId === projectId);
+        (parent !== undefined && parent.thread.projectId === projectId);
       if (bindToCurrentThread && (parent === undefined || parent.thread.projectId !== projectId)) {
         return yield* failure(
           "invalid_request",
@@ -2363,7 +2358,7 @@ const make = Effect.gen(function* () {
         .replace(/[\uD800-\uDBFF]$/, "");
       const title = input.title ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
       const threadMode = bindToCurrentThread
-        ? input.freshSession === true || (callerBotId !== null && input.freshSession !== false)
+        ? input.freshSession === true
           ? "fresh_session"
           : "continue"
         : "new_thread";
@@ -2375,12 +2370,6 @@ const make = Effect.gen(function* () {
         projectId,
         threadId: bindToCurrentThread && parent !== undefined ? parent.thread.id : null,
         threadMode,
-        ...(callerBotId !== null
-          ? {
-              botId: callerBotId,
-              silentUnlessSent: true,
-            }
-          : {}),
         workspaceStrategy: yield* scheduledTaskWorkspaceStrategy(bindToCurrentThread, projectId),
         modelSelection,
         runtimeMode: limits.runtimeMode,
@@ -2413,18 +2402,9 @@ const make = Effect.gen(function* () {
         const { parent, limits } = yield* loadCaller(scope, []);
         const projectId = yield* resolveProjectTarget(parent, input.projectId);
         const project = yield* requireProject(projectId);
-        const callerBotId = scope.thread?.botId ?? null;
-        const botName =
-          callerBotId !== null && Option.isSome(botStoreOpt)
-            ? yield* botStoreOpt.value.getById(callerBotId).pipe(
-                Effect.map(Option.map((bot) => bot.name)),
-                Effect.map(Option.getOrUndefined),
-                Effect.orElseSucceed(() => undefined),
-              )
-            : undefined;
         const bindToCurrentThread =
           input.bindToCurrentThread ??
-          (callerBotId === null && parent !== undefined && parent.thread.projectId === projectId);
+          (parent !== undefined && parent.thread.projectId === projectId);
         if (
           bindToCurrentThread &&
           (parent === undefined || parent.thread.projectId !== projectId)
@@ -2453,7 +2433,7 @@ const make = Effect.gen(function* () {
           .replace(/[\uD800-\uDBFF]$/, "");
         const title = input.title ?? (derivedTitle.length > 0 ? derivedTitle : "Scheduled task");
         const threadMode = bindToCurrentThread
-          ? input.freshSession === true || (callerBotId !== null && input.freshSession !== false)
+          ? input.freshSession === true
             ? "fresh_session"
             : "continue"
           : "new_thread";
@@ -2461,8 +2441,7 @@ const make = Effect.gen(function* () {
           bindToCurrentThread,
           projectId,
         );
-        const silentUnlessSent =
-          input.silentUnlessSent !== undefined ? input.silentUnlessSent : callerBotId !== null;
+        const silentUnlessSent = input.silentUnlessSent === true;
         const proposalId =
           input.clientRequestId !== undefined
             ? String(
@@ -2489,8 +2468,6 @@ const make = Effect.gen(function* () {
           ...(project.title.trim().length > 0 ? { projectName: project.title.trim() } : {}),
           threadId: bindToCurrentThread && parent !== undefined ? parent.thread.id : null,
           threadMode,
-          ...(callerBotId !== null ? { botId: callerBotId } : {}),
-          ...(botName !== undefined ? { botName } : {}),
           ...(silentUnlessSent ? { silentUnlessSent: true } : {}),
           workspaceStrategy,
           modelSelection,
@@ -2507,7 +2484,6 @@ const make = Effect.gen(function* () {
     listScheduledTasks: Effect.fn("OrchestratorMcpService.listScheduledTasks")(
       function* (scope, input) {
         const { parent } = yield* loadCaller(scope, []);
-        const callerBotId = scope.thread?.botId ?? null;
         const projectId = input.projectId ?? parent?.thread.projectId;
         const { tasks } = yield* scheduledTasks
           .list()
@@ -2524,12 +2500,6 @@ const make = Effect.gen(function* () {
               }
               if (input.projectId !== undefined) {
                 return task.projectId === input.projectId;
-              }
-              if (callerBotId !== null) {
-                return (
-                  task.botId === callerBotId ||
-                  (projectId !== undefined && task.projectId === projectId)
-                );
               }
               return projectId === undefined || task.projectId === projectId;
             })
@@ -3544,7 +3514,6 @@ const make = Effect.gen(function* () {
             )
           : null;
       const candidates = projectThreads
-        .filter((thread) => thread.botOwnership?.role !== "scheduled")
         .filter((thread) => mayBeLiveIds === null || mayBeLiveIds.has(thread.id))
         .filter(
           (thread) =>

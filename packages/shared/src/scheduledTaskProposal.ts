@@ -53,7 +53,6 @@ export function scheduledTaskProposalToUpsertInput(
     projectId: proposal.projectId,
     threadId: proposal.threadId,
     threadMode: proposal.threadMode,
-    ...(proposal.botId !== undefined ? { botId: proposal.botId } : {}),
     ...(proposal.silentUnlessSent !== undefined
       ? { silentUnlessSent: proposal.silentUnlessSent }
       : {}),

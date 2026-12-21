@@ -261,10 +261,6 @@ function sameApartFromStreaming(
   );
 }
 
-function isBotOwnedThread(thread: Pick<OrchestrationV2ThreadShell, "botOwnership">): boolean {
-  return thread.botOwnership !== undefined;
-}
-
 export function createEnvironmentThreadShellAtoms(input: {
   readonly catalogValueAtom: Atom.Atom<EnvironmentCatalogState>;
   readonly snapshotAtom: (
@@ -274,18 +270,7 @@ export function createEnvironmentThreadShellAtoms(input: {
   readonly hiddenThreadTagsAtom: (
     environmentId: EnvironmentId,
   ) => Atom.Atom<ReadonlyArray<string> | null>;
-  /** Legacy fallback keys (`threadKey`) for Bot primary threads on pre-ownership servers. */
-  readonly botThreadKeysAtom?: Atom.Atom<ReadonlySet<string>>;
 }) {
-  const isExcludedBotThread = (
-    environmentId: EnvironmentId,
-    thread: Pick<OrchestrationV2ThreadShell, "id" | "botOwnership">,
-    fallbackBotKeys: ReadonlySet<string> | null,
-  ): boolean =>
-    isBotOwnedThread(thread) ||
-    (fallbackBotKeys !== null &&
-      fallbackBotKeys.size > 0 &&
-      fallbackBotKeys.has(threadKey({ environmentId, threadId: thread.id })));
   // Point reads and aggregate lists share values without keeping an atom alive
   // for every listed thread. Replaced source objects can be collected.
   const scopedThreads = new WeakMap<
@@ -618,7 +603,6 @@ export function createEnvironmentThreadShellAtoms(input: {
     return Atom.make((get) => {
       const next: EnvironmentThreadShell[] = [];
       const seen = new Set<string>();
-      const fallbackBotKeys = input.botThreadKeysAtom ? get(input.botThreadKeysAtom) : null;
       for (const projectRef of projectRefs) {
         const refs =
           get(environmentThreadRefsByProjectAtom(projectRef.environmentId)).get(
@@ -634,10 +618,7 @@ export function createEnvironmentThreadShellAtoms(input: {
           }
           seen.add(key);
           const thread = threads.get(ref.threadId);
-          if (
-            thread !== undefined &&
-            !isExcludedBotThread(ref.environmentId, thread, fallbackBotKeys)
-          ) {
+          if (thread !== undefined) {
             next.push(scopedThread(ref.environmentId, thread, subagentRequests));
           }
         }
@@ -717,50 +698,33 @@ export function createEnvironmentThreadShellAtoms(input: {
     ),
   ).pipe(Atom.withLabel("environment-any-hiding-thread-tags"));
 
-  /** threadShellsAtom without Bot-owned threads or tag-hidden threads, for pickers and palettes. */
+  /** threadShellsAtom without tag-hidden threads, for pickers and palettes. */
   let previousVisibleThreadShells: ReadonlyArray<EnvironmentThreadShell> = [];
   const visibleThreadShellsAtom = Atom.make((get) => {
     const threads = get(threadShellsAtom);
     const hidden = get(hiddenThreadKeysAtom);
-    const fallbackBotKeys = input.botThreadKeysAtom ? get(input.botThreadKeysAtom) : null;
-    const next = threads.filter(
-      (thread) =>
-        !isExcludedBotThread(thread.environmentId, thread.source, fallbackBotKeys) &&
-        (hidden.size === 0 ||
-          !hidden.has(threadKey({ environmentId: thread.environmentId, threadId: thread.id }))),
-    );
+    const next =
+      hidden.size === 0
+        ? threads
+        : threads.filter(
+            (thread) =>
+              !hidden.has(threadKey({ environmentId: thread.environmentId, threadId: thread.id })),
+          );
     if (arrayElementsEqual(previousVisibleThreadShells, next)) return previousVisibleThreadShells;
     previousVisibleThreadShells = next;
     return next;
   }).pipe(Atom.withLabel("environment-visible-thread-shell-list"));
 
-  // Every thread shell (including Bot threads), held through streaming ticks for Bot triage views.
-  let previousAllQuietThreadShells: ReadonlyArray<EnvironmentThreadShell> = [];
-  const allQuietThreadShellsAtom = Atom.make((get) => {
-    const next: EnvironmentThreadShell[] = [];
-    for (const ref of get(threadRefsAtom)) {
-      const shell = get(quietThreadShellAtomFamily(threadKey(ref)));
-      if (shell !== null) next.push(shell);
-    }
-    if (arrayElementsEqual(previousAllQuietThreadShells, next)) return previousAllQuietThreadShells;
-    previousAllQuietThreadShells = next;
-    return next;
-  }).pipe(Atom.withLabel("environment-all-quiet-thread-shell-list"));
-
-  // Lists that arrange user threads read this, so Bot-owned threads and streaming ticks
-  // stay cleanly isolated from project thread lists.
+  // Lists that arrange user threads read this, so streaming ticks stay cleanly
+  // isolated from project thread lists.
   let previousQuietThreadShells: ReadonlyArray<EnvironmentThreadShell> = [];
   const quietThreadShellsAtom = Atom.make((get) => {
     const next: EnvironmentThreadShell[] = [];
     const hidden = get(hiddenThreadKeysAtom);
-    const fallbackBotKeys = input.botThreadKeysAtom ? get(input.botThreadKeysAtom) : null;
     for (const ref of get(threadRefsAtom)) {
       if (hidden.has(threadKey(ref))) continue;
       const shell = get(quietThreadShellAtomFamily(threadKey(ref)));
-      if (
-        shell !== null &&
-        !isExcludedBotThread(shell.environmentId, shell.source, fallbackBotKeys)
-      ) {
+      if (shell !== null) {
         next.push(shell);
       }
     }
@@ -802,13 +766,11 @@ export function createEnvironmentThreadShellAtoms(input: {
     const next: EnvironmentThreadShell[] = [];
     const underParent = get(delegatedUnderParentAtom);
     const hidden = get(hiddenThreadKeysAtom);
-    const fallbackBotKeys = input.botThreadKeysAtom ? get(input.botThreadKeysAtom) : null;
     for (const environmentId of enabledEnvironmentIds(get(input.catalogValueAtom))) {
       const subagentRequests = get(pendingSubagentRequestsAtom(environmentId));
       for (const thread of get(environmentThreadsAtom(environmentId))) {
         if (
           thread.archivedAt !== null ||
-          isExcludedBotThread(environmentId, thread, fallbackBotKeys) ||
           isShownUnderParent({ environmentId, threadId: thread.id }, thread.lineage, underParent) ||
           hidden.has(threadKey({ environmentId, threadId: thread.id }))
         ) {
@@ -832,7 +794,6 @@ export function createEnvironmentThreadShellAtoms(input: {
     visibleThreadShellsAtom,
     hiddenThreadKeysAtom,
     anyEnvironmentHidingAtom,
-    allQuietThreadShellsAtom,
     quietThreadShellsAtom,
     navigationThreadShellsAtom,
     delegatedUnderParentAtom,

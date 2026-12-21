@@ -45,7 +45,6 @@ import {
   enrichedSkillReference,
 } from "../../lib/enrichedLinkPresentation";
 import { formatProviderSkillDisplayName } from "@t3tools/shared/inlineSkills";
-import { MobileBotAvatar } from "../work/BotAvatar";
 import {
   ThreadContextDivider,
   ThreadStatusLine,
@@ -87,7 +86,6 @@ import {
   AuthFilesystemReadScope,
   idleCompactionOf,
   isOrchestrationV2WorkActive,
-  type BotAvatar,
   type OrchestrationMessageContext,
   ThreadId,
   type ChatAttachment,
@@ -389,7 +387,6 @@ export interface ThreadFeedProps {
   /** Null while the thread's creation is queued: reading detail then caches a not-found as deleted. */
   readonly detailRef: ScopedThreadRef | null;
   readonly threadTitle: string;
-  readonly botPresentation?: { readonly name: string; readonly avatar: BotAvatar } | null;
   readonly workspaceRoot?: string | null;
   readonly feed: ReadonlyArray<ThreadFeedEntry>;
   readonly pendingHandoff?: HandoffEndpoints | null;
@@ -2064,7 +2061,6 @@ function renderFeedEntry(
     readonly markdownContentWidth: number;
     readonly contentWidth: number;
     readonly threadTitle: string;
-    readonly botPresentation: { readonly name: string; readonly avatar: BotAvatar } | null;
     readonly workflowOpening: WorkflowOpening | null;
     readonly userMessageGrouping: GroupedThreadFeedRow["userMessageGrouping"];
     readonly m: ReturnType<typeof useMessages>;
@@ -2725,77 +2721,6 @@ function renderFeedEntry(
         (message.presentedFiles?.length ?? 0) > 0 ||
         (message.officeChanges?.length ?? 0) > 0);
     const enterAnimated = isFreshTimestamp(message.createdAt);
-    if (props.botPresentation !== null) {
-      const botBubbleAvailableWidth = Math.max(160, props.markdownContentWidth - 58);
-      return (
-        <Animated.View
-          className={cn(
-            "flex-row items-start gap-2.5",
-            showAssistantMeta && !(message.runId && props.failedRunIds.has(message.runId))
-              ? "mb-4"
-              : "mb-1.5",
-          )}
-          {...(enterAnimated ? { entering: FadeIn.duration(220) } : {})}
-        >
-          <View className="pt-0.5">
-            <MobileBotAvatar avatar={props.botPresentation.avatar} size="xs" />
-          </View>
-          <View className="min-w-0 flex-1">
-            {renderedText.trim().length > 0 ? (
-              <View className="self-start rounded-2xl rounded-tl-md border border-border bg-card px-3.5 py-2.5">
-                <MarkdownImageAvailableWidthContext value={botBubbleAvailableWidth}>
-                  <AssistantMarkdownContent
-                    markdown={renderedText}
-                    environmentId={props.environmentId}
-                    citationSource={{ threadId: props.threadId, messageId: message.id }}
-                    onCiteAssistantText={props.onCiteAssistantText}
-                    onSideQuestionAssistantText={props.onSideQuestionAssistantText}
-                    markdownStyles={styles}
-                    linkHandlers={props.markdownLinkHandlers}
-                    reply={message.projectedItem}
-                    onUseArtifactTemplate={props.onUseArtifactTemplate}
-                    renderImage={props.renderMarkdownImage}
-                    skills={props.skills}
-                  />
-                </MarkdownImageAvailableWidthContext>
-              </View>
-            ) : null}
-            <MessageAttachmentList
-              attachments={attachments}
-              environmentId={props.environmentId}
-              onPressPreview={props.onPressPreview}
-              onPlaybackStart={props.onPlaybackStart}
-            />
-            {showTurnDeliverables ? (
-              <AssistantTurnDeliverablesSection
-                environmentId={props.environmentId}
-                threadId={props.threadId}
-                workspaceRoot={props.workspaceRoot}
-                officeChanges={message.officeChanges}
-                presentedFiles={message.presentedFiles}
-                turnContentFiles={showAssistantMeta ? message.turnContentFiles : undefined}
-              />
-            ) : null}
-            {showAssistantMeta ? (
-              <View className="mt-1 flex-row items-center gap-1">
-                {renderedText.trim().length > 0 ? (
-                  <CopyTextButton
-                    accessibilityLabel={m(msg("Copy message"))}
-                    text={renderedText}
-                    tintColor={iconSubtleColor}
-                    buttonSize={props.replyActionSize.button}
-                    iconSize={props.replyActionSize.icon}
-                  />
-                ) : null}
-                <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
-                  {timestampLabel}
-                </Text>
-              </View>
-            ) : null}
-          </View>
-        </Animated.View>
-      );
-    }
 
     return (
       <Animated.View
@@ -4280,7 +4205,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
     setupDetailsOpen,
     disclosureLayout,
     reduceMotion,
-    botPresentation: props.botPresentation ?? null,
     onCiteAssistantText: props.onCiteAssistantText,
     onSideQuestionAssistantText: props.onSideQuestionAssistantText,
     formatMessageTime,
@@ -4817,7 +4741,6 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             markdownContentWidth,
             contentWidth,
             threadTitle: props.threadTitle,
-            botPresentation: props.botPresentation ?? null,
             skills: props.skills,
             workspaceRoot: props.workspaceRoot,
             workflowOpening,

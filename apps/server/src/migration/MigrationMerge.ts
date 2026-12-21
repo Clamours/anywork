@@ -5,33 +5,15 @@ import * as NodePath from "node:path";
 
 import {
   type ApplicationStoredEvent,
-  BotAvatarShape,
-  BotAvatarTone,
-  BotConnectorPolicy,
-  BotId,
-  BotSlug,
-  BotStatus,
-  BotToolkitPolicy,
-  DEFAULT_BOT_AVATAR,
-  DEFAULT_BOT_CONNECTOR_POLICY,
-  DEFAULT_BOT_TOOLKIT_POLICY,
   EnvironmentThemeId,
-  IsoDateTime,
   KeybindingRule,
   MAX_KEYBINDINGS_COUNT,
   MCP_CONNECTOR_ID_PATTERN,
   MigrationError,
-  ModelSelection,
   PLUGIN_ID_PATTERN,
-  ProjectId,
   ProviderDriverKind,
-  ProviderInteractionMode,
   RuntimeMode,
   SKILL_SLUG_PATTERN,
-  type BotMemoryFact,
-  type BotMemoryScope,
-  type BotMemoryTier,
-  type BotRecord,
   type MigrationConflictItem,
   type MigrationConflictStrategy,
   type MigrationMergeCategories,
@@ -46,15 +28,6 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as SqlClient from "effect/sql/SqlClient";
 
-import * as BotMemoryService from "../bots/BotMemoryService.ts";
-import * as BotNotificationService from "../bots/BotNotificationService.ts";
-import * as BotService from "../bots/BotService.ts";
-import * as BotStore from "../bots/BotStore.ts";
-import {
-  isSafeBotPathSegment,
-  parseMemoryMarkdown,
-  serializeMemoryMarkdown,
-} from "../bots/botMemoryFormat.ts";
 import * as ServerConfig from "../config.ts";
 import * as Keybindings from "../keybindings.ts";
 import type * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
@@ -71,7 +44,6 @@ import {
   mergeThreadsIntoLiveDatabase,
   normalizeWorkspaceRootKey,
   prepareImportedDatabase,
-  readExportedBotsSnapshot,
   readExportedWorkspaceMetadata,
   rewriteConnectorsJsonPaths,
   rewritePathPrefix,
@@ -79,7 +51,6 @@ import {
 } from "./MigrationDatabase.ts";
 import {
   type MigrationSecretsBundle,
-  isBotChannelSecretName,
   isMcpConnectorSecretName,
   isPortableSecretName,
   isSettingsSecretName,
@@ -89,8 +60,6 @@ import {
 } from "./MigrationSecrets.ts";
 
 const THEME_BACKGROUND_EXTENSIONS = ["webp", "png", "jpg", "jpeg"] as const;
-const BOT_CHANNEL_SECRET_PREFIX = "bot-notification-channel-";
-const BOT_CHANNEL_PREVIEW_PREFIX = "preview:";
 const POST_BOOT_MARKER_FILE = ".migration-post-boot.json";
 
 /** Machine-local / exposure / project-bound settings that selective merge never overwrites. */
@@ -118,16 +87,7 @@ const decodeLenientArray = Schema.decodeUnknownOption(
 );
 const decodeKeybindingRuleOption = Schema.decodeUnknownOption(KeybindingRule);
 const isEnvironmentThemeId = Schema.is(EnvironmentThemeId);
-const decodeAvatarShape = Schema.decodeUnknownOption(BotAvatarShape);
-const decodeAvatarTone = Schema.decodeUnknownOption(BotAvatarTone);
-const decodeBotStatus = Schema.decodeUnknownOption(BotStatus);
 const decodeRuntimeMode = Schema.decodeUnknownOption(RuntimeMode);
-const decodeInteractionMode = Schema.decodeUnknownOption(ProviderInteractionMode);
-const decodeModelSelectionJson = Schema.decodeUnknownOption(Schema.fromJsonString(ModelSelection));
-const decodeConnectorPolicyJson = Schema.decodeUnknownOption(
-  Schema.fromJsonString(BotConnectorPolicy),
-);
-const decodeToolkitPolicyJson = Schema.decodeUnknownOption(Schema.fromJsonString(BotToolkitPolicy));
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -260,11 +220,6 @@ function isTopLevelPathLocked(key: string, lockedPaths: ReadonlyArray<string>): 
   return lockedPaths.some((locked) => locked === key || locked.startsWith(`${key}.`));
 }
 
-function clampRuntimeModeValue(mode: RuntimeMode, ceiling: RuntimeMode | undefined): RuntimeMode {
-  if (ceiling === undefined) return mode;
-  return isRuntimeModeAbove(mode, ceiling) ? ceiling : mode;
-}
-
 /**
  * Inspects an extracted archive directory against the live target environment to compute
  * merge conflicts and policy lock warnings for preflight reporting.
@@ -274,7 +229,6 @@ export const inspectMergeConflicts = Effect.fn("MigrationMerge.inspectMergeConfl
     readonly extractedDir: string;
     readonly config: ServerConfig.ServerConfig["Service"];
     readonly managedPolicy: ManagedPolicy.ManagedPolicy["Service"];
-    readonly botStoreOpt: Option.Option<BotStore.BotStore["Service"]>;
     readonly sqlOpt: Option.Option<SqlClient.SqlClient>;
     readonly mappings: ReadonlyArray<NormalizedPathMapping>;
     readonly targetPlatform: NodeJS.Platform;
@@ -479,7 +433,7 @@ export const inspectMergeConflicts = Effect.fn("MigrationMerge.inspectMergeConfl
       }
     }
 
-    // 6. Projects, Threads, Scheduled Tasks & Bots conflicts
+    // 6. Projects, Threads & Scheduled Tasks conflicts
     const importedDbPath = NodePath.join(input.extractedDir, "database", "statev2.sqlite");
     const hasImportedDb = yield* Effect.promise(() => pathExists(importedDbPath));
 
@@ -548,97 +502,9 @@ export const inspectMergeConflicts = Effect.fn("MigrationMerge.inspectMergeConfl
       }
     }
 
-    if (hasImportedDb && Option.isSome(input.botStoreOpt)) {
-      const exportedBots = yield* readExportedBotsSnapshot(importedDbPath).pipe(
-        Effect.orElseSucceed(() => ({ bots: [], channels: [], memories: [], botThreads: [] })),
-      );
-      const existingBots = yield* input.botStoreOpt.value
-        .list({ includeArchived: true })
-        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<BotRecord>));
-      const existingSlugs = new Set(existingBots.map((bot) => String(bot.slug)));
-      for (const bot of exportedBots.bots) {
-        if (existingSlugs.has(bot.slug)) {
-          conflicts.push({
-            category: "bots",
-            key: bot.slug,
-            label: bot.name,
-            reason: "exists",
-          });
-        }
-      }
-    }
-
     return conflicts;
   },
 );
-
-function mergeMemoryFactArrays(
-  existingFacts: ReadonlyArray<BotMemoryFact>,
-  incomingFacts: ReadonlyArray<BotMemoryFact>,
-  strategy: MigrationConflictStrategy,
-): ReadonlyArray<BotMemoryFact> {
-  const byId = new Map<string, BotMemoryFact>();
-  for (const fact of existingFacts) {
-    byId.set(fact.id, fact);
-  }
-  for (const fact of incomingFacts) {
-    if (byId.has(fact.id) && strategy === "skip") {
-      continue;
-    }
-    byId.set(fact.id, fact);
-  }
-  return [...byId.values()];
-}
-
-async function mergeBotMemoryMarkdownFile(input: {
-  readonly sourcePath: string;
-  readonly targetPath: string;
-  readonly ownerBotId: BotId;
-  readonly scope: BotMemoryScope;
-  readonly tier: BotMemoryTier;
-  readonly strategy: MigrationConflictStrategy;
-}): Promise<boolean> {
-  const sourceText = await readTextIfExists(input.sourcePath);
-  if (sourceText === null) return false;
-  const incoming = parseMemoryMarkdown({
-    markdown: sourceText,
-    ownerBotId: input.ownerBotId,
-    scope: input.scope,
-    tier: input.tier,
-  });
-  const targetText = await readTextIfExists(input.targetPath);
-  const existing =
-    targetText === null
-      ? { preambleLines: incoming.preambleLines, facts: [] as ReadonlyArray<BotMemoryFact> }
-      : parseMemoryMarkdown({
-          markdown: targetText,
-          ownerBotId: input.ownerBotId,
-          scope: input.scope,
-          tier: input.tier,
-        });
-  const incomingWithoutSourceThreads: ReadonlyArray<BotMemoryFact> = incoming.facts.map(
-    ({ threadId: _danglingThreadId, ...rest }) => rest,
-  );
-  const mergedFacts = mergeMemoryFactArrays(
-    existing.facts,
-    incomingWithoutSourceThreads,
-    input.strategy,
-  );
-  const preamble =
-    existing.preambleLines.length > 0 ? existing.preambleLines : incoming.preambleLines;
-  const serialized = serializeMemoryMarkdown({
-    scope: input.scope,
-    tier: input.tier,
-    preambleLines: preamble,
-    facts: mergedFacts,
-  });
-  await writeTextAtomically(input.targetPath, serialized);
-  return true;
-}
-
-function botChannelSecretName(channelId: string): string {
-  return `${BOT_CHANNEL_SECRET_PREFIX}${channelId.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-}
 
 export interface ExecuteSelectiveMergeInput {
   readonly extractedDir: string;
@@ -656,12 +522,6 @@ export interface ExecuteSelectiveMergeInput {
   readonly keybindingsOpt: Option.Option<Keybindings.Keybindings["Service"]>;
   readonly pluginManagerOpt: Option.Option<PluginManagerService.PluginManagerService["Service"]>;
   readonly mcpHubOpt: Option.Option<McpHubService.McpHubService["Service"]>;
-  readonly botStoreOpt: Option.Option<BotStore.BotStore["Service"]>;
-  readonly botServiceOpt: Option.Option<BotService.BotService["Service"]>;
-  readonly botMemoryOpt: Option.Option<BotMemoryService.BotMemoryService["Service"]>;
-  readonly botNotificationOpt: Option.Option<
-    BotNotificationService.BotNotificationService["Service"]
-  >;
   readonly scheduledTaskServiceOpt: Option.Option<
     ScheduledTaskService.ScheduledTaskService["Service"]
   >;
@@ -725,12 +585,6 @@ export const executeSelectiveMerge = Effect.fn("MigrationMerge.executeSelectiveM
           "plugins/connectors.json",
         );
       }
-      if (input.categories.bots) {
-        await copyTreeNoSymlinks(
-          NodePath.join(input.config.stateDir, "bots"),
-          NodePath.join(backupDir, "bots"),
-        );
-      }
       if (input.includeCredentials) {
         const secretEntries = await NodeFSP.readdir(input.config.secretsDir).catch(
           () => [] as string[],
@@ -753,35 +607,11 @@ export const executeSelectiveMerge = Effect.fn("MigrationMerge.executeSelectiveM
       }),
   });
 
-  if (includeProjectsAndThreads || includeScheduledTasks || input.categories.bots) {
+  if (includeProjectsAndThreads || includeScheduledTasks) {
     yield* createOnlineDatabaseBackupSnapshot({
       liveDbPath: input.config.dbPath,
       backupPath: NodePath.join(backupDir, "statev2.sqlite"),
     });
-  }
-
-  // Also backup live bots & bot_notification_channels SQL rows as JSON for auditability/rollback.
-  if (input.categories.bots && Option.isSome(input.botStoreOpt)) {
-    const existingBots = yield* input.botStoreOpt.value
-      .list({ includeArchived: true })
-      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<BotRecord>));
-    yield* Effect.promise(() =>
-      writeTextAtomically(
-        NodePath.join(backupDir, "bots-records.json"),
-        `${encodePrettyJson(existingBots)}\n`,
-      ).catch(() => undefined),
-    );
-    if (Option.isSome(input.sqlOpt)) {
-      const existingChannels = yield* input.sqlOpt.value`
-        SELECT * FROM bot_notification_channels ORDER BY created_at ASC
-      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<unknown>));
-      yield* Effect.promise(() =>
-        writeTextAtomically(
-          NodePath.join(backupDir, "bot-channels-records.json"),
-          `${encodePrettyJson(existingChannels)}\n`,
-        ).catch(() => undefined),
-      );
-    }
   }
 
   const primarySummaries: MigrationMergeSummaryItem[] = [];
@@ -790,13 +620,10 @@ export const executeSelectiveMerge = Effect.fn("MigrationMerge.executeSelectiveM
   const committedEvents: ApplicationStoredEvent[] = [];
   const maxRuntimeMode = input.managedPolicy.document?.limits?.maxRuntimeMode;
 
-  // Prepare extracted archive SQLite DB once (schema upgrades, all 9 path rewrites, Claude transcript flags, policy clamps, webhooks).
+  // Prepare extracted archive SQLite DB once (schema upgrades, all 8 path rewrites, Claude transcript flags, policy clamps, webhooks).
   const importedDbPath = NodePath.join(input.extractedDir, "database", "statev2.sqlite");
   const hasImportedDb = yield* Effect.promise(() => pathExists(importedDbPath));
-  if (
-    hasImportedDb &&
-    (includeProjectsAndThreads || includeScheduledTasks || input.categories.bots)
-  ) {
+  if (hasImportedDb && (includeProjectsAndThreads || includeScheduledTasks)) {
     yield* prepareImportedDatabase({
       stagedDbPath: importedDbPath,
       mappings: input.mappings,
@@ -1523,7 +1350,7 @@ export const executeSelectiveMerge = Effect.fn("MigrationMerge.executeSelectiveM
     });
   }
 
-  // 6. Projects merge (part 1 of projectsAndThreads — establishes projectIdMap before bots & threads)
+  // 6. Projects merge (part 1 of projectsAndThreads — establishes projectIdMap before threads)
   let projectIdMap: ReadonlyMap<string, string> = new Map();
   if (includeProjectsAndThreads) {
     let imported = 0;
@@ -1553,336 +1380,7 @@ export const executeSelectiveMerge = Effect.fn("MigrationMerge.executeSelectiveM
     });
   }
 
-  // 7. Bots (persona, memory, channels) merge
-  const allBotIdMap = new Map<string, string>();
-  const newBotPrimaryThreadTargets = new Map<string, string>();
-  if (input.categories.bots) {
-    let imported = 0;
-    let overwritten = 0;
-    let skipped = 0;
-
-    if (hasImportedDb && Option.isSome(input.botStoreOpt)) {
-      const botStore = input.botStoreOpt.value;
-      const snapshot = yield* readExportedBotsSnapshot(importedDbPath);
-      const existingBots = yield* botStore
-        .list({ includeArchived: true })
-        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<BotRecord>));
-      const existingBySlug = new Map(existingBots.map((bot) => [String(bot.slug), bot] as const));
-      const existingIds = new Set(existingBots.map((bot) => String(bot.id)));
-
-      const importedBotsDir = NodePath.join(input.extractedDir, "bots");
-      const targetBotsDir = NodePath.join(input.config.stateDir, "bots");
-      const appliedBotIdMap = new Map<string, BotId>();
-      let mergedAnyChannel = false;
-
-      for (const row of snapshot.bots) {
-        const existing = existingBySlug.get(row.slug);
-        if (existing !== undefined) {
-          allBotIdMap.set(row.bot_id, String(existing.id));
-        }
-        if (existing !== undefined && input.conflictStrategy === "skip") {
-          skipped += 1;
-          continue;
-        }
-
-        let targetBotId: BotId;
-        if (existing !== undefined) {
-          targetBotId = existing.id;
-        } else if (existingIds.has(row.bot_id) || !isSafeBotPathSegment(row.bot_id)) {
-          targetBotId = BotId.make(
-            `bot_${NodeCrypto.randomUUID().replaceAll("-", "").slice(0, 16)}`,
-          );
-        } else {
-          targetBotId = BotId.make(row.bot_id);
-        }
-        existingIds.add(String(targetBotId));
-        appliedBotIdMap.set(row.bot_id, targetBotId);
-        allBotIdMap.set(row.bot_id, String(targetBotId));
-
-        const decodedRuntimeMode = Option.getOrElse(
-          decodeRuntimeMode(row.runtime_mode),
-          () => "approval-required" as const,
-        );
-        const clampedRuntimeMode = clampRuntimeModeValue(decodedRuntimeMode, maxRuntimeMode);
-        if (clampedRuntimeMode !== decodedRuntimeMode) {
-          warnings.push(
-            `Clamped bot '${row.name}' runtimeMode from '${decodedRuntimeMode}' to '${clampedRuntimeMode}'.`,
-          );
-        }
-
-        // Preserve target's own workspace/thread bindings when overwriting.
-        // For new bots, bind mapped project IDs only when projectsAndThreads is also imported;
-        // otherwise keep null so opening them auto-provisions a fresh local isolated workspace without dangling IDs.
-        const mappedHomeProjectId =
-          includeProjectsAndThreads && row.home_project_id !== null
-            ? (projectIdMap.get(row.home_project_id) ?? null)
-            : null;
-        const mappedManagedWorkspaceProjectId =
-          includeProjectsAndThreads && row.managed_workspace_project_id !== null
-            ? (projectIdMap.get(row.managed_workspace_project_id) ?? null)
-            : null;
-        if (existing === undefined && includeProjectsAndThreads && row.primary_thread_id !== null) {
-          newBotPrimaryThreadTargets.set(String(targetBotId), row.primary_thread_id);
-        }
-
-        const record: BotRecord = {
-          id: targetBotId,
-          slug: BotSlug.make(row.slug),
-          name: row.name,
-          description: row.description,
-          avatar: {
-            shape: Option.getOrElse(
-              decodeAvatarShape(row.avatar_shape),
-              () => DEFAULT_BOT_AVATAR.shape,
-            ),
-            tone: Option.getOrElse(
-              decodeAvatarTone(row.avatar_tone),
-              () => DEFAULT_BOT_AVATAR.tone,
-            ),
-          },
-          status: Option.getOrElse(decodeBotStatus(row.status), () => "active" as const),
-          homeProjectId:
-            existing?.homeProjectId ??
-            (mappedHomeProjectId !== null ? ProjectId.make(mappedHomeProjectId) : null),
-          managedWorkspaceProjectId:
-            existing?.managedWorkspaceProjectId ??
-            (mappedManagedWorkspaceProjectId !== null
-              ? ProjectId.make(mappedManagedWorkspaceProjectId)
-              : null),
-          primaryThreadId: existing?.primaryThreadId ?? null,
-          lastReadAt: existing?.lastReadAt ?? null,
-          modelSelection:
-            row.model_selection_json === null
-              ? null
-              : Option.getOrElse(decodeModelSelectionJson(row.model_selection_json), () => null),
-          runtimeMode: clampedRuntimeMode,
-          interactionMode: Option.getOrElse(
-            decodeInteractionMode(row.interaction_mode),
-            () => "default" as const,
-          ),
-          connectorPolicy: Option.getOrElse(
-            decodeConnectorPolicyJson(row.connector_policy_json),
-            () => DEFAULT_BOT_CONNECTOR_POLICY,
-          ),
-          toolkitPolicy: Option.getOrElse(
-            decodeToolkitPolicyJson(row.toolkit_policy_json),
-            () => DEFAULT_BOT_TOOLKIT_POLICY,
-          ),
-          isolateNativeMcp: row.isolate_native_mcp !== 0,
-          autoMemory: row.auto_memory !== 0,
-          browserProfileId: row.browser_profile_id,
-          createdAt: existing?.createdAt ?? IsoDateTime.make(row.created_at),
-          updatedAt: IsoDateTime.make(row.updated_at),
-        };
-
-        yield* botStore.upsert(record).pipe(
-          Effect.mapError(
-            (cause) =>
-              new MigrationError({
-                code: "internal_error",
-                detail: `Failed to merge bot '${row.slug}': ${cause.message}`,
-              }),
-          ),
-        );
-
-        // Merge SOUL.md and sharded memory markdown files on disk, then sync disk -> SQLite/FTS5 index.
-        if (isSafeBotPathSegment(row.bot_id) && isSafeBotPathSegment(String(targetBotId))) {
-          const srcSoul = NodePath.join(importedBotsDir, row.bot_id, "SOUL.md");
-          const dstSoul = NodePath.join(targetBotsDir, String(targetBotId), "SOUL.md");
-          yield* Effect.promise(async () => {
-            const soulContent = await readTextIfExists(srcSoul);
-            if (soulContent !== null) {
-              if (input.conflictStrategy === "overwrite" || !(await pathExists(dstSoul))) {
-                await writeTextAtomically(dstSoul, soulContent);
-              }
-            }
-
-            // Agent memory: profile.md + log/*.md
-            const srcAgentMemDir = NodePath.join(importedBotsDir, row.bot_id, "memory");
-            const dstAgentMemDir = NodePath.join(targetBotsDir, String(targetBotId), "memory");
-            await mergeBotMemoryMarkdownFile({
-              sourcePath: NodePath.join(srcAgentMemDir, "profile.md"),
-              targetPath: NodePath.join(dstAgentMemDir, "profile.md"),
-              ownerBotId: targetBotId,
-              scope: "agent",
-              tier: "profile",
-              strategy: input.conflictStrategy,
-            });
-            const agentLogs = await NodeFSP.readdir(NodePath.join(srcAgentMemDir, "log")).catch(
-              () => [] as string[],
-            );
-            for (const logFile of agentLogs) {
-              if (!logFile.endsWith(".md")) continue;
-              await mergeBotMemoryMarkdownFile({
-                sourcePath: NodePath.join(srcAgentMemDir, "log", logFile),
-                targetPath: NodePath.join(dstAgentMemDir, "log", logFile),
-                ownerBotId: targetBotId,
-                scope: "agent",
-                tier: "log",
-                strategy: input.conflictStrategy,
-              });
-            }
-
-            // User memory shard: user-memory/by-agent/<botId>/{profile.md, log/*.md}
-            const srcUserMemDir = NodePath.join(
-              importedBotsDir,
-              "user-memory",
-              "by-agent",
-              row.bot_id,
-            );
-            const dstUserMemDir = NodePath.join(
-              targetBotsDir,
-              "user-memory",
-              "by-agent",
-              String(targetBotId),
-            );
-            await mergeBotMemoryMarkdownFile({
-              sourcePath: NodePath.join(srcUserMemDir, "profile.md"),
-              targetPath: NodePath.join(dstUserMemDir, "profile.md"),
-              ownerBotId: targetBotId,
-              scope: "user",
-              tier: "profile",
-              strategy: input.conflictStrategy,
-            });
-            const userLogs = await NodeFSP.readdir(NodePath.join(srcUserMemDir, "log")).catch(
-              () => [] as string[],
-            );
-            for (const logFile of userLogs) {
-              if (!logFile.endsWith(".md")) continue;
-              await mergeBotMemoryMarkdownFile({
-                sourcePath: NodePath.join(srcUserMemDir, "log", logFile),
-                targetPath: NodePath.join(dstUserMemDir, "log", logFile),
-                ownerBotId: targetBotId,
-                scope: "user",
-                tier: "log",
-                strategy: input.conflictStrategy,
-              });
-            }
-          });
-
-          if (Option.isSome(input.botMemoryOpt) && input.botMemoryOpt.value.syncBotFromDisk) {
-            yield* input.botMemoryOpt.value.syncBotFromDisk(targetBotId).pipe(
-              Effect.catch((cause) =>
-                Effect.sync(() => {
-                  warnings.push(
-                    `Merged memory files for bot '${row.name}', index sync warning: ${cause.message}`,
-                  );
-                }),
-              ),
-            );
-          }
-        }
-
-        if (existing !== undefined) overwritten += 1;
-        else imported += 1;
-      }
-
-      // Merge bot_notification_channels for imported/overwritten bots (disabled by default!).
-      if (Option.isSome(input.sqlOpt) && snapshot.channels.length > 0 && appliedBotIdMap.size > 0) {
-        const sql = input.sqlOpt.value;
-        const secretByName = new Map(
-          (input.decryptedSecrets?.secretFiles ?? [])
-            .filter((file) => isBotChannelSecretName(file.name))
-            .map((file) => [file.name, file] as const),
-        );
-        const remappedSecrets: Array<{ readonly name: string; readonly base64: string }> = [];
-
-        for (const ch of snapshot.channels) {
-          const targetBotId = appliedBotIdMap.get(ch.bot_id);
-          if (targetBotId === undefined) continue;
-          const existingChannel = yield* sql<{
-            readonly channel_id: string;
-            readonly bot_id: string;
-          }>`
-            SELECT channel_id, bot_id FROM bot_notification_channels WHERE channel_id = ${ch.channel_id}
-          `.pipe(Effect.orElseSucceed(() => []));
-          const sameBotConflict = existingChannel.some((r) => r.bot_id === String(targetBotId));
-          if (sameBotConflict && input.conflictStrategy === "skip") {
-            continue;
-          }
-          const targetChannelId =
-            existingChannel.length > 0 && !sameBotConflict
-              ? `chan_${NodeCrypto.randomUUID().replaceAll("-", "").slice(0, 16)}`
-              : ch.channel_id;
-          const enabled = input.keepTasksAndChannelsEnabled ? ch.enabled : 0;
-          const endpointUrl = ch.endpoint_url.startsWith(BOT_CHANNEL_PREVIEW_PREFIX)
-            ? ch.endpoint_url
-            : `${BOT_CHANNEL_PREVIEW_PREFIX}redacted`;
-          const secretToken = input.includeCredentials ? ch.secret_token : null;
-          const hasAppToken = input.includeCredentials ? ch.has_app_token : 0;
-
-          const upsertChannelResult = yield* sql`
-            INSERT INTO bot_notification_channels (
-              channel_id, bot_id, name, kind, mode, endpoint_url, app_id, chat_id,
-              secret_token, has_app_token, allowed_sender_ids_json, events_json,
-              enabled, created_at, updated_at
-            ) VALUES (
-              ${targetChannelId}, ${String(targetBotId)}, ${ch.name}, ${ch.kind}, ${ch.mode},
-              ${endpointUrl}, ${ch.app_id}, ${ch.chat_id}, ${secretToken}, ${hasAppToken},
-              ${ch.allowed_sender_ids_json}, ${ch.events_json}, ${enabled},
-              ${ch.created_at}, ${ch.updated_at}
-            )
-            ON CONFLICT(channel_id) DO UPDATE SET
-              name = excluded.name,
-              kind = excluded.kind,
-              mode = excluded.mode,
-              endpoint_url = excluded.endpoint_url,
-              app_id = excluded.app_id,
-              chat_id = excluded.chat_id,
-              secret_token = excluded.secret_token,
-              has_app_token = excluded.has_app_token,
-              allowed_sender_ids_json = excluded.allowed_sender_ids_json,
-              events_json = excluded.events_json,
-              enabled = excluded.enabled,
-              updated_at = excluded.updated_at
-          `.pipe(Effect.result);
-
-          if (upsertChannelResult._tag === "Failure") {
-            warnings.push(
-              `Skipped bot notification channel '${ch.name}': ${String(upsertChannelResult.failure)}`,
-            );
-            continue;
-          }
-
-          if (input.includeCredentials) {
-            const sourceSecret = secretByName.get(botChannelSecretName(ch.channel_id));
-            if (sourceSecret !== undefined) {
-              remappedSecrets.push({
-                name: botChannelSecretName(targetChannelId),
-                base64: sourceSecret.base64,
-              });
-            }
-          }
-          mergedAnyChannel = true;
-        }
-
-        if (remappedSecrets.length > 0) {
-          yield* writePortableSecretFiles({
-            secretsDir: input.config.secretsDir,
-            files: remappedSecrets,
-            overwriteExisting: input.conflictStrategy === "overwrite",
-          });
-        }
-        if (mergedAnyChannel && Option.isSome(input.botNotificationOpt)) {
-          yield* input.botNotificationOpt.value.notifyChannelsChanged();
-        }
-      }
-
-      if ((imported > 0 || overwritten > 0) && Option.isSome(input.botServiceOpt)) {
-        yield* input.botServiceOpt.value.notifyChanged();
-      }
-    }
-
-    secondarySummaries.push({
-      category: "bots",
-      imported,
-      overwritten,
-      skipped,
-      skippedByPolicy: [],
-    });
-  }
-
-  // 8. Threads, attachments & managed workspaces merge (part 2 of projectsAndThreads)
+  // 7. Threads, attachments & managed workspaces merge (part 2 of projectsAndThreads)
   if (includeProjectsAndThreads) {
     let imported = 0;
     let overwritten = 0;
@@ -1893,8 +1391,6 @@ export const executeSelectiveMerge = Effect.fn("MigrationMerge.executeSelectiveM
         sql: input.sqlOpt.value,
         applicationEventsOpt: input.applicationEventsOpt,
         projectIdMap,
-        allBotIdMap,
-        newBotPrimaryThreadTargets,
         conflictStrategy: input.conflictStrategy,
       });
       imported = mergedThreads.imported;
@@ -1928,13 +1424,6 @@ export const executeSelectiveMerge = Effect.fn("MigrationMerge.executeSelectiveM
           conflictStrategy: input.conflictStrategy,
           excludeRelative: isAnyworkTmpRelative,
         });
-        await mergeFileTreeWithBackup({
-          sourceDir: NodePath.join(input.extractedDir, "bots", "workspaces"),
-          targetDir: NodePath.join(input.config.stateDir, "bots", "workspaces"),
-          backupTargetDir: NodePath.join(backupDir, "bots", "workspaces"),
-          conflictStrategy: input.conflictStrategy,
-          excludeRelative: isAnyworkTmpRelative,
-        });
       },
       catch: (cause) =>
         new MigrationError({
@@ -1952,7 +1441,7 @@ export const executeSelectiveMerge = Effect.fn("MigrationMerge.executeSelectiveM
     });
   }
 
-  // 9. Scheduled tasks merge
+  // 8. Scheduled tasks merge
   if (includeScheduledTasks) {
     let imported = 0;
     let overwritten = 0;
@@ -1962,7 +1451,6 @@ export const executeSelectiveMerge = Effect.fn("MigrationMerge.executeSelectiveM
         preparedStagedDbPath: importedDbPath,
         sql: input.sqlOpt.value,
         projectIdMap,
-        allBotIdMap,
         conflictStrategy: input.conflictStrategy,
       });
       imported = mergedTasks.imported;
@@ -1986,7 +1474,7 @@ export const executeSelectiveMerge = Effect.fn("MigrationMerge.executeSelectiveM
     });
   }
 
-  // 10. Publish committed project & thread events to all connected WebSocket clients.
+  // 9. Publish committed project & thread events to all connected WebSocket clients.
   if (committedEvents.length > 0 && Option.isSome(input.applicationEventsOpt)) {
     yield* input.applicationEventsOpt.value.publishCommitted(committedEvents);
   }

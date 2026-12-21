@@ -609,7 +609,6 @@ export function filterCommandPaletteGroups(
       readonly nestedItems: ReadonlyArray<CommandPaletteActionItem>;
     };
     projectSearchItems: ReadonlyArray<CommandPaletteActionItem>;
-    botSearchItems?: ReadonlyArray<CommandPaletteActionItem>;
     fileSearchItems?: ReadonlyArray<CommandPaletteActionItem>;
     taskSearchItems?: ReadonlyArray<CommandPaletteActionItem>;
     skillSearchItems?: ReadonlyArray<CommandPaletteActionItem>;
@@ -679,13 +678,6 @@ export function filterCommandPaletteGroups(
           items: input.allOptions.nestedItems,
         });
       }
-    }
-    if (includes("chats") && input.botSearchItems && input.botSearchItems.length > 0) {
-      searchableGroups.push({
-        value: "bots-search",
-        label: resolve(msg("Bots")),
-        items: input.botSearchItems,
-      });
     }
     if (includes("chats") && input.threadSearchItems.length > 0) {
       searchableGroups.push({
@@ -907,7 +899,6 @@ export function buildRootGroups(
     readonly quickActionItems?: ReadonlyArray<CommandPaletteActionItem | CommandPaletteSubmenuItem>;
     readonly recentThreadItems: ReadonlyArray<CommandPaletteActionItem>;
     readonly projectItems?: ReadonlyArray<CommandPaletteActionItem>;
-    readonly botItems?: ReadonlyArray<CommandPaletteActionItem>;
     readonly fileItems?: ReadonlyArray<CommandPaletteActionItem>;
     readonly fileActionItems?: ReadonlyArray<CommandPaletteActionItem>;
     readonly taskItems?: ReadonlyArray<CommandPaletteActionItem>;
@@ -927,13 +918,6 @@ export function buildRootGroups(
   }
 
   if (category === "chats") {
-    if (input.botItems && input.botItems.length > 0) {
-      groups.push({
-        value: "bots-root",
-        label: resolve(msg("Bots")),
-        items: input.botItems,
-      });
-    }
     if (input.recentThreadItems.length > 0) {
       groups.push({
         value: "recent-threads",

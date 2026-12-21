@@ -14,7 +14,6 @@ import {
 } from "@t3tools/shared/keybindings";
 import { msg } from "gt-react";
 
-import { isBotsFeatureEnabled } from "~/env";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { shortcutConflictKey, shortcutKeyFromEvent } from "../../keybindings";
 import { isMacPlatform } from "../../lib/utils";
@@ -237,7 +236,6 @@ const HIDDEN_WORK_KEYBINDING_COMMANDS: ReadonlySet<string> = new Set([
 
 export function isHiddenWorkKeybindingCommand(command: KeybindingCommand): boolean {
   const value = String(command);
-  if (!isBotsFeatureEnabled && value === "work.bots") return true;
   if (HIDDEN_WORK_KEYBINDING_COMMANDS.has(value)) return true;
   return HIDDEN_WORK_KEYBINDING_PREFIXES.some((prefix) => value.startsWith(prefix));
 }
@@ -455,7 +453,6 @@ const COMMAND_LABELS: Partial<Record<KeybindingCommand, string>> = {
   "projectSearch.toggle": msg("Project Search: Toggle"),
   "usage.open": msg("Usage: Open"),
   "work.spaces": msg("Workspace: Open Projects"),
-  "work.bots": msg("Workspace: Open Bots"),
   "work.outputs": msg("Workspace: Open Outputs"),
   "work.scheduled": msg("Workspace: Open Scheduled Tasks"),
   "work.customize": msg("Workspace: Open Customize"),

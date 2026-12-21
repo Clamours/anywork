@@ -44,10 +44,6 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import packageJson from "../../package.json" with { type: "json" };
-import * as BotMemoryService from "../bots/BotMemoryService.ts";
-import * as BotNotificationService from "../bots/BotNotificationService.ts";
-import * as BotService from "../bots/BotService.ts";
-import * as BotStore from "../bots/BotStore.ts";
 import { resolveHostCliCommand } from "../cli/invocation.ts";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -331,34 +327,11 @@ function isStaleAttachmentRelative(relPosix: string): boolean {
   return relPosix.endsWith(".part") || relPosix.startsWith("pending-");
 }
 
-function isBotArchivePathExcluded(relPosix: string, includeManagedWorkspaces: boolean): boolean {
-  if (isAnyworkTmpPath(relPosix)) return true;
-  if (relPosix === "workspaces" || relPosix.startsWith("workspaces/")) {
-    return !includeManagedWorkspaces;
-  }
-  // Include <botId>/SOUL.md, <botId>/memory/**, user-memory/by-agent/**
-  if (
-    relPosix === "user-memory" ||
-    relPosix === "user-memory/by-agent" ||
-    relPosix.startsWith("user-memory/by-agent/")
-  ) {
-    return false;
-  }
-  const segments = relPosix.split("/");
-  if (segments.length === 1) {
-    // Allow walking bot directories (top-level dirs that aren't user-memory/workspaces)
-    return false;
-  }
-  const second = segments[1];
-  return second !== "SOUL.md" && second !== "memory";
-}
-
-function isInsideManagedDirs(workspaceRoot: string, baseDir: string, stateDir: string): boolean {
+function isInsideManagedDirs(workspaceRoot: string, baseDir: string): boolean {
   const normalized = NodePath.resolve(workspaceRoot);
   const managedRoots = [
     NodePath.resolve(baseDir, "projects"),
     NodePath.resolve(baseDir, "scratch"),
-    NodePath.resolve(stateDir, "bots", "workspaces"),
   ];
   return managedRoots.some(
     (root) =>
@@ -415,12 +388,6 @@ const make = Effect.gen(function* () {
   const keybindingsOpt = yield* Effect.serviceOption(Keybindings.Keybindings);
   const pluginManagerOpt = yield* Effect.serviceOption(PluginManagerService.PluginManagerService);
   const mcpHubOpt = yield* Effect.serviceOption(McpHubService.McpHubService);
-  const botStoreOpt = yield* Effect.serviceOption(BotStore.BotStore);
-  const botServiceOpt = yield* Effect.serviceOption(BotService.BotService);
-  const botMemoryOpt = yield* Effect.serviceOption(BotMemoryService.BotMemoryService);
-  const botNotificationOpt = yield* Effect.serviceOption(
-    BotNotificationService.BotNotificationService,
-  );
   const scheduledTaskServiceOpt = yield* Effect.serviceOption(
     ScheduledTaskService.ScheduledTaskService,
   );
@@ -502,8 +469,6 @@ const make = Effect.gen(function* () {
       clientSettingsBytes,
       themesStats,
       pluginsStats,
-      botsBaseStats,
-      botWorkspacesStats,
       attachmentsStats,
       projectsStats,
       scratchStats,
@@ -515,14 +480,6 @@ const make = Effect.gen(function* () {
       Effect.promise(() => measureFileSize(path.join(config.stateDir, "client-settings.json"))),
       Effect.promise(() => measureDirectoryTree(config.environmentThemesDir)),
       Effect.promise(() => measureDirectoryTree(path.join(config.stateDir, "plugins"))),
-      Effect.promise(() =>
-        measureDirectoryTree(path.join(config.stateDir, "bots"), (rel) =>
-          isBotArchivePathExcluded(rel, false),
-        ),
-      ),
-      Effect.promise(() =>
-        measureDirectoryTree(path.join(config.stateDir, "bots", "workspaces"), isAnyworkTmpPath),
-      ),
       Effect.promise(() => measureDirectoryTree(config.attachmentsDir, isStaleAttachmentRelative)),
       Effect.promise(() =>
         measureDirectoryTree(path.join(config.baseDir, "projects"), isAnyworkTmpPath),
@@ -544,15 +501,14 @@ const make = Effect.gen(function* () {
       itemCount: configFilesCount,
     };
     const managedWorkspaces = {
-      bytes: projectsStats.bytes + scratchStats.bytes + botWorkspacesStats.bytes,
-      itemCount: projectsStats.itemCount + scratchStats.itemCount + botWorkspacesStats.itemCount,
+      bytes: projectsStats.bytes + scratchStats.bytes,
+      itemCount: projectsStats.itemCount + scratchStats.itemCount,
     };
 
     const totalBytes =
       database.bytes +
       configEstimate.bytes +
       pluginsStats.bytes +
-      botsBaseStats.bytes +
       (includeAttachments ? attachmentsStats.bytes : 0) +
       (includeManagedWorkspaces ? managedWorkspaces.bytes : 0) +
       (includeCredentials ? credentialsStats.bytes : 0);
@@ -562,7 +518,6 @@ const make = Effect.gen(function* () {
       database,
       config: configEstimate,
       plugins: pluginsStats,
-      bots: botsBaseStats,
       attachments: attachmentsStats,
       managedWorkspaces,
       credentials: credentialsStats,
@@ -695,18 +650,7 @@ const make = Effect.gen(function* () {
         pluginsBytes += skillsCollected.bytes + packagesCollected.bytes;
         pluginsFiles += skillsCollected.fileCount + packagesCollected.fileCount;
 
-        // 4. Bots (SOUL.md, memory/, user-memory/by-agent/, optional workspaces/)
-        const botsCollected = yield* Effect.promise(() =>
-          collectFilesUnderDir({
-            rootDir: path.join(config.stateDir, "bots"),
-            archivePrefix: "bots",
-            excludeRelative: (rel) =>
-              isBotArchivePathExcluded(rel, input.options.includeManagedWorkspaces),
-          }),
-        );
-        entries.push(...botsCollected.entries);
-
-        // 5. Optional attachments
+        // 4. Optional attachments
         let attachmentsBytes = 0;
         let attachmentsFiles = 0;
         if (input.options.includeAttachments) {
@@ -751,9 +695,6 @@ const make = Effect.gen(function* () {
         if (input.options.includeCredentials) {
           const diskSecrets = yield* collectPortableSecretFiles(config.secretsDir);
           const mergedSecrets = new Map<string, MigrationSecretFileRecord>();
-          for (const item of snapshot.legacyBotChannelSecrets) {
-            mergedSecrets.set(item.name, item);
-          }
           for (const item of diskSecrets) {
             mergedSecrets.set(item.name, item);
           }
@@ -788,7 +729,7 @@ const make = Effect.gen(function* () {
         // 8. Resolve repository identities for external projects.
         const repositories: MigrationManifestRepository[] = [];
         for (const project of snapshot.projects) {
-          if (isInsideManagedDirs(project.workspaceRoot, config.baseDir, config.stateDir)) {
+          if (isInsideManagedDirs(project.workspaceRoot, config.baseDir)) {
             continue;
           }
           const identity = Option.isSome(repositoryIdentityOpt)
@@ -832,11 +773,6 @@ const make = Effect.gen(function* () {
                 fileCount: workspacesFiles,
               },
               plugins: { included: pluginsFiles > 0, bytes: pluginsBytes, fileCount: pluginsFiles },
-              bots: {
-                included: botsCollected.fileCount > 0,
-                bytes: botsCollected.bytes,
-                fileCount: botsCollected.fileCount,
-              },
               credentials: {
                 included: input.options.includeCredentials,
                 bytes: credentialsBytes,
@@ -1284,7 +1220,6 @@ const make = Effect.gen(function* () {
           migrationHead: manifest.databaseMigrationHead,
           projects: 0,
           threads: 0,
-          bots: 0,
           scheduledTasks: 0,
         };
         const dbSummary = hasDbInArchive
@@ -1397,7 +1332,6 @@ const make = Effect.gen(function* () {
           extractedDir: inspectDir,
           config,
           managedPolicy,
-          botStoreOpt,
           sqlOpt,
           mappings: preflightMappings,
           targetPlatform: platform,
@@ -1439,7 +1373,7 @@ const make = Effect.gen(function* () {
         const maxRuntimeMode = managedPolicy.document?.limits?.maxRuntimeMode;
         const maxRuntimeModeWarning =
           maxRuntimeMode !== undefined
-            ? `This environment enforces a maximum runtime mode of "${maxRuntimeMode}". Imported settings, threads, bots, and scheduled tasks above this ceiling will be clamped.`
+            ? `This environment enforces a maximum runtime mode of "${maxRuntimeMode}". Imported settings, threads, and scheduled tasks above this ceiling will be clamped.`
             : undefined;
 
         return {
@@ -1453,7 +1387,6 @@ const make = Effect.gen(function* () {
           counts: {
             projects: dbSummary.projects,
             threads: dbSummary.threads,
-            bots: dbSummary.bots,
             skills: skillSlugs.size,
             plugins: pluginsCount,
             mcpConnectors: mcpConnectorsCount,
@@ -1571,15 +1504,11 @@ const make = Effect.gen(function* () {
             entryPath.startsWith("plugins/skills/") ||
             entryPath.startsWith("plugins/packages/"))) ||
         (categories.mcpConnectors && entryPath === "plugins/connectors.json") ||
-        (categories.bots &&
-          (entryPath === "database/statev2.sqlite" ||
-            (entryPath.startsWith("bots/") && !entryPath.startsWith("bots/workspaces/")))) ||
         (includeProjectsAndThreads &&
           (entryPath === "database/statev2.sqlite" ||
             entryPath.startsWith("attachments/") ||
             entryPath.startsWith("workspaces/projects/") ||
-            entryPath.startsWith("workspaces/scratch/") ||
-            entryPath.startsWith("bots/workspaces/"))) ||
+            entryPath.startsWith("workspaces/scratch/"))) ||
         (includeScheduledTasks && entryPath === "database/statev2.sqlite");
       if (included) {
         mergeOnlyPaths.add(entryPath);
@@ -1697,10 +1626,6 @@ const make = Effect.gen(function* () {
         keybindingsOpt,
         pluginManagerOpt,
         mcpHubOpt,
-        botStoreOpt,
-        botServiceOpt,
-        botMemoryOpt,
-        botNotificationOpt,
         scheduledTaskServiceOpt,
         applicationEventsOpt,
         sqlOpt,

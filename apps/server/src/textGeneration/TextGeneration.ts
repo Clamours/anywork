@@ -23,8 +23,6 @@ import * as TextGenerators from "./TextGenerators.ts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 
 export type {
-  BotMemoryDistillationInput,
-  BotMemoryDistillationResult,
   BranchNameGenerationInput,
   BranchNameGenerationResult,
   CommitMessageGenerationInput,
@@ -52,7 +50,6 @@ type TextGenerationOp =
   | "generateThreadTitle"
   | "generateReviewGuide"
   | "generateTranscriptionPostProcessing"
-  | "generateBotMemoryDistillation"
   | "generateSkillGrouping";
 
 const resolveInstance = (
@@ -209,17 +206,6 @@ export const make = Effect.gen(function* () {
           service.generateTranscriptionPostProcessing({ ...input, modelSelection }),
       );
     }),
-    generateBotMemoryDistillation: Effect.fn("TextGeneration.generateBotMemoryDistillation")(
-      function (input) {
-        return generate(
-          "generateBotMemoryDistillation",
-          input.modelSelection,
-          input.projectId,
-          (service, modelSelection) =>
-            service.generateBotMemoryDistillation({ ...input, modelSelection }),
-        );
-      },
-    ),
     generateSkillGrouping: Effect.fn("TextGeneration.generateSkillGrouping")(function (input) {
       return generate(
         "generateSkillGrouping",

@@ -162,38 +162,10 @@ describe("RPC authorization scopes", () => {
     }
   });
 
-  it("assigns least-privilege scopes to Bot, Memory, and Thread Watch RPCs", () => {
-    for (const method of [
-      WS_METHODS.botsList,
-      WS_METHODS.botsSubscribe,
-      WS_METHODS.botsGet,
-      WS_METHODS.botsMemoryList,
-      WS_METHODS.botsWatchesList,
-      WS_METHODS.botsChannelsList,
-      WS_METHODS.scheduledTasksListRuns,
-    ]) {
-      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
-    }
-    for (const method of [
-      WS_METHODS.botsUpsert,
-      WS_METHODS.botsDelete,
-      WS_METHODS.botsChannelsUpsert,
-      WS_METHODS.botsChannelsDelete,
-    ]) {
-      expect(requiredScopeForRpcMethod(method)).toBe(AuthSettingsWriteScope);
-    }
-    for (const method of [
-      WS_METHODS.botsSetStatus,
-      WS_METHODS.botsMarkRead,
-      WS_METHODS.botsOpenPrimaryThread,
-      WS_METHODS.botsWatchesCancel,
-      WS_METHODS.botsChannelsTest,
-    ]) {
-      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationOperateScope);
-    }
-    for (const method of [WS_METHODS.botsMemoryWrite, WS_METHODS.botsMemoryDelete]) {
-      expect(requiredScopeForRpcMethod(method)).toBe(AuthFilesystemWriteScope);
-    }
+  it("assigns read scope to scheduled task run history RPC", () => {
+    expect(requiredScopeForRpcMethod(WS_METHODS.scheduledTasksListRuns)).toBe(
+      AuthOrchestrationReadScope,
+    );
   });
 });
 
@@ -884,7 +856,6 @@ it.effect("enforces stacked scopes on data migration RPCs before handlers execut
             database: { bytes: 0, itemCount: 0 },
             config: { bytes: 0, itemCount: 0 },
             plugins: { bytes: 0, itemCount: 0 },
-            bots: { bytes: 0, itemCount: 0 },
             attachments: { bytes: 0, itemCount: 0 },
             managedWorkspaces: { bytes: 0, itemCount: 0 },
             credentials: { bytes: 0, itemCount: 0 },
@@ -904,7 +875,7 @@ it.effect("enforces stacked scopes on data migration RPCs before handlers execut
               schemaVersion: 1,
               createdAt: "2026-01-01T00:00:00.000Z",
               appVersion: "1.0.0",
-              databaseMigrationHead: 110,
+              databaseMigrationHead: 106,
               source: {
                 platform: "darwin",
                 arch: "arm64",
@@ -917,7 +888,6 @@ it.effect("enforces stacked scopes on data migration RPCs before handlers execut
                 attachments: { included: false, bytes: 0, fileCount: 0 },
                 managedWorkspaces: { included: false, bytes: 0, fileCount: 0 },
                 plugins: { included: false, bytes: 0, fileCount: 0 },
-                bots: { included: false, bytes: 0, fileCount: 0 },
                 credentials: { included: false, bytes: 0, fileCount: 0 },
               },
               repositories: [],
@@ -947,7 +917,7 @@ it.effect("enforces stacked scopes on data migration RPCs before handlers execut
               schemaVersion: 1,
               createdAt: "2026-01-01T00:00:00.000Z",
               appVersion: "1.0.0",
-              databaseMigrationHead: 110,
+              databaseMigrationHead: 106,
               source: {
                 platform: "darwin",
                 arch: "arm64",
@@ -960,19 +930,17 @@ it.effect("enforces stacked scopes on data migration RPCs before handlers execut
                 attachments: { included: false, bytes: 0, fileCount: 0 },
                 managedWorkspaces: { included: false, bytes: 0, fileCount: 0 },
                 plugins: { included: false, bytes: 0, fileCount: 0 },
-                bots: { included: false, bytes: 0, fileCount: 0 },
                 credentials: { included: false, bytes: 0, fileCount: 0 },
               },
               repositories: [],
               files: [],
             },
-            currentDatabaseMigrationHead: 110,
+            currentDatabaseMigrationHead: 106,
             compatible: true,
             requiresPassphrase: false,
             counts: {
               projects: 0,
               threads: 0,
-              bots: 0,
               skills: 0,
               plugins: 0,
               mcpConnectors: 0,

@@ -385,24 +385,6 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
           "Computer Use is disabled. Turn it on in Settings -> Integrations to use desktop tools.",
       });
     }
-    if (caller.scope.thread.botId !== undefined) {
-      if (!settings.computerUse.allowInBots) {
-        return yield* new ComputerAutomationDisabledError({
-          reason: "bots_disallowed",
-          detail: "Computer Use is disabled for Bot sessions.",
-        });
-      }
-      if (
-        settings.computerUse.appPolicyMode !== "allowlist" ||
-        settings.computerUse.allowedApps.length === 0
-      ) {
-        return yield* new ComputerAutomationDisabledError({
-          reason: "bots_require_allowlist",
-          detail:
-            "Bot sessions require Computer Use app policy mode 'allowlist' with at least one allowed app.",
-        });
-      }
-    }
     const brokerState = yield* SynchronizedRef.get(stateRef);
     if (brokerState.paused) {
       return yield* new ComputerAutomationDisabledError({

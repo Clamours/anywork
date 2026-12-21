@@ -45,14 +45,12 @@ export const en = {
     stageTabs: {
       workspace: "Workbench",
       coding: "Multi-Agent",
-      bots: "Persistent Bots",
     },
     stageAlts: {
       workspace:
         "AnyWork light-mode workspace pairing a project space with a live interactive Excel spreadsheet",
       coding:
         "AnyWork multi-agent coding view with project tree, diff summary, and live Markdown preview",
-      bots: "AnyWork persistent Bots workspace with an AI coworker thread and the SOUL.md inspector",
     },
     capTitle: "Built for code, natural for every desk task",
     capSub:
@@ -65,13 +63,6 @@ export const en = {
         "AnyWork Excel Add-in sidebar co-editing Q4 Forecast.xlsx with quick analysis actions",
       wordAlt:
         "AnyWork Word Add-in sidebar co-editing Product Brief.docx with Track Changes support",
-    },
-    capBots: {
-      badge: "Persistent Bots",
-      title: "AI coworkers that remember and stay on schedule",
-      body: "Define each Bot's role in a plain SOUL.md file. They watch active projects, run recurring checks, and maintain local persistent memory with built-in secret protection.",
-      shotAlt:
-        "AnyWork Bots workspace showing an active AI Bot with its SOUL.md identity and memory inspector",
     },
     capOutputs: {
       badge: "Spaces & Outputs",

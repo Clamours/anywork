@@ -10,8 +10,6 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Menu } from "../../components/ui/Menu";
 import { cn } from "../../lib/cn";
-import type { MobileActiveBotItem } from "../../state/bots";
-import { MobileBotAvatar } from "../work/BotAvatar";
 import type { ProjectFolderStatusTone } from "./groupedThreadList";
 
 const FOLDER_STATUS_DOT_CLASS: Record<Exclude<ProjectFolderStatusTone, null>, string> = {
@@ -21,7 +19,7 @@ const FOLDER_STATUS_DOT_CLASS: Record<Exclude<ProjectFolderStatusTone, null>, st
 };
 
 export const WorkSectionHeaderRow = memo(function WorkSectionHeaderRow(props: {
-  readonly section: "bots" | "projects" | "recents";
+  readonly section: "projects" | "recents";
   readonly count: number;
   readonly collapsed: boolean;
   readonly collapsible: boolean;
@@ -31,18 +29,8 @@ export const WorkSectionHeaderRow = memo(function WorkSectionHeaderRow(props: {
 }) {
   const gt = useGT();
   const sidebarPane = props.pane === "sidebar";
-  const label =
-    props.section === "bots"
-      ? gt("Bots")
-      : props.section === "projects"
-        ? gt("Projects")
-        : gt("Recents");
-  const actionLabel =
-    props.section === "bots"
-      ? gt("Open Bots")
-      : props.section === "projects"
-        ? gt("Add project")
-        : gt("New chat");
+  const label = props.section === "projects" ? gt("Projects") : gt("Recents");
+  const actionLabel = props.section === "projects" ? gt("Add project") : gt("New chat");
 
   const leadingContent = (
     <View className="flex-1 flex-row items-center gap-1.5">
@@ -106,99 +94,13 @@ export const WorkSectionHeaderRow = memo(function WorkSectionHeaderRow(props: {
           className="size-7 items-center justify-center rounded-lg active:opacity-65"
         >
           <SymbolView
-            name={props.section === "bots" ? "chevron.right" : "plus"}
-            size={props.section === "bots" ? 11 : 13}
+            name="plus"
+            size={13}
             tintColorClassName={
               sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
             }
           />
         </Pressable>
-      ) : null}
-    </View>
-  );
-});
-
-export const WorkBotRow = memo(function WorkBotRow(props: {
-  readonly entry: MobileActiveBotItem;
-  readonly selected: boolean;
-  readonly showTrailingDivider: boolean;
-  readonly pane?: "screen" | "sidebar";
-  readonly onPress: (entry: MobileActiveBotItem) => void;
-}) {
-  const gt = useGT();
-  const sidebarPane = props.pane === "sidebar";
-  const { entry } = props;
-  const statusLabel = entry.triage.needsAttention
-    ? gt("Needs attention")
-    : entry.triage.isRunning
-      ? gt("Working")
-      : entry.triage.isUnread
-        ? gt("New reply")
-        : entry.bot.status === "paused"
-          ? gt("Paused")
-          : entry.bot.description?.trim() || null;
-
-  return (
-    <View className={cn(sidebarPane ? "px-2" : "px-3")}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={entry.bot.name}
-        onPress={() => props.onPress(entry)}
-        className={cn(
-          "flex-row items-center gap-2.5 rounded-xl px-2.5 py-2 active:opacity-75",
-          props.selected && "bg-thread-selected",
-        )}
-      >
-        <MobileBotAvatar avatar={entry.bot.avatar} size="xs" statusDot={entry.statusDot} />
-        <View className="min-w-0 flex-1">
-          <Text
-            numberOfLines={1}
-            className={cn(
-              "font-t3-medium text-sm",
-              props.selected
-                ? "text-thread-selected-foreground"
-                : sidebarPane
-                  ? "text-drawer-foreground"
-                  : "text-foreground",
-            )}
-          >
-            {entry.bot.name}
-          </Text>
-          {statusLabel ? (
-            <Text
-              numberOfLines={1}
-              className={cn(
-                "font-t3-regular text-xs",
-                entry.triage.needsAttention
-                  ? "text-warning-foreground"
-                  : entry.triage.isRunning
-                    ? "text-adaptive-sky-600-400"
-                    : entry.triage.isUnread
-                      ? "text-adaptive-emerald-700-300"
-                      : sidebarPane
-                        ? "text-drawer-foreground-muted"
-                        : "text-foreground-muted",
-              )}
-            >
-              {statusLabel}
-            </Text>
-          ) : null}
-        </View>
-        <SymbolView
-          name="chevron.right"
-          size={11}
-          tintColorClassName={
-            sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-tertiary"
-          }
-        />
-      </Pressable>
-      {props.showTrailingDivider ? (
-        <View
-          className={cn(
-            "ml-11 mr-2 h-px",
-            sidebarPane ? "bg-drawer-border/70" : "bg-border-subtle",
-          )}
-        />
       ) : null}
     </View>
   );

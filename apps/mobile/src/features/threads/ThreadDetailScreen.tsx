@@ -36,7 +36,6 @@ import {
   type NativeLayoutMetrics,
 } from "../../lib/reserved-regions";
 import type {
-  BotAvatar,
   EnvironmentId,
   MessageId,
   RuntimeRequestId,
@@ -221,7 +220,6 @@ import { voiceInputBlocksSubmission } from "@t3tools/client-runtime/voice-input"
 
 export interface ThreadDetailScreenProps {
   readonly header?: React.ReactNode;
-  readonly botPresentation?: { readonly name: string; readonly avatar: BotAvatar } | null;
   readonly draftMode?: {
     /** viewportHeight excludes the composer so draft chrome can resize it without feedback. */
     readonly content: (
@@ -1409,7 +1407,6 @@ function ThreadDetailBody(
                   }
                   contentPresentation={props.contentPresentation}
                   threadTitle={props.selectedThread.title}
-                  botPresentation={props.botPresentation ?? null}
                   latestRun={props.activityRun}
                   activeWorkStartedAt={props.activeWorkStartedAt}
                   runlessWorkActive={props.runlessWorkActive ?? false}
@@ -1767,7 +1764,6 @@ function ThreadDetailBody(
                     <>
                       <ThreadComposer
                         isDraft={Boolean(props.draftMode)}
-                        minimalBotSurface={props.botPresentation != null}
                         canOperateThread={props.canOperateThread}
                         reportedModelSelection={reportedModelSelection}
                         editorRef={composerEditorRef}
@@ -1776,9 +1772,7 @@ function ThreadDetailBody(
                             ? props.activePendingApproval.supportsFeedback
                               ? gt("Send feedback to decline this request")
                               : gt("Send a message to decline and redirect the agent")
-                            : props.botPresentation != null
-                              ? gt("Message {name}…", { name: props.botPresentation.name })
-                              : gt("Ask anything")
+                            : gt("Ask anything")
                         }
                         contentMaxWidth={contentMaxWidth}
                         draftControls={props.draftMode?.controls(draftViewportHeight)}

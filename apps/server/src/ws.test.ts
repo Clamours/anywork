@@ -108,8 +108,6 @@ import * as ComputerAutomationBroker from "./computer/ComputerAutomationBroker.t
 import * as McpHubService from "./plugins/McpHubService.ts";
 import * as McpRegistryClient from "./plugins/McpRegistryClient.ts";
 import * as PluginManagerService from "./plugins/PluginManagerService.ts";
-import * as BotNotificationService from "./bots/BotNotificationService.ts";
-import * as BotService from "./bots/BotService.ts";
 import * as PreviewManager from "./preview/Manager.ts";
 import * as ProcessDiagnostics from "./diagnostics/ProcessDiagnostics.ts";
 import * as ProcessResourceMonitor from "./diagnostics/ProcessResourceMonitor.ts";
@@ -836,8 +834,6 @@ const layerUnusedConfigRpcServices = Layer.mergeAll(
   Layer.mock(McpConnectorProposalService.McpConnectorProposalService)({}),
   Layer.mock(McpRegistryClient.McpRegistryClient)({}),
   Layer.mock(PluginManagerService.PluginManagerService)({}),
-  Layer.mock(BotService.BotService)({}),
-  Layer.mock(BotNotificationService.BotNotificationService)({}),
   Layer.mock(PreviewManager.PreviewManager)({}),
   Layer.mock(ProcessDiagnostics.ProcessDiagnostics)({}),
   Layer.mock(ProcessResourceMonitor.ProcessResourceMonitor)({}),

@@ -23,7 +23,6 @@ import { Pressable, View } from "react-native";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
-import { isBotsFeatureEnabled } from "../../env";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
@@ -125,7 +124,6 @@ export function ScheduledTaskProposalCard(props: {
     messages,
     locale,
   );
-  const isBotRoutine = isBotsFeatureEnabled && (liveTask?.botId ?? props.proposal.botId) != null;
   const canCollapsePrompt = displayPrompt.length > 160 || displayPrompt.split("\n").length > 3;
 
   const activate = async () => {
@@ -186,7 +184,7 @@ export function ScheduledTaskProposalCard(props: {
         <View className="flex-1 flex-row flex-wrap items-center gap-2">
           <View className="rounded-full bg-secondary px-2.5 py-0.5">
             <Text className="font-t3-medium text-xs text-secondary-foreground">
-              {isBotRoutine ? <T>Suggested routine</T> : <T>Suggested schedule</T>}
+              <T>Suggested schedule</T>
             </Text>
           </View>
           <Text className="text-xs text-foreground-muted">{cadenceLabel}</Text>
@@ -215,13 +213,7 @@ export function ScheduledTaskProposalCard(props: {
       ) : null}
 
       <View className="flex-row flex-wrap items-center gap-x-3 gap-y-1">
-        {isBotsFeatureEnabled && props.proposal.botName ? (
-          <Text className="text-xs text-foreground-muted">
-            <T>
-              Bot: <Var>{props.proposal.botName}</Var>
-            </T>
-          </Text>
-        ) : props.proposal.projectName ? (
+        {props.proposal.projectName ? (
           <Text className="text-xs text-foreground-muted">
             <T>
               Project: <Var>{props.proposal.projectName}</Var>

@@ -940,59 +940,6 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
-    case "bot-memory-update": {
-      const count = selected.length;
-      label = done
-        ? resolve(
-            msg("{count, plural, one {Updated memory} other {Updated memory {count} times}}", {
-              count,
-            }),
-          )
-        : resolve(msg("Tried to update memory"));
-      break;
-    }
-    case "bot-memory-delete": {
-      const count = selected.length;
-      label = done
-        ? resolve(
-            msg("{count, plural, one {Removed memory} other {Removed memory {count} times}}", {
-              count,
-            }),
-          )
-        : resolve(msg("Tried to remove memory"));
-      break;
-    }
-    case "bot-memory-recall": {
-      const count = selected.length;
-      label = done
-        ? resolve(
-            msg("{count, plural, one {Recalled memory} other {Recalled memory {count} times}}", {
-              count,
-            }),
-          )
-        : resolve(msg("Tried to recall memory"));
-      break;
-    }
-    case "bot-soul-update": {
-      label = done ? resolve(msg("Updated SOUL.md")) : resolve(msg("Tried to update SOUL.md"));
-      break;
-    }
-    case "thread-watch": {
-      const count = selected.length;
-      label = done
-        ? resolve(
-            msg("{count, plural, one {Watched {count} thread} other {Watched {count} threads}}", {
-              count,
-            }),
-          )
-        : resolve(
-            msg(
-              "{count, plural, one {Tried to watch {count} thread} other {Tried to watch {count} threads}}",
-              { count },
-            ),
-          );
-      break;
-    }
     case "thread-list": {
       const count = selected.length;
       label = done

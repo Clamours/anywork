@@ -156,8 +156,6 @@ function localizedMergeCategoryLabel(category: string, resolve: MessageResolver 
       return resolve(msg("Skills & plugins"));
     case "mcpConnectors":
       return resolve(msg("MCP connectors"));
-    case "bots":
-      return resolve(msg("Bots"));
     case "credentials":
       return resolve(msg("Credentials"));
     default:
@@ -646,7 +644,7 @@ function DataMigrationEnvironmentView({
             {...setting("storage-migration-export")}
             title={gt("Export backup")}
             description={gt(
-              "Package database history, settings, themes, skills, plugins, MCP connectors, and bots into a portable .anywork-backup archive.",
+              "Package database history, settings, themes, skills, plugins, and MCP connectors into a portable .anywork-backup archive.",
             )}
             control={
               <Button
@@ -665,7 +663,7 @@ function DataMigrationEnvironmentView({
             {...setting("storage-migration-import")}
             title={gt("Import backup")}
             description={gt(
-              "Import projects, threads, workspaces, scheduled tasks, settings, themes, skills, plugins, MCP connectors, and bots from an .anywork-backup archive.",
+              "Import projects, threads, workspaces, scheduled tasks, settings, themes, skills, plugins, and MCP connectors from an .anywork-backup archive.",
             )}
             control={
               <Button
@@ -693,8 +691,8 @@ function DataMigrationEnvironmentView({
             </DialogTitle>
             <DialogDescription>
               <T>
-                Create a portable archive to move your workspace history, settings, skills, and bots
-                to another machine.
+                Create a portable archive to move your workspace history, settings, and skills to
+                another machine.
               </T>
             </DialogDescription>
           </DialogHeader>
@@ -739,7 +737,6 @@ function DataMigrationEnvironmentView({
                   <span>
                     {gt("Plugins & skills: {size}", { size: formatBytes(estimate.plugins.bytes) })}
                   </span>
-                  <span>{gt("Bots: {size}", { size: formatBytes(estimate.bots.bytes) })}</span>
                 </div>
               ) : null}
             </div>
@@ -773,10 +770,10 @@ function DataMigrationEnvironmentView({
                   </div>
                   <div className="text-xs text-muted-foreground">
                     {estimate
-                      ? gt("Managed projects, scratch folders, and bot workspaces ({size}).", {
+                      ? gt("Managed projects and scratch folders ({size}).", {
                           size: formatBytes(estimate.managedWorkspaces.bytes),
                         })
-                      : gt("Managed projects, scratch folders, and bot workspaces.")}
+                      : gt("Managed projects and scratch folders.")}
                   </div>
                 </div>
                 <Switch
@@ -1140,9 +1137,6 @@ function DataMigrationEnvironmentView({
                       {gt("{count} threads", { count: preflight.counts.threads })}
                     </Badge>
                     <Badge variant="outline">
-                      {gt("{count} bots", { count: preflight.counts.bots })}
-                    </Badge>
-                    <Badge variant="outline">
                       {gt("{count} skills", { count: preflight.counts.skills })}
                     </Badge>
                     <Badge variant="outline">
@@ -1299,7 +1293,6 @@ function DataMigrationEnvironmentView({
                         ["themes", gt("Custom themes")],
                         ["skillsAndPlugins", gt("Skills & plugins")],
                         ["mcpConnectors", gt("MCP connectors")],
-                        ["bots", gt("Bots, persona & memory")],
                       ] as const
                     ).map(([key, label]) => (
                       <label
@@ -1400,21 +1393,21 @@ function DataMigrationEnvironmentView({
                     </div>
                   ) : null}
 
-                  {mergeCategories.scheduledTasks === true || mergeCategories.bots ? (
+                  {mergeCategories.scheduledTasks === true ? (
                     <div className="flex items-center justify-between gap-3 border-t border-border/50 pt-2.5">
                       <div className="min-w-0">
                         <div className="text-xs font-medium text-foreground">
-                          <T>Keep scheduled tasks and bot channels enabled</T>
+                          <T>Keep scheduled tasks enabled</T>
                         </div>
                         <div className="text-2xs text-muted-foreground">
                           <T>
                             Paused by default after import so old and new machines do not run
-                            duplicate schedules or channels.
+                            duplicate schedules.
                           </T>
                         </div>
                       </div>
                       <Switch
-                        aria-label={gt("Keep scheduled tasks and bot channels enabled")}
+                        aria-label={gt("Keep scheduled tasks enabled")}
                         checked={keepTasksAndChannelsEnabled}
                         disabled={executingImport}
                         onCheckedChange={setKeepTasksAndChannelsEnabled}

@@ -4,7 +4,6 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
-  BotId,
   DEFAULT_SERVER_SETTINGS,
   ChatImageAttachment,
   CommandId,
@@ -1031,15 +1030,7 @@ it.effect(
   () => {
     const upsertCalls: Array<unknown> = [];
     const shell = McpToolAccessTestkit.liveThreadShell(threadId);
-    const botId = BotId.make("bot-upstream");
     const projectId = shell.projectId;
-    const botScope: McpInvocationContext.McpInvocationScope = {
-      ...scope,
-      thread: {
-        ...scope.thread!,
-        botId,
-      },
-    };
     return Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse("2026-12-01T00:00:00Z"));
       const server = yield* McpServer.McpServer;
@@ -1047,7 +1038,7 @@ it.effect(
         server
           .callTool({ name: "propose_scheduled_task", arguments: args })
           .pipe(
-            Effect.provideService(McpInvocationContext.McpInvocationContext, botScope),
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
             Effect.provideService(McpSchema.McpServerClient, client),
           );
 
@@ -1056,6 +1047,8 @@ it.effect(
         prompt: "Check upstream GitHub releases daily and call send_to_user if new versions ship.",
         rationale: "Keeps your fork ahead of breaking changes.",
         schedule: { type: "fixed_time", timeOfDay: "09:30", weekdays: [1, 2, 3, 4, 5] },
+        bindToCurrentThread: false,
+        silentUnlessSent: true,
         clientRequestId: "track-upstream-v1",
       });
       expect(proposed.isError).toBe(false);
@@ -1070,7 +1063,6 @@ it.effect(
           projectName: "Demo Repo",
           threadId: null,
           threadMode: "new_thread",
-          botId,
           silentUnlessSent: true,
           workspaceStrategy: { type: "worktree", baseRef: "origin/main", startFromOrigin: true },
         },

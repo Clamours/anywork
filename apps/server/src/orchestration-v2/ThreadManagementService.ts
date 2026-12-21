@@ -87,11 +87,10 @@ export function withCreationProvenance(
 ): OrchestrationV2Command {
   switch (command.type) {
     case "thread.create": {
-      // Only the server stamps a link's origin, bot ownership, or folds in a first message, so a client cannot.
+      // Only the server stamps a link's origin or folds in a first message, so a client cannot.
       const {
         linkOrigin: _linkOrigin,
         delegatedFrom: _delegatedFrom,
-        botOwnership: _botOwnership,
         initialMessage: _initialMessage,
         ...rest
       } = command;

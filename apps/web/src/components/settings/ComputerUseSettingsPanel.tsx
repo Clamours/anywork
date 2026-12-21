@@ -367,9 +367,6 @@ export function ComputerUseSettingsPanel() {
           gt("Computer Use runtime requires setup before agents can drive desktop apps."));
 
   const killSwitchShortcut = desktopKillSwitchShortcutLabel(runtimeStatus?.platform);
-  const botsAllowlistMissing =
-    computerUse.allowInBots &&
-    (computerUse.appPolicyMode !== "allowlist" || computerUse.allowedApps.length === 0);
 
   return (
     <SettingsPageContainer>
@@ -803,30 +800,6 @@ export function ComputerUseSettingsPanel() {
             </div>
           </div>
         </SettingsRow>
-
-        <SettingsRow
-          serverScoped
-          settingKeys={["computerUse"]}
-          {...searchableSetting("computer-use-bots")}
-          description={gt(
-            "Allow automated Bots to use Computer Use. Requires Allowlist mode with at least one explicitly allowed application.",
-          )}
-          status={
-            botsAllowlistMissing ? (
-              <Badge variant="warning" size="sm">
-                <T>Requires allowlist with at least one app</T>
-              </Badge>
-            ) : null
-          }
-          control={
-            <Switch
-              aria-label={gt("Allow Computer Use in Bots")}
-              checked={computerUse.allowInBots}
-              disabled={controlsDisabled}
-              onCheckedChange={(allowInBots) => patchComputerUse({ allowInBots })}
-            />
-          }
-        />
       </SettingsSection>
     </SettingsPageContainer>
   );

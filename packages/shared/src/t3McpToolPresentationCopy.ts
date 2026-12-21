@@ -123,11 +123,6 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Render Office document preview", msg("Render Office document preview")],
   ["Validate Office document", msg("Validate Office document")],
   ["Send a message", msg("Send a message")],
-  ["Save bot memory", msg("Save bot memory")],
-  ["Remove bot memory", msg("Remove bot memory")],
-  ["Recall bot memory", msg("Recall bot memory")],
-  ["Update bot instructions", msg("Update bot instructions")],
-  ["Watch a thread", msg("Watch a thread")],
 ]);
 
 /** @public */

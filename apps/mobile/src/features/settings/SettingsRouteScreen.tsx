@@ -21,7 +21,6 @@ import { Platform, View } from "react-native";
 import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { isBotsFeatureEnabled } from "../../env";
 import { hasCloudPublicConfig } from "../cloud/publicConfig";
 import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context";
 import { useSavedRemoteConnections } from "../../state/use-remote-environment-registry";
@@ -269,16 +268,6 @@ function useSettingsIndexSections(): SettingsListSection[] {
           label: gt("Projects"),
           onPress: () => navigation.navigate("Spaces"),
         },
-        ...(isBotsFeatureEnabled
-          ? [
-              {
-                id: "Bots",
-                icon: "brain" as const,
-                label: gt("Bots"),
-                onPress: () => navigation.navigate("Bots"),
-              },
-            ]
-          : []),
         {
           id: "Outputs",
           icon: "doc.text",

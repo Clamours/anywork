@@ -4,7 +4,6 @@ import { useAtomValue } from "@effect/atom-react";
 import { ChevronDownIcon, CopyIcon, MessageSquareIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { type ReactNode, useRef, useState } from "react";
 import type {
-  BotId,
   CommandId,
   EnvironmentId,
   ModelSelection,
@@ -56,12 +55,10 @@ import {
   useEnvironmentHttpBaseUrl,
   useEnvironments,
 } from "../../state/environments";
-import { useAllProjects, useThreadShell, useVisibleThreadShells } from "../../state/entities";
+import { useProjects, useThreadShell, useVisibleThreadShells } from "../../state/entities";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { usePaginatedBranches } from "../../state/queries";
 import { useEnvironmentQuery } from "../../state/query";
-import { isBotsFeatureEnabled } from "../../env";
-import { botsEnvironment } from "../../state/bots";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { threadFamilies } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -137,7 +134,6 @@ const WEEKDAY_SHORT = [
 
 // Thread ids are trimmed, so the leading space keeps this from matching one.
 const NEW_THREAD_DESTINATION = " new-thread";
-const NO_BOT_SENTINEL = "__none__";
 
 const EMPTY_DRAFT: DraftState = {
   editingId: null,
@@ -151,7 +147,6 @@ const EMPTY_DRAFT: DraftState = {
   savedRunAt: "",
   weekdays: new Set([1, 2, 3, 4, 5]),
   projectId: "",
-  botId: "",
   silentUnlessSent: false,
   threadId: "",
   savedThreadId: "",
@@ -660,7 +655,6 @@ export interface ScheduledTaskDraftPreset {
   readonly projectId?: ProjectId | undefined;
   readonly threadId?: ThreadId | undefined;
   readonly threadMode?: ScheduledTaskThreadMode | undefined;
-  readonly botId?: BotId | undefined;
   readonly silentUnlessSent?: boolean | undefined;
   readonly modelSelection?: ModelSelection | undefined;
   readonly scheduleMode?: ScheduleMode | undefined;
@@ -919,22 +913,10 @@ function ScheduledTaskEditorForm({
     connected ? serverEnvironment.scheduledTasksLive({ environmentId, input: {} }) : null,
     messages,
   );
-  const botsQuery = useEnvironmentQuery(
-    connected && isBotsFeatureEnabled
-      ? botsEnvironment.list({ environmentId, input: { includeArchived: false } })
-      : null,
-    messages,
-  );
-  const availableBots = isBotsFeatureEnabled ? (botsQuery.data?.bots ?? []) : [];
-  const allProjects = useAllProjects();
+  const allProjects = useProjects();
   const projectsOn = (id: EnvironmentId) =>
     allProjects.filter(
-      (project) =>
-        project.environmentId === id &&
-        matchesScheduledTaskScope(scope, id, project.id) &&
-        (project.isBotWorkspace !== true ||
-          project.id === preset?.projectId ||
-          project.id === task?.projectId),
+      (project) => project.environmentId === id && matchesScheduledTaskScope(scope, id, project.id),
     );
   const scopedProjects = projectsOn(environmentId);
   const settings = useEnvironmentSettings(environmentId);
@@ -964,7 +946,6 @@ function ScheduledTaskEditorForm({
           ...(preset?.intervalMinutes ? { intervalMinutes: preset.intervalMinutes } : {}),
           ...(preset?.runAt ? { runAt: toDateTimeLocalValue(new Date(preset.runAt)) } : {}),
           ...(preset?.savedRunAt ? { savedRunAt: preset.savedRunAt } : {}),
-          ...(preset?.botId ? { botId: preset.botId } : {}),
           ...(preset?.threadId ? { threadId: preset.threadId } : {}),
           ...(preset?.threadMode ? { threadMode: preset.threadMode } : {}),
           ...(preset?.silentUnlessSent !== undefined
@@ -1150,7 +1131,6 @@ function ScheduledTaskEditorForm({
       enabled: draft.enabled,
       schedule,
       projectId: selectedProjectId as ProjectId,
-      botId: draft.botId ? (draft.botId as BotId) : null,
       silentUnlessSent: draft.silentUnlessSent,
       threadId: draft.threadId ? (draft.threadId as ThreadId) : null,
       ...(draft.threadId === "" && draft.savedThreadId !== "" ? { unbindThread: true } : {}),
@@ -1210,7 +1190,6 @@ function ScheduledTaskEditorForm({
                 setDraft((current) => ({
                   ...unbindDraftFromThread(current),
                   projectId: defaultScheduledTaskProjectId(projectsOn(next.environmentId), scope),
-                  botId: "",
                   modelKey: "",
                   baseModelSelection: null,
                   baseRef: "",
@@ -1306,47 +1285,6 @@ function ScheduledTaskEditorForm({
                 : undefined
             }
           />
-
-          {isBotsFeatureEnabled && (availableBots.length > 0 || draft.botId) ? (
-            <Field label={gt("Bot")} hint={gt("optional")} htmlFor="scheduled-task-bot">
-              <Select
-                value={draft.botId || NO_BOT_SENTINEL}
-                onValueChange={(value) => {
-                  const nextBotId = !value || value === NO_BOT_SENTINEL ? "" : value;
-                  setDraft((current) => ({
-                    ...current,
-                    botId: nextBotId,
-                  }));
-                }}
-              >
-                <SelectTrigger size="sm" id="scheduled-task-bot">
-                  <SelectValue>
-                    {draft.botId
-                      ? (availableBots.find((bot) => bot.id === draft.botId)?.name ??
-                        gt("Selected bot"))
-                      : gt("None (standalone task)")}
-                  </SelectValue>
-                </SelectTrigger>
-                <SelectPopup>
-                  <SelectItem value={NO_BOT_SENTINEL}>{gt("None (standalone task)")}</SelectItem>
-                  {availableBots.map((bot) => (
-                    <SelectItem key={bot.id} value={bot.id} label={bot.name}>
-                      <span className="block truncate">{bot.name}</span>
-                      <span className="block max-w-72 truncate text-xs text-muted-foreground">
-                        @{bot.slug}
-                      </span>
-                    </SelectItem>
-                  ))}
-                </SelectPopup>
-              </Select>
-              <p className="text-xs text-muted-foreground">
-                <T>
-                  Runs with this bot's SOUL, memory, and tool policy. Leave unset for a standalone
-                  scheduled task.
-                </T>
-              </p>
-            </Field>
-          ) : null}
 
           <Field label={gt("Project")} htmlFor="scheduled-task-project">
             <Select

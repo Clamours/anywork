@@ -26,14 +26,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 
 import { CURRENT_DATABASE_MIGRATION_HEAD, runMigrations } from "../persistence/Migrations.ts";
 import type * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
-import type {
-  MigrationScheduledTaskWebhookSecret,
-  MigrationSecretFileRecord,
-} from "./MigrationSecrets.ts";
-
-const BOT_CHANNEL_SECRET_STORE_SENTINEL = "__secret_store__";
-const BOT_CHANNEL_PREVIEW_PREFIX = "preview:";
-const BOT_CHANNEL_SECRET_PREFIX = "bot-notification-channel-";
+import type { MigrationScheduledTaskWebhookSecret } from "./MigrationSecrets.ts";
 
 /** Transient, auth, receipt, and machine-scoped tables cleared from every exported snapshot. */
 const TRANSIENT_EXPORT_TABLES = [
@@ -47,7 +40,6 @@ const TRANSIENT_EXPORT_TABLES = [
   "orchestration_command_receipts",
   "orchestration_v2_command_receipts",
   "orchestration_v2_projection_runtime_requests",
-  "thread_watches",
   "provider_session_runtime",
   "scheduled_task_webhook_deliveries",
   "scheduled_task_webhook_relay_deliveries",
@@ -75,7 +67,6 @@ const THREAD_CHILD_TABLES_DELETE_ORDER = [
   "orchestration_v2_projection_context_handoffs",
   "orchestration_v2_projection_thread_file_changes",
   "mcp_app_model_context",
-  "bot_threads",
 ] as const;
 
 /** Child tables copied directly by `WHERE thread_id = ?` after `orchestration_v2_projection_threads` is inserted. */
@@ -132,45 +123,13 @@ export interface ExportSnapshotResult {
   readonly migrationHead: number;
   readonly projects: ReadonlyArray<ExportedProjectRow>;
   readonly scheduledTaskWebhooks: ReadonlyArray<MigrationScheduledTaskWebhookSecret>;
-  readonly legacyBotChannelSecrets: ReadonlyArray<MigrationSecretFileRecord>;
 }
 
 export interface ImportedDatabaseSummary {
   readonly migrationHead: number;
   readonly projects: number;
   readonly threads: number;
-  readonly bots: number;
   readonly scheduledTasks: number;
-}
-
-export interface ExportedBotRow {
-  readonly bot_id: string;
-  readonly slug: string;
-  readonly name: string;
-  readonly description: string;
-  readonly avatar_shape: string;
-  readonly avatar_tone: string;
-  readonly status: string;
-  readonly home_project_id: string | null;
-  readonly managed_workspace_project_id: string | null;
-  readonly primary_thread_id: string | null;
-  readonly model_selection_json: string | null;
-  readonly runtime_mode: string;
-  readonly interaction_mode: string;
-  readonly connector_policy_json: string;
-  readonly toolkit_policy_json: string;
-  readonly isolate_native_mcp: number;
-  readonly auto_memory: number;
-  readonly browser_profile_id: string | null;
-  readonly created_at: string;
-  readonly updated_at: string;
-}
-
-export interface ExportedBotThreadRow {
-  readonly thread_id: string;
-  readonly bot_id: string;
-  readonly role: string;
-  readonly created_at: string;
 }
 
 export interface ExportedWorkspaceMetadata {
@@ -185,37 +144,6 @@ export interface ExportedWorkspaceMetadata {
     readonly title: string;
     readonly projectId: string;
   }>;
-}
-
-export interface ExportedBotChannelRow {
-  readonly channel_id: string;
-  readonly bot_id: string;
-  readonly name: string;
-  readonly kind: string;
-  readonly mode: string;
-  readonly endpoint_url: string;
-  readonly app_id: string | null;
-  readonly chat_id: string | null;
-  readonly secret_token: string | null;
-  readonly has_app_token: number;
-  readonly allowed_sender_ids_json: string;
-  readonly events_json: string;
-  readonly enabled: number;
-  readonly created_at: string;
-  readonly updated_at: string;
-}
-
-export interface ExportedBotMemoryRow {
-  readonly fact_id: string;
-  readonly owner_bot_id: string;
-  readonly scope: string;
-  readonly tier: string;
-  readonly date: string;
-  readonly content: string;
-  readonly source: string;
-  readonly thread_id: string | null;
-  readonly file_path: string;
-  readonly updated_at: string;
 }
 
 const decodeJsonUnknown = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -255,14 +183,6 @@ export function buildPathRewriteMappings(input: {
 }): ReadonlyArray<NormalizedPathMapping> {
   const rawPairs: Array<{ readonly from: string; readonly to: string }> = [
     ...(input.userMappings ?? []),
-    {
-      from: `${normalizeToPosix(input.sourceStateDir)}/bots/workspaces`,
-      to: NodePath.join(input.targetStateDir, "bots", "workspaces"),
-    },
-    {
-      from: `${normalizeToPosix(input.sourceStateDir)}/bots`,
-      to: NodePath.join(input.targetStateDir, "bots"),
-    },
     {
       from: `${normalizeToPosix(input.sourceStateDir)}/attachments`,
       to: NodePath.join(input.targetStateDir, "attachments"),
@@ -593,7 +513,6 @@ export const createSanitizedExportSnapshot = Effect.fn(
         }
 
         const scheduledTaskWebhooks: MigrationScheduledTaskWebhookSecret[] = [];
-        const legacyBotChannelSecrets: MigrationSecretFileRecord[] = [];
 
         db.exec("BEGIN IMMEDIATE");
         try {
@@ -632,68 +551,7 @@ export const createSanitizedExportSnapshot = Effect.fn(
             }
           }
 
-          // 2. Scrub bot_notification_channels plaintext credentials.
-          if (tableExists(db, "bot_notification_channels")) {
-            const cols = tableColumns(db, "bot_notification_channels");
-            const channels = queryAll<{
-              readonly channel_id: string;
-              readonly endpoint_url: string;
-              readonly secret_token: string | null;
-            }>(db, "SELECT channel_id, endpoint_url, secret_token FROM bot_notification_channels");
-            const updateChannel = cols.has("has_app_token")
-              ? db.prepare(
-                  "UPDATE bot_notification_channels SET endpoint_url = ?, secret_token = ?, has_app_token = CASE WHEN ? = 1 THEN has_app_token ELSE 0 END WHERE channel_id = ?",
-                )
-              : db.prepare(
-                  "UPDATE bot_notification_channels SET endpoint_url = ?, secret_token = ? WHERE channel_id = ?",
-                );
-
-            for (const channel of channels) {
-              const hasPlaintextEndpoint = !channel.endpoint_url.startsWith(
-                BOT_CHANNEL_PREVIEW_PREFIX,
-              );
-              const hasPlaintextSecret =
-                channel.secret_token !== null &&
-                channel.secret_token.length > 0 &&
-                channel.secret_token !== BOT_CHANNEL_SECRET_STORE_SENTINEL;
-
-              if (input.includeCredentials && (hasPlaintextEndpoint || hasPlaintextSecret)) {
-                const secretName = `${BOT_CHANNEL_SECRET_PREFIX}${channel.channel_id.replace(/[^a-zA-Z0-9._-]/g, "_")}`;
-                legacyBotChannelSecrets.push({
-                  name: secretName,
-                  base64: Buffer.from(
-                    encodeJsonUnknown({
-                      endpointUrl: channel.endpoint_url,
-                      secretToken: hasPlaintextSecret ? channel.secret_token : null,
-                      appToken: null,
-                    }),
-                    "utf8",
-                  ).toString("base64"),
-                });
-              }
-
-              const nextEndpoint = hasPlaintextEndpoint
-                ? `${BOT_CHANNEL_PREVIEW_PREFIX}redacted`
-                : channel.endpoint_url;
-              const nextSecretToken = input.includeCredentials
-                ? channel.secret_token !== null && channel.secret_token.length > 0
-                  ? BOT_CHANNEL_SECRET_STORE_SENTINEL
-                  : null
-                : null;
-              if (cols.has("has_app_token")) {
-                updateChannel.run(
-                  nextEndpoint,
-                  nextSecretToken,
-                  input.includeCredentials ? 1 : 0,
-                  channel.channel_id,
-                );
-              } else {
-                updateChannel.run(nextEndpoint, nextSecretToken, channel.channel_id);
-              }
-            }
-          }
-
-          // 3. Clear all transient / machine / auth tables.
+          // 2. Clear all transient / machine / auth tables.
           for (const table of TRANSIENT_EXPORT_TABLES) {
             if (tableExists(db, table)) {
               db.exec(`DELETE FROM "${table}"`);
@@ -911,18 +769,11 @@ export const createSanitizedExportSnapshot = Effect.fn(
             }
           }
 
-          // 5. Strip FTS5 shadow table bloat (rebuilt cleanly on import).
+          // 4. Strip FTS5 shadow table bloat (rebuilt cleanly on import).
           if (tableExists(db, "orchestration_v2_message_search")) {
             db.exec(
               "INSERT INTO orchestration_v2_message_search (orchestration_v2_message_search) VALUES ('delete-all')",
             );
-          }
-          if (tableExists(db, "bot_memory_fts")) {
-            try {
-              db.exec("DELETE FROM bot_memory_fts");
-            } catch {
-              // FTS5 may be unavailable on older SQLite builds.
-            }
           }
 
           db.exec("COMMIT");
@@ -939,7 +790,6 @@ export const createSanitizedExportSnapshot = Effect.fn(
           migrationHead,
           projects,
           scheduledTaskWebhooks,
-          legacyBotChannelSecrets,
         } satisfies ExportSnapshotResult;
       } finally {
         db.close();
@@ -974,7 +824,6 @@ export const inspectImportedDatabase = Effect.fn("MigrationDatabase.inspectImpor
               "SELECT COUNT(*) AS cnt FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL",
               "orchestration_v2_projection_threads",
             ),
-            bots: countTable("SELECT COUNT(*) AS cnt FROM bots", "bots"),
             scheduledTasks: countTable(
               "SELECT COUNT(*) AS cnt FROM scheduled_tasks",
               "scheduled_tasks",
@@ -1402,51 +1251,8 @@ export const prepareImportedDatabase = Effect.fn("MigrationDatabase.prepareImpor
               }
             }
 
-            // (9) bot_memory_entries.file_path
-            if (tableExists(db, "bot_memory_entries")) {
-              const rows = queryAll<{
-                readonly owner_bot_id: string;
-                readonly scope: string;
-                readonly tier: string;
-                readonly fact_id: string;
-                readonly file_path: string;
-              }>(
-                db,
-                "SELECT owner_bot_id, scope, tier, fact_id, file_path FROM bot_memory_entries",
-              );
-              const stmt = db.prepare(
-                "UPDATE bot_memory_entries SET file_path = ? WHERE owner_bot_id = ? AND scope = ? AND tier = ? AND fact_id = ?",
-              );
-              for (const row of rows) {
-                const nextPath = rewritePathPrefix(
-                  row.file_path,
-                  input.mappings,
-                  input.targetPlatform,
-                );
-                if (nextPath !== row.file_path) {
-                  stmt.run(nextPath, row.owner_bot_id, row.scope, row.tier, row.fact_id);
-                }
-              }
-            }
-
-            // Clamp bots.runtime_mode and scheduled_tasks.runtime_mode if target ManagedPolicy enforces maxRuntimeMode.
+            // Clamp scheduled_tasks.runtime_mode if target ManagedPolicy enforces maxRuntimeMode.
             if (input.maxRuntimeMode !== undefined) {
-              if (tableExists(db, "bots")) {
-                const bots = queryAll<{
-                  readonly bot_id: string;
-                  readonly runtime_mode: string;
-                }>(db, "SELECT bot_id, runtime_mode FROM bots");
-                const stmt = db.prepare("UPDATE bots SET runtime_mode = ? WHERE bot_id = ?");
-                for (const bot of bots) {
-                  const decoded = decodeRuntimeModeOption(bot.runtime_mode);
-                  if (
-                    Option.isSome(decoded) &&
-                    isRuntimeModeAbove(decoded.value, input.maxRuntimeMode)
-                  ) {
-                    stmt.run(input.maxRuntimeMode, bot.bot_id);
-                  }
-                }
-              }
               if (tableExists(db, "scheduled_tasks")) {
                 const cols = tableColumns(db, "scheduled_tasks");
                 if (cols.has("runtime_mode")) {
@@ -1470,13 +1276,10 @@ export const prepareImportedDatabase = Effect.fn("MigrationDatabase.prepareImpor
               }
             }
 
-            // Disable scheduled tasks & bot notification channels by default to avoid dual-run / IM kicking.
+            // Disable scheduled tasks by default to avoid dual-run.
             if (!input.keepTasksAndChannelsEnabled) {
               if (tableExists(db, "scheduled_tasks")) {
                 db.exec("UPDATE scheduled_tasks SET enabled = 0");
-              }
-              if (tableExists(db, "bot_notification_channels")) {
-                db.exec("UPDATE bot_notification_channels SET enabled = 0");
               }
             }
 
@@ -1632,100 +1435,6 @@ export const readExportedWorkspaceMetadata = Effect.fn(
       }),
   });
 });
-
-/** Reads exported bots, notification channels, bot-thread links, and memory rows from an archive SQLite DB. */
-export const readExportedBotsSnapshot = Effect.fn("MigrationDatabase.readExportedBotsSnapshot")(
-  function* (dbPath: string) {
-    return yield* Effect.try({
-      try: () => {
-        const db = new NodeSqlite.DatabaseSync(dbPath, { readOnly: true });
-        try {
-          const bots: ExportedBotRow[] = [];
-          const channels: ExportedBotChannelRow[] = [];
-          const memories: ExportedBotMemoryRow[] = [];
-          const botThreads: ExportedBotThreadRow[] = [];
-
-          if (tableExists(db, "bots")) {
-            const cols = tableColumns(db, "bots");
-            const avatarShapeCol = cols.has("avatar_shape")
-              ? "avatar_shape"
-              : "'orb' AS avatar_shape";
-            const avatarToneCol = cols.has("avatar_tone")
-              ? "avatar_tone"
-              : "'indigo' AS avatar_tone";
-            const autoMemoryCol = cols.has("auto_memory") ? "auto_memory" : "1 AS auto_memory";
-            const homeProjectCol = cols.has("home_project_id")
-              ? "home_project_id"
-              : "NULL AS home_project_id";
-            const managedWorkspaceCol = cols.has("managed_workspace_project_id")
-              ? "managed_workspace_project_id"
-              : "NULL AS managed_workspace_project_id";
-            const primaryThreadCol = cols.has("primary_thread_id")
-              ? "primary_thread_id"
-              : "NULL AS primary_thread_id";
-            const rows = queryAll<ExportedBotRow>(
-              db,
-              `SELECT bot_id, slug, name, description, ${avatarShapeCol}, ${avatarToneCol}, status,
-                  ${homeProjectCol}, ${managedWorkspaceCol}, ${primaryThreadCol},
-                  model_selection_json, runtime_mode, interaction_mode, connector_policy_json,
-                  toolkit_policy_json, isolate_native_mcp, ${autoMemoryCol}, browser_profile_id,
-                  created_at, updated_at
-                FROM bots ORDER BY created_at ASC, bot_id ASC`,
-            );
-            bots.push(...rows);
-          }
-
-          if (tableExists(db, "bot_notification_channels")) {
-            const cols = tableColumns(db, "bot_notification_channels");
-            const modeCol = cols.has("mode") ? "mode" : "'outbound' AS mode";
-            const appIdCol = cols.has("app_id") ? "app_id" : "NULL AS app_id";
-            const hasAppTokenCol = cols.has("has_app_token")
-              ? "has_app_token"
-              : "0 AS has_app_token";
-            const allowedSendersCol = cols.has("allowed_sender_ids_json")
-              ? "allowed_sender_ids_json"
-              : "'[]' AS allowed_sender_ids_json";
-            const rows = queryAll<ExportedBotChannelRow>(
-              db,
-              `SELECT channel_id, bot_id, name, kind, ${modeCol}, endpoint_url, ${appIdCol},
-                  chat_id, secret_token, ${hasAppTokenCol}, ${allowedSendersCol}, events_json,
-                  enabled, created_at, updated_at
-                FROM bot_notification_channels ORDER BY created_at ASC`,
-            );
-            channels.push(...rows);
-          }
-
-          if (tableExists(db, "bot_memory_entries")) {
-            const rows = queryAll<ExportedBotMemoryRow>(
-              db,
-              `SELECT fact_id, owner_bot_id, scope, tier, date, content, source, thread_id,
-                  file_path, updated_at
-                FROM bot_memory_entries ORDER BY date ASC, fact_id ASC`,
-            );
-            memories.push(...rows);
-          }
-
-          if (tableExists(db, "bot_threads")) {
-            const rows = queryAll<ExportedBotThreadRow>(
-              db,
-              "SELECT thread_id, bot_id, role, created_at FROM bot_threads ORDER BY created_at ASC",
-            );
-            botThreads.push(...rows);
-          }
-
-          return { bots, channels, memories, botThreads };
-        } finally {
-          db.close();
-        }
-      },
-      catch: (cause) =>
-        new MigrationError({
-          code: "invalid_archive",
-          detail: `Could not read bots from archive database: ${cause instanceof Error ? cause.message : String(cause)}`,
-        }),
-    });
-  },
-);
 
 type SqlPrimitive = string | number | Uint8Array | null;
 type RawSqlRow = Readonly<Record<string, SqlPrimitive | undefined>>;
@@ -1978,8 +1687,8 @@ export const mergeProjectsIntoLiveDatabase = Effect.fn(
 });
 
 /**
- * Merges active threads and all 20 projection child tables (plus `bot_threads` links and `bots.primary_thread_id`
- * backfills) from a prepared archive SQLite DB into the live target database inside a single transaction.
+ * Merges active threads and all projection child tables from a prepared archive SQLite DB into the live target
+ * database inside a single transaction.
  * Inserts `orchestration_v2_projection_threads` before `messages` so SQLite FTS5 triggers index automatically.
  */
 export const mergeThreadsIntoLiveDatabase = Effect.fn(
@@ -1991,8 +1700,6 @@ export const mergeThreadsIntoLiveDatabase = Effect.fn(
     OrchestrationEventStore.OrchestrationEventStore["Service"]
   >;
   readonly projectIdMap: ReadonlyMap<string, string>;
-  readonly allBotIdMap: ReadonlyMap<string, string>;
-  readonly newBotPrimaryThreadTargets: ReadonlyMap<string, string>;
   readonly conflictStrategy: MigrationConflictStrategy;
 }) {
   const nowUtc = yield* DateTime.now;
@@ -2028,7 +1735,6 @@ export const mergeThreadsIntoLiveDatabase = Effect.fn(
       ...THREAD_CHILD_TABLES_COPY_ORDER,
       "orchestration_v2_projection_provider_sessions",
       "orchestration_v2_projection_context_transfers",
-      "bot_threads",
     ] as const) {
       if (tableExists(archiveDb, table)) {
         archiveChildColsByTable.set(table, tableColumns(archiveDb, table));
@@ -2066,11 +1772,6 @@ export const mergeThreadsIntoLiveDatabase = Effect.fn(
           "SELECT project_id FROM projection_projects WHERE deleted_at IS NULL",
         );
         const targetActiveProjectIds = new Set(targetProjects.map((row) => row.project_id));
-
-        const targetBots = yield* input.sql.unsafe<{ readonly bot_id: string }>(
-          "SELECT bot_id FROM bots",
-        );
-        const targetBotIds = new Set(targetBots.map((row) => row.bot_id));
 
         const targetThreads = yield* input.sql.unsafe<{
           readonly thread_id: string;
@@ -2143,34 +1844,15 @@ export const mergeThreadsIntoLiveDatabase = Effect.fn(
             );
           }
 
-          // Rewrite projectId and botOwnership.botId inside thread payload_json.
+          // Rewrite projectId inside thread payload_json.
           let nextPayloadJson = typeof row.payload_json === "string" ? row.payload_json : "{}";
           const parsedOpt = decodeJsonUnknown(nextPayloadJson);
           if (Option.isSome(parsedOpt)) {
             const val = parsedOpt.value;
             if (val !== null && typeof val === "object" && !Array.isArray(val)) {
               const parsed = { ...(val as Record<string, unknown>) };
-              let payloadChanged = false;
               if (parsed.projectId !== targetProjectId) {
                 parsed.projectId = targetProjectId;
-                payloadChanged = true;
-              }
-              if (
-                parsed.botOwnership !== null &&
-                typeof parsed.botOwnership === "object" &&
-                !Array.isArray(parsed.botOwnership)
-              ) {
-                const ownership = { ...(parsed.botOwnership as Record<string, unknown>) };
-                if (typeof ownership.botId === "string") {
-                  const mappedBotId = input.allBotIdMap.get(ownership.botId);
-                  if (mappedBotId !== undefined && mappedBotId !== ownership.botId) {
-                    ownership.botId = mappedBotId;
-                    parsed.botOwnership = ownership;
-                    payloadChanged = true;
-                  }
-                }
-              }
-              if (payloadChanged) {
                 nextPayloadJson = encodeJsonUnknown(parsed);
               }
             }
@@ -2267,32 +1949,6 @@ export const mergeThreadsIntoLiveDatabase = Effect.fn(
             }
           }
 
-          // Copy bot_threads link if the mapped bot exists in target.
-          const botThreadCols = commonChildCols.get("bot_threads");
-          if (botThreadCols && botThreadCols.length > 0) {
-            const btRows = archiveDb
-              .prepare("SELECT * FROM bot_threads WHERE thread_id = ?")
-              .all(threadId) as unknown as ReadonlyArray<RawSqlRow>;
-            const mappedBotThreads: RawSqlRow[] = [];
-            for (const bt of btRows) {
-              const srcBotId = typeof bt.bot_id === "string" ? bt.bot_id : "";
-              const targetBotId =
-                input.allBotIdMap.get(srcBotId) ??
-                (targetBotIds.has(srcBotId) ? srcBotId : undefined);
-              if (targetBotId === undefined || !targetBotIds.has(targetBotId)) continue;
-              mappedBotThreads.push({ ...bt, bot_id: targetBotId });
-            }
-            if (mappedBotThreads.length > 0) {
-              yield* insertRowsByCommonColumns({
-                sql: input.sql,
-                tableName: "bot_threads",
-                columns: botThreadCols,
-                rows: mappedBotThreads,
-                conflictMode: "replace",
-              });
-            }
-          }
-
           importedOrUpdatedThreadIds.add(threadId);
           targetThreadDeletedById.set(threadId, null);
           if (isActiveInTarget) overwritten += 1;
@@ -2310,15 +1966,6 @@ export const mergeThreadsIntoLiveDatabase = Effect.fn(
               payload: appThread,
             });
           }
-        }
-
-        // Backfill primary_thread_id for newly imported bots whose primary thread now exists in target.
-        for (const [targetBotId, sourcePrimaryThreadId] of input.newBotPrimaryThreadTargets) {
-          if (targetThreadDeletedById.get(sourcePrimaryThreadId) !== null) continue;
-          yield* input.sql.unsafe(
-            "UPDATE bots SET primary_thread_id = ? WHERE bot_id = ? AND primary_thread_id IS NULL",
-            [sourcePrimaryThreadId, targetBotId],
-          );
         }
 
         const committedEvents: ApplicationStoredEvent[] = [];
@@ -2355,7 +2002,7 @@ export const mergeThreadsIntoLiveDatabase = Effect.fn(
 
 /**
  * Merges `scheduled_tasks` and `scheduled_task_runs` from a prepared archive SQLite DB into the live target
- * database inside a single transaction, mapping `project_id`, `thread_id`, and `bot_id`.
+ * database inside a single transaction, mapping `project_id` and `thread_id`.
  */
 export const mergeScheduledTasksIntoLiveDatabase = Effect.fn(
   "MigrationDatabase.mergeScheduledTasksIntoLiveDatabase",
@@ -2363,7 +2010,6 @@ export const mergeScheduledTasksIntoLiveDatabase = Effect.fn(
   readonly preparedStagedDbPath: string;
   readonly sql: SqlClient.SqlClient;
   readonly projectIdMap: ReadonlyMap<string, string>;
-  readonly allBotIdMap: ReadonlyMap<string, string>;
   readonly conflictStrategy: MigrationConflictStrategy;
 }) {
   const archiveData = yield* Effect.try({
@@ -2429,11 +2075,6 @@ export const mergeScheduledTasksIntoLiveDatabase = Effect.fn(
         );
         const targetActiveThreadIds = new Set(targetThreads.map((row) => row.thread_id));
 
-        const targetBots = yield* input.sql.unsafe<{ readonly bot_id: string }>(
-          "SELECT bot_id FROM bots",
-        );
-        const targetBotIds = new Set(targetBots.map((row) => row.bot_id));
-
         const hasWebhookToken = liveTaskCols.has("webhook_token");
         const hasWebhookSecret = liveTaskCols.has("webhook_secret");
         const existingTasks = yield* input.sql.unsafe<{
@@ -2479,19 +2120,12 @@ export const mergeScheduledTasksIntoLiveDatabase = Effect.fn(
             sourceThreadId !== null && targetActiveThreadIds.has(sourceThreadId)
               ? sourceThreadId
               : null;
-          const sourceBotId = typeof task.bot_id === "string" ? task.bot_id : null;
-          const targetBotId =
-            sourceBotId !== null
-              ? (input.allBotIdMap.get(sourceBotId) ??
-                (targetBotIds.has(sourceBotId) ? sourceBotId : null))
-              : null;
 
           // Preserve local webhook secrets when overwriting from an archive without credentials.
           const mergedTaskRow: RawSqlRow = {
             ...task,
             project_id: targetProjectId,
             thread_id: targetThreadId,
-            bot_id: targetBotId,
             ...(hasWebhookToken && task.webhook_token == null && existingTask?.webhook_token != null
               ? { webhook_token: existingTask.webhook_token }
               : {}),
@@ -2514,14 +2148,9 @@ export const mergeScheduledTasksIntoLiveDatabase = Effect.fn(
           if (commonRunCols.length > 0 && taskRuns.length > 0) {
             const mappedRuns = taskRuns.map((run) => {
               const rThread = typeof run.thread_id === "string" ? run.thread_id : null;
-              const rBot = typeof run.bot_id === "string" ? run.bot_id : null;
               return {
                 ...run,
                 thread_id: rThread !== null && targetActiveThreadIds.has(rThread) ? rThread : null,
-                bot_id:
-                  rBot !== null
-                    ? (input.allBotIdMap.get(rBot) ?? (targetBotIds.has(rBot) ? rBot : null))
-                    : null,
               };
             });
             yield* insertRowsByCommonColumns({

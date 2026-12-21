@@ -44,12 +44,10 @@ export const zh: Messages = {
     stageTabs: {
       workspace: "全场景工作台",
       coding: "多智能体编码",
-      bots: "常驻 Bots",
     },
     stageAlts: {
       workspace: "AnyWork 浅色工作台实景：项目空间与右侧交互式 Excel 预算表同屏协同",
       coding: "AnyWork 多智能体编码实景：左侧项目树、中间对话与右侧文件实时预览",
-      bots: "AnyWork 常驻 Bots 实景：AI 同事对话流与右侧 SOUL.md 人设记忆检视器",
     },
     capTitle: "听得懂代码，也办得了日常工作",
     capSub:
@@ -60,12 +58,6 @@ export const zh: Messages = {
       body: "告别来回复制粘贴。侧边栏直连本地智能体，实时感知当前选区与公式结构，修订模式与单元格 Diff 写入前清晰可审。",
       excelAlt: "AnyWork Excel 插件侧边栏实景：在 Q4 Forecast.xlsx 中与 Agent 实时协同分析",
       wordAlt: "AnyWork Word 插件侧边栏实景：在 Product Brief.docx 中通过修订模式润色文档",
-    },
-    capBots: {
-      badge: "常驻 Bots",
-      title: "记住你的偏好，按计划自动推进",
-      body: "用一份简洁的 SOUL.md 定义 AI 同事的职责与边界。它们持续守望活跃空间、按时执行巡检，并沉淀带密钥脱敏保护的本地记忆。",
-      shotAlt: "AnyWork Bots 页面实景：展示常驻助手对话列表及右侧 SOUL.md 人设与记忆检视抽屉",
     },
     capOutputs: {
       badge: "空间与交付物",

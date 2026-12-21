@@ -672,10 +672,6 @@ function summaryActionPriority(action: ToolGroupAction | T3McpToolSummaryAction)
     case "schedule-update":
     case "schedule-delete":
     case "schedule-run":
-    case "bot-memory-update":
-    case "bot-memory-delete":
-    case "bot-soul-update":
-    case "thread-watch":
     case "thread-configure":
     case "thread-fork":
     case "thread-merge":

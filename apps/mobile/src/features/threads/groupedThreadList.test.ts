@@ -7,7 +7,6 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import {
-  BOTS_SECTION_KEY,
   buildGroupedThreadListItems,
   PROJECTS_SECTION_KEY,
   RECENTS_SECTION_KEY,
@@ -76,7 +75,7 @@ function makeThreadItem(
 }
 
 describe("buildGroupedThreadListItems", () => {
-  it("groups threads under project folders, separates scratch threads into Recents, and excludes bot workspaces/threads", () => {
+  it("groups threads under project folders and separates scratch threads into Recents", () => {
     const projectA = makeProject("proj-a", "Alpha", { updatedAt: "2026-06-02T00:00:00.000Z" });
     const projectB = makeProject("proj-b", "Beta", {
       pinnedAt: "2026-06-01T00:00:00.000Z",
@@ -86,10 +85,6 @@ describe("buildGroupedThreadListItems", () => {
       isScratch: true,
       workspaceRoot: "/Users/me/.anywork/scratch",
     });
-    const botProject = makeProject("proj-bot", "Bot Workspace");
-
-    const botProjectKey = scopedProjectKey(envId, botProject.id);
-    const botThreadKey = scopedThreadKey(envId, ThreadId.make("t-bot"));
 
     const flatListItems = [
       makeThreadItem("t-a1", "proj-a", "2026-06-05T10:00:00.000Z", {
@@ -97,17 +92,13 @@ describe("buildGroupedThreadListItems", () => {
       }),
       makeThreadItem("t-b1", "proj-b", "2026-06-03T10:00:00.000Z"),
       makeThreadItem("t-scratch", "proj-scratch", "2026-06-04T10:00:00.000Z"),
-      makeThreadItem("t-bot", "proj-bot", "2026-06-06T10:00:00.000Z"),
     ];
 
     const rows = buildGroupedThreadListItems({
       grouped: true,
       flatListItems,
-      projects: [projectA, projectB, scratch, botProject],
+      projects: [projectA, projectB, scratch],
       selectedEnvironmentId: null,
-      hiddenBotWorkspaceProjectKeys: new Set([botProjectKey]),
-      botPrimaryThreadKeys: new Set([botThreadKey]),
-      activeBots: [],
       collapsedKeys: new Set(),
       expandedMoreKeys: new Set(),
       selectedThreadKey: null,
@@ -154,9 +145,6 @@ describe("buildGroupedThreadListItems", () => {
       flatListItems,
       projects: [projectA, projectB],
       selectedEnvironmentId: null,
-      hiddenBotWorkspaceProjectKeys: new Set(),
-      botPrimaryThreadKeys: new Set(),
-      activeBots: [],
       collapsedKeys: new Set([keyB]),
       expandedMoreKeys: new Set(),
       selectedThreadKey: scopedThreadKey(envId, ThreadId.make("t4")),
@@ -177,20 +165,13 @@ describe("buildGroupedThreadListItems", () => {
     expect(showMore?.type === "work-show-more" ? showMore.hiddenCount : null).toBe(1);
   });
 
-  it("keeps flat list when ungrouped (search or single-project filter) while still excluding bot threads", () => {
-    const botThreadKey = scopedThreadKey(envId, ThreadId.make("t-bot"));
+  it("keeps flat list when ungrouped (search or single-project filter)", () => {
     const rows = buildGroupedThreadListItems({
       grouped: false,
-      flatListItems: [
-        makeThreadItem("t-1", "proj-a", "2026-06-05T10:00:00.000Z"),
-        makeThreadItem("t-bot", "proj-bot", "2026-06-06T10:00:00.000Z"),
-      ],
+      flatListItems: [makeThreadItem("t-1", "proj-a", "2026-06-05T10:00:00.000Z")],
       projects: [makeProject("proj-a", "Alpha")],
       selectedEnvironmentId: null,
-      hiddenBotWorkspaceProjectKeys: new Set(),
-      botPrimaryThreadKeys: new Set([botThreadKey]),
-      activeBots: [],
-      collapsedKeys: new Set([BOTS_SECTION_KEY]),
+      collapsedKeys: new Set(),
       expandedMoreKeys: new Set(),
       selectedThreadKey: null,
     });

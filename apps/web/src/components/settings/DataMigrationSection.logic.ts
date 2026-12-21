@@ -20,7 +20,6 @@ export function computeEstimatedExportBytes(
     estimate.database.bytes +
     estimate.config.bytes +
     estimate.plugins.bytes +
-    estimate.bots.bytes +
     (selection.includeAttachments ? estimate.attachments.bytes : 0) +
     (selection.includeManagedWorkspaces ? estimate.managedWorkspaces.bytes : 0) +
     (selection.includeCredentials ? estimate.credentials.bytes : 0)
@@ -64,7 +63,6 @@ export function countSelectedMergeCategories(categories: MigrationMergeCategorie
   if (categories.themes) count += 1;
   if (categories.skillsAndPlugins) count += 1;
   if (categories.mcpConnectors) count += 1;
-  if (categories.bots) count += 1;
   return count;
 }
 

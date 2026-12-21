@@ -1,5 +1,4 @@
 import {
-  BotId,
   type ComputerRuntimeStatus,
   type ComputerWindowInfo,
   EnvironmentId,
@@ -91,7 +90,6 @@ function makeCaller(overrides?: {
   readonly threadId?: string;
   readonly runtimeMode?: ComputerCallerContext["runtimeMode"];
   readonly interactionMode?: ComputerCallerContext["interactionMode"];
-  readonly botId?: string;
   readonly linked?: boolean;
   readonly projectId?: string;
 }): ComputerCallerContext {
@@ -102,7 +100,6 @@ function makeCaller(overrides?: {
       threadId: ThreadId.make(overrides?.threadId ?? "thread-1"),
       providerSessionId: "provider-session-1",
       providerInstanceId: ProviderInstanceId.make("claude"),
-      ...(overrides?.botId ? { botId: BotId.make(overrides.botId) } : {}),
     },
     client: overrides?.linked
       ? {
@@ -208,7 +205,6 @@ function makeTestEnv(options?: {
             appPolicyMode: "blocklist",
             allowedApps: [],
             blockedApps: [],
-            allowInBots: false,
             ...options?.computerUse,
           },
         }),
@@ -237,82 +233,57 @@ function makeTestEnv(options?: {
 }
 
 describe("ComputerAutomationBroker", () => {
-  it.effect(
-    "enforces default disabled setting, ManagedPolicy, linked callers, plan mode, and Bot allowlist",
-    () =>
-      Effect.gen(function* () {
-        const disabledEnv = yield* makeTestEnv({ computerUse: { enabled: false } });
-        const disabledErr = yield* ComputerAutomationBroker.pipe(
-          Effect.flatMap((broker) => broker.listWindows(makeCaller(), {})),
-          Effect.flip,
-          Effect.provide(disabledEnv.layer),
-        );
-        expect(disabledErr._tag).toBe("ComputerAutomationDisabledError");
-        if (disabledErr._tag === "ComputerAutomationDisabledError") {
-          expect(disabledErr.reason).toBe("setting_disabled");
-        }
+  it.effect("enforces default disabled setting, ManagedPolicy, linked callers, and plan mode", () =>
+    Effect.gen(function* () {
+      const disabledEnv = yield* makeTestEnv({ computerUse: { enabled: false } });
+      const disabledErr = yield* ComputerAutomationBroker.pipe(
+        Effect.flatMap((broker) => broker.listWindows(makeCaller(), {})),
+        Effect.flip,
+        Effect.provide(disabledEnv.layer),
+      );
+      expect(disabledErr._tag).toBe("ComputerAutomationDisabledError");
+      if (disabledErr._tag === "ComputerAutomationDisabledError") {
+        expect(disabledErr.reason).toBe("setting_disabled");
+      }
 
-        const policyEnv = yield* makeTestEnv({ managedPolicyDenied: true });
-        const policyErr = yield* ComputerAutomationBroker.pipe(
-          Effect.flatMap((broker) => broker.listWindows(makeCaller(), {})),
-          Effect.flip,
-          Effect.provide(policyEnv.layer),
-        );
-        expect(policyErr._tag).toBe("ComputerAutomationDisabledError");
-        if (policyErr._tag === "ComputerAutomationDisabledError") {
-          expect(policyErr.reason).toBe("managed_policy");
-        }
+      const policyEnv = yield* makeTestEnv({ managedPolicyDenied: true });
+      const policyErr = yield* ComputerAutomationBroker.pipe(
+        Effect.flatMap((broker) => broker.listWindows(makeCaller(), {})),
+        Effect.flip,
+        Effect.provide(policyEnv.layer),
+      );
+      expect(policyErr._tag).toBe("ComputerAutomationDisabledError");
+      if (policyErr._tag === "ComputerAutomationDisabledError") {
+        expect(policyErr.reason).toBe("managed_policy");
+      }
 
-        const enabledEnv = yield* makeTestEnv();
-        const linkedErr = yield* ComputerAutomationBroker.pipe(
-          Effect.flatMap((broker) => broker.listWindows(makeCaller({ linked: true }), {})),
-          Effect.flip,
-          Effect.provide(enabledEnv.layer),
-        );
-        expect(linkedErr._tag).toBe("ComputerAutomationDisabledError");
-        if (linkedErr._tag === "ComputerAutomationDisabledError") {
-          expect(linkedErr.reason).toBe("linked_caller_denied");
-        }
+      const enabledEnv = yield* makeTestEnv();
+      const linkedErr = yield* ComputerAutomationBroker.pipe(
+        Effect.flatMap((broker) => broker.listWindows(makeCaller({ linked: true }), {})),
+        Effect.flip,
+        Effect.provide(enabledEnv.layer),
+      );
+      expect(linkedErr._tag).toBe("ComputerAutomationDisabledError");
+      if (linkedErr._tag === "ComputerAutomationDisabledError") {
+        expect(linkedErr.reason).toBe("linked_caller_denied");
+      }
 
-        const planErr = yield* ComputerAutomationBroker.pipe(
-          Effect.flatMap((broker) =>
-            broker.act(makeCaller({ interactionMode: "plan", runtimeMode: "full-access" }), {
-              action: "click",
-              windowId: SLACK_WINDOW.windowId,
-              elementToken: "s00000001:4",
-            }),
-          ),
-          Effect.flip,
-          Effect.provide(enabledEnv.layer),
-        );
-        expect(planErr._tag).toBe("ComputerAutomationPolicyError");
-        if (planErr._tag === "ComputerAutomationPolicyError") {
-          expect(planErr.code).toBe("plan_mode_readonly");
-        }
-
-        const botDisallowedErr = yield* ComputerAutomationBroker.pipe(
-          Effect.flatMap((broker) => broker.listWindows(makeCaller({ botId: "bot-1" }), {})),
-          Effect.flip,
-          Effect.provide(enabledEnv.layer),
-        );
-        expect(botDisallowedErr._tag).toBe("ComputerAutomationDisabledError");
-        if (botDisallowedErr._tag === "ComputerAutomationDisabledError") {
-          expect(botDisallowedErr.reason).toBe("bots_disallowed");
-        }
-
-        const botBlocklistEnv = yield* makeTestEnv({
-          computerUse: { allowInBots: true, appPolicyMode: "blocklist" },
-        });
-        const botAllowlistErr = yield* ComputerAutomationBroker.pipe(
-          Effect.flatMap((broker) => broker.listWindows(makeCaller({ botId: "bot-1" }), {})),
-          Effect.flip,
-          Effect.provide(botBlocklistEnv.layer),
-        );
-        expect(botAllowlistErr._tag).toBe("ComputerAutomationDisabledError");
-        if (botAllowlistErr._tag === "ComputerAutomationDisabledError") {
-          expect(botAllowlistErr.reason).toBe("bots_require_allowlist");
-        }
-      }),
+      const planErr = yield* ComputerAutomationBroker.pipe(
+        Effect.flatMap((broker) =>
+          broker.act(makeCaller({ interactionMode: "plan", runtimeMode: "full-access" }), {
+            action: "click",
+            windowId: SLACK_WINDOW.windowId,
+            elementToken: "s00000001:4",
+          }),
+        ),
+        Effect.flip,
+        Effect.provide(enabledEnv.layer),
+      );
+      expect(planErr._tag).toBe("ComputerAutomationPolicyError");
+      if (planErr._tag === "ComputerAutomationPolicyError") {
+        expect(planErr.code).toBe("plan_mode_readonly");
+      }
+    }),
   );
 
   it.effect("hides protected apps from listWindows and hard-blocks snapshot and act on them", () =>

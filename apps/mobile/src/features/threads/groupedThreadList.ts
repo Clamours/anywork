@@ -9,7 +9,6 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts";
 
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
-import type { MobileActiveBotItem } from "../../state/bots";
 import { isMobileScratchProject } from "../work/mobileWorkModel";
 import {
   resolveThreadListV2RowStatus,
@@ -23,7 +22,6 @@ import {
 
 export const DEFAULT_PROJECT_FOLDER_THREAD_LIMIT = 5;
 export const DEFAULT_RECENTS_THREAD_LIMIT = 15;
-export const BOTS_SECTION_KEY = "section:bots";
 export const PROJECTS_SECTION_KEY = "section:projects";
 export const RECENTS_SECTION_KEY = "section:recents";
 
@@ -35,18 +33,11 @@ export interface GroupedThreadListThreadItem extends ThreadListV2ThreadListItem 
 
 export interface WorkSectionHeaderListItem {
   readonly type: "work-section-header";
-  readonly key: typeof BOTS_SECTION_KEY | typeof PROJECTS_SECTION_KEY | typeof RECENTS_SECTION_KEY;
-  readonly section: "bots" | "projects" | "recents";
+  readonly key: typeof PROJECTS_SECTION_KEY | typeof RECENTS_SECTION_KEY;
+  readonly section: "projects" | "recents";
   readonly count: number;
   readonly collapsed: boolean;
   readonly collapsible: boolean;
-}
-
-export interface WorkBotListItem {
-  readonly type: "work-bot";
-  readonly key: string;
-  readonly entry: MobileActiveBotItem;
-  readonly showTrailingDivider: boolean;
 }
 
 export interface WorkProjectFolderListItem {
@@ -74,7 +65,6 @@ export type GroupedThreadListItem =
   | ThreadListV2PendingListItem
   | ThreadListV2WorkingShelfListItem
   | WorkSectionHeaderListItem
-  | WorkBotListItem
   | WorkProjectFolderListItem
   | WorkShowMoreListItem;
 
@@ -100,17 +90,6 @@ export function groupedThreadListItemsAreEqual(
         previous.count === next.count &&
         previous.collapsed === next.collapsed &&
         previous.collapsible === next.collapsible
-      );
-    case "work-bot":
-      return (
-        previous.type === "work-bot" &&
-        previous.key === next.key &&
-        previous.entry.bot === next.entry.bot &&
-        previous.entry.statusDot === next.entry.statusDot &&
-        previous.entry.triage.needsAttention === next.entry.triage.needsAttention &&
-        previous.entry.triage.isRunning === next.entry.triage.isRunning &&
-        previous.entry.triage.isUnread === next.entry.triage.isUnread &&
-        previous.showTrailingDivider === next.showTrailingDivider
       );
     case "work-project-folder":
       return (
@@ -235,12 +214,6 @@ function applyTrailingDividers(
         ? entry
         : { ...entry, showTrailingDivider };
     }
-    if (entry.type === "work-bot") {
-      const showTrailingDivider = next?.type === "work-bot";
-      return entry.showTrailingDivider === showTrailingDivider
-        ? entry
-        : { ...entry, showTrailingDivider };
-    }
     return entry;
   });
 }
@@ -250,28 +223,15 @@ export function buildGroupedThreadListItems(input: {
   readonly flatListItems: ReadonlyArray<ThreadListV2ListItem>;
   readonly projects: ReadonlyArray<EnvironmentProject>;
   readonly selectedEnvironmentId: EnvironmentId | null;
-  readonly hiddenBotWorkspaceProjectKeys: ReadonlySet<string>;
-  readonly botPrimaryThreadKeys: ReadonlySet<string>;
-  readonly activeBots: ReadonlyArray<MobileActiveBotItem>;
   readonly collapsedKeys: ReadonlySet<string>;
   readonly expandedMoreKeys: ReadonlySet<string>;
   readonly selectedThreadKey: string | null;
   readonly projectThreadLimit?: number;
   readonly recentsThreadLimit?: number;
 }): GroupedThreadListItem[] {
-  const isBotThread = (item: ThreadListV2ThreadListItem): boolean =>
-    input.botPrimaryThreadKeys.has(
-      scopedThreadKey(item.item.thread.environmentId, item.item.thread.id),
-    );
-
-  // In search or single-project filter mode, keep flat ranked/scoped items while hiding bot threads.
+  // In search or single-project filter mode, keep flat ranked/scoped items.
   if (!input.grouped) {
-    const filtered: GroupedThreadListItem[] = [];
-    for (const item of input.flatListItems) {
-      if (item.type === "v2-thread" && isBotThread(item)) continue;
-      filtered.push(item);
-    }
-    return applyTrailingDividers(filtered);
+    return applyTrailingDividers([...input.flatListItems]);
   }
 
   const projectLimit = input.projectThreadLimit ?? DEFAULT_PROJECT_FOLDER_THREAD_LIMIT;
@@ -282,12 +242,12 @@ export function buildGroupedThreadListItems(input: {
   for (const item of input.flatListItems) {
     if (item.type === "v2-pending") {
       pendingItems.push(item);
-    } else if (item.type === "v2-thread" && !isBotThread(item)) {
+    } else if (item.type === "v2-thread") {
       threadItems.push(item);
     }
   }
 
-  // Visible real projects: non-archived, non-scratch, non-bot-managed, matching environment filter.
+  // Visible real projects: non-archived, non-scratch, matching environment filter.
   const visibleProjects: EnvironmentProject[] = [];
   const visibleProjectKeys = new Set<string>();
   for (const project of input.projects) {
@@ -300,7 +260,6 @@ export function buildGroupedThreadListItems(input: {
       continue;
     }
     const key = scopedProjectKey(project.environmentId, project.id);
-    if (input.hiddenBotWorkspaceProjectKeys.has(key)) continue;
     if (visibleProjectKeys.has(key)) continue;
     visibleProjectKeys.add(key);
     visibleProjects.push(project);
@@ -341,30 +300,7 @@ export function buildGroupedThreadListItems(input: {
 
   const rows: GroupedThreadListItem[] = [...pendingItems];
 
-  // 1. Bots section (if any active bots exist)
-  if (input.activeBots.length > 0) {
-    const botsCollapsed = input.collapsedKeys.has(BOTS_SECTION_KEY);
-    rows.push({
-      type: "work-section-header",
-      key: BOTS_SECTION_KEY,
-      section: "bots",
-      count: input.activeBots.length,
-      collapsed: botsCollapsed,
-      collapsible: true,
-    });
-    if (!botsCollapsed) {
-      for (const entry of input.activeBots) {
-        rows.push({
-          type: "work-bot",
-          key: `work-bot:${entry.environmentId}:${entry.bot.id}`,
-          entry,
-          showTrailingDivider: false,
-        });
-      }
-    }
-  }
-
-  // 2. Projects section (grouped by project folder)
+  // 1. Projects section (grouped by project folder)
   if (sortedProjects.length > 0) {
     const projectsCollapsed = input.collapsedKeys.has(PROJECTS_SECTION_KEY);
     rows.push({

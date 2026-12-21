@@ -8,15 +8,7 @@ import { T, useGT, useMessages } from "gt-react";
 import { memo, use, useState } from "react";
 import { type ChatMessage, type TurnDiffSummary } from "../../types";
 import ChatMarkdown from "../ChatMarkdown";
-import {
-  BrainIcon,
-  CalendarClockIcon,
-  CornerDownLeftIcon,
-  EyeIcon,
-  FileTextIcon,
-  GitForkIcon,
-  ReplyIcon,
-} from "lucide-react";
+import { CornerDownLeftIcon, GitForkIcon, ReplyIcon } from "lucide-react";
 import { captureAssistantMessageOpening } from "~/lib/assistantTextSelection";
 import { responseContextRecord } from "~/lib/composerContextRecords";
 import { Button } from "../ui/button";
@@ -48,8 +40,6 @@ import { readThreadTurnItems } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
-import { BotAvatar } from "../work/BotAvatar";
-import type { BotActionBadgeKind } from "./botTimelineDecorations";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { vcsEnvironment } from "../../state/vcs";
@@ -89,81 +79,6 @@ function deriveRemainingTurnSummary(
   };
 }
 
-const BOT_BUBBLE_MARKDOWN_CLASS =
-  "[&_h1]:mt-1 [&_h1]:mb-2 [&_h1]:text-base [&_h1]:font-semibold [&_h1]:leading-snug [&_h2]:mt-3 [&_h2]:mb-1.5 [&_h2]:text-sm [&_h2]:font-semibold [&_h2]:leading-snug [&_h3]:mt-2.5 [&_h3]:mb-1 [&_h3]:text-sm [&_h3]:font-medium";
-
-function BotActionBadgesStrip({ badges }: { readonly badges: ReadonlyArray<BotActionBadgeKind> }) {
-  const gt = useGT();
-  if (badges.length === 0) return null;
-  return (
-    <div data-bot-action-badges="true" className="mt-1.5 flex flex-wrap items-center gap-1.5">
-      {badges.map((badge) => {
-        const meta = (() => {
-          switch (badge) {
-            case "memory_updated":
-              return { icon: BrainIcon, label: gt("Memory updated") };
-            case "soul_updated":
-              return { icon: FileTextIcon, label: gt("Instructions updated") };
-            case "routine_created":
-              return { icon: CalendarClockIcon, label: gt("Routine scheduled") };
-            case "routine_updated":
-              return { icon: CalendarClockIcon, label: gt("Routine updated") };
-            case "routine_deleted":
-              return { icon: CalendarClockIcon, label: gt("Routine removed") };
-            case "thread_watched":
-              return { icon: EyeIcon, label: gt("Watching thread") };
-          }
-        })();
-        const Icon = meta.icon;
-        return (
-          <span
-            key={badge}
-            className="inline-flex items-center gap-1 rounded-full border border-border/60 bg-muted/40 px-2 py-0.5 text-2xs text-muted-foreground"
-          >
-            <Icon className="size-3 shrink-0" aria-hidden />
-            <span>{meta.label}</span>
-          </span>
-        );
-      })}
-    </div>
-  );
-}
-
-function BotChangedFilePills({
-  turnSummary,
-}: {
-  readonly turnSummary: TurnDiffSummary | undefined;
-}) {
-  const ctx = use(TimelineRowCtx);
-  if (!turnSummary || turnSummary.files.length === 0 || !ctx.threadRef) return null;
-  const threadRef = ctx.threadRef;
-  return (
-    <div data-bot-file-pills="true" className="mt-1.5 flex flex-wrap items-center gap-1.5">
-      {turnSummary.files.slice(0, 6).map((file) => {
-        const display = file.displayPath ?? file.path;
-        const label = display.split("/").pop() || display;
-        return (
-          <Tooltip key={file.path}>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  onClick={() => useRightPanelStore.getState().openFile(threadRef, file.path)}
-                  className="inline-flex max-w-64 cursor-pointer items-center gap-1.5 rounded-full border border-border/60 bg-muted/35 px-2.5 py-0.5 text-2xs text-foreground/85 transition-colors hover:bg-muted/75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                />
-              }
-            >
-              <FileTextIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
-              <span className="truncate">{label}</span>
-            </TooltipTrigger>
-            <TooltipPopup side="top">{display}</TooltipPopup>
-          </Tooltip>
-        );
-      })}
-    </div>
-  );
-}
-
 export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "message" }> }) {
   const ctx = use(TimelineRowCtx);
   const gt = useGT();
@@ -186,107 +101,6 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
     row.assistantTurnDiffSummary,
     remainingFiles,
   );
-
-  const botPresentation = ctx.botPresentation;
-  if (botPresentation !== undefined) {
-    const decoration = ctx.botDecorations?.get(row.id);
-    const bubbleCornerClass =
-      decoration?.groupedWithPreviousBot && decoration?.groupedWithNextBot
-        ? "rounded-l-md"
-        : decoration?.groupedWithPreviousBot
-          ? "rounded-tl-md"
-          : decoration?.groupedWithNextBot
-            ? "rounded-tl-md rounded-bl-md"
-            : "rounded-tl-md";
-
-    return (
-      <div className="relative flex min-w-0 items-start gap-2.5 px-0.5 py-0.5">
-        <MessageAuthorHeading>{botPresentation.name}</MessageAuthorHeading>
-        <div className="w-6 shrink-0 pt-0.5">
-          {decoration?.showBotAvatar ? (
-            <BotAvatar avatar={botPresentation.avatar} size="xs" />
-          ) : null}
-        </div>
-        <div className="min-w-0 flex-1">
-          {messageText.length > 0 ? (
-            <div
-              data-bot-message-bubble="true"
-              data-thread-find-text="true"
-              className={cn(
-                "w-fit max-w-[min(88%,44rem)] rounded-2xl border border-border/60 bg-card px-3.5 py-2.5",
-                bubbleCornerClass,
-                BOT_BUBBLE_MARKDOWN_CLASS,
-              )}
-            >
-              <AssistantCitationSource
-                messageId={row.message.id}
-                {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
-                itemKey={row.id}
-                request={ctx.citationRequest}
-                listRef={ctx.listRef}
-              >
-                <ChatMarkdown
-                  text={messageText}
-                  renderInsights
-                  cwd={ctx.markdownCwd}
-                  agentDirectories={() =>
-                    ctx.threadRef && row.projectedItem
-                      ? agentWorkingDirectories(
-                          readThreadTurnItems(ctx.threadRef),
-                          row.projectedItem,
-                        )
-                      : []
-                  }
-                  threadRef={ctx.threadRef ?? undefined}
-                  isStreaming={Boolean(row.message.streaming)}
-                  lineBreaks={shouldPreserveAssistantLineBreaks(messageText)}
-                  skills={ctx.skills}
-                  headingLevelOffset={MESSAGE_HEADING_LEVEL}
-                  onUseArtifactTemplate={ctx.onUseArtifactTemplate}
-                  onRunShellCommand={ctx.onRunShellCommand}
-                  onImageExpand={ctx.onImageExpand}
-                />
-              </AssistantCitationSource>
-            </div>
-          ) : null}
-          {decoration?.actionBadges && decoration.actionBadges.length > 0 ? (
-            <BotActionBadgesStrip badges={decoration.actionBadges} />
-          ) : null}
-          {deliverables.length > 0 ? (
-            <TurnDeliverablesCard
-              className="mt-1.5 max-w-[min(88%,44rem)]"
-              environmentId={ctx.activeThreadEnvironmentId}
-              resolvedTheme={ctx.resolvedTheme}
-              workspaceRoot={ctx.workspaceRoot}
-              deliverables={deliverables}
-              onOpenChanges={ctx.onOpenThreadChanges}
-              onOpenWorkspaceFile={
-                ctx.threadRef
-                  ? (relativePath) =>
-                      useRightPanelStore.getState().openFile(ctx.threadRef!, relativePath)
-                  : undefined
-              }
-            />
-          ) : null}
-          <BotChangedFilePills turnSummary={remainingTurnSummary} />
-          {!row.showAssistantMeta && row.projectedItem?.item.status === "interrupted" ? (
-            <div className="mt-1.5 flex">
-              <AssistantStatusBadge status="interrupted" />
-            </div>
-          ) : null}
-          {row.showAssistantMeta ? (
-            <AssistantMessageMeta
-              className="mt-1"
-              projectedItem={row.projectedItem}
-              message={row.message}
-              showCopyButton={row.showAssistantCopyButton}
-              copyStreaming={row.assistantCopyStreaming}
-            />
-          ) : null}
-        </div>
-      </div>
-    );
-  }
 
   return (
     <>
@@ -370,63 +184,6 @@ export function SentMessageTimelineRow({
   row: Extract<TimelineRow, { kind: "sent-message" }>;
 }) {
   const ctx = use(TimelineRowCtx);
-  const botPresentation = ctx.botPresentation;
-
-  if (botPresentation !== undefined) {
-    const decoration = ctx.botDecorations?.get(row.id);
-    const bubbleCornerClass =
-      decoration?.groupedWithPreviousBot && decoration?.groupedWithNextBot
-        ? "rounded-l-md"
-        : decoration?.groupedWithPreviousBot
-          ? "rounded-tl-md"
-          : decoration?.groupedWithNextBot
-            ? "rounded-tl-md rounded-bl-md"
-            : "rounded-tl-md";
-
-    return (
-      <div className="flex min-w-0 items-start gap-2.5 px-0.5 py-0.5">
-        <MessageAuthorHeading>{botPresentation.name}</MessageAuthorHeading>
-        <div className="w-6 shrink-0 pt-0.5">
-          {decoration?.showBotAvatar ? (
-            <BotAvatar avatar={botPresentation.avatar} size="xs" />
-          ) : null}
-        </div>
-        <div className="min-w-0 flex-1">
-          <div
-            data-bot-message-bubble="true"
-            className={cn(
-              "w-fit max-w-[min(88%,44rem)] rounded-2xl border border-border/60 bg-card px-3.5 py-2.5",
-              bubbleCornerClass,
-              BOT_BUBBLE_MARKDOWN_CLASS,
-            )}
-          >
-            <AssistantCitationSource
-              messageId={MessageId.make(row.id)}
-              {...(ctx.threadRef ? { threadRef: ctx.threadRef } : {})}
-              itemKey={row.id}
-              request={ctx.citationRequest}
-              listRef={ctx.listRef}
-            >
-              <ChatMarkdown
-                text={row.text}
-                cwd={ctx.markdownCwd}
-                threadRef={ctx.threadRef ?? undefined}
-                lineBreaks={shouldPreserveAssistantLineBreaks(row.text)}
-                skills={ctx.skills}
-                headingLevelOffset={MESSAGE_HEADING_LEVEL}
-                onUseArtifactTemplate={ctx.onUseArtifactTemplate}
-                onRunShellCommand={ctx.onRunShellCommand}
-                onImageExpand={ctx.onImageExpand}
-              />
-            </AssistantCitationSource>
-          </div>
-          {decoration?.actionBadges && decoration.actionBadges.length > 0 ? (
-            <BotActionBadgesStrip badges={decoration.actionBadges} />
-          ) : null}
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-w-0 px-1 py-0.5">
@@ -510,9 +267,8 @@ export function AssistantMetaTimelineRow({
 }: {
   row: Extract<TimelineRow, { kind: "assistant-meta" }>;
 }) {
-  const ctx = use(TimelineRowCtx);
   return (
-    <div className={ctx.botPresentation !== undefined ? "ps-9" : "px-1"}>
+    <div className="px-1">
       <AssistantMessageMeta
         className="mt-0.5"
         projectedItem={row.projectedItem}
@@ -724,31 +480,6 @@ export function ScheduledTaskProposalTimelineRow({
   row: Extract<TimelineRow, { kind: "scheduled-task-proposal" }>;
 }) {
   const ctx = use(TimelineRowCtx);
-  const botPresentation = ctx.botPresentation;
-
-  if (botPresentation !== undefined) {
-    const decoration = ctx.botDecorations?.get(row.id);
-    return (
-      <div className="flex min-w-0 items-start gap-2.5 px-0.5 py-0.5">
-        <MessageAuthorHeading>{botPresentation.name}</MessageAuthorHeading>
-        <div className="w-6 shrink-0 pt-0.5">
-          {decoration?.showBotAvatar ? (
-            <BotAvatar avatar={botPresentation.avatar} size="xs" />
-          ) : null}
-        </div>
-        <div className="min-w-0 flex-1">
-          <ScheduledTaskProposalCard
-            proposal={row.proposal}
-            environmentId={ctx.activeThreadEnvironmentId}
-            className="max-w-[min(88%,44rem)]"
-          />
-          {decoration?.actionBadges && decoration.actionBadges.length > 0 ? (
-            <BotActionBadgesStrip badges={decoration.actionBadges} />
-          ) : null}
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-w-0 px-1 py-0.5">
@@ -766,32 +497,6 @@ export function ConnectorProposalTimelineRow({
   row: Extract<TimelineRow, { kind: "connector-proposal" }>;
 }) {
   const ctx = use(TimelineRowCtx);
-  const botPresentation = ctx.botPresentation;
-
-  if (botPresentation !== undefined) {
-    const decoration = ctx.botDecorations?.get(row.id);
-    return (
-      <div className="flex min-w-0 items-start gap-2.5 px-0.5 py-0.5">
-        <MessageAuthorHeading>{botPresentation.name}</MessageAuthorHeading>
-        <div className="w-6 shrink-0 pt-0.5">
-          {decoration?.showBotAvatar ? (
-            <BotAvatar avatar={botPresentation.avatar} size="xs" />
-          ) : null}
-        </div>
-        <div className="min-w-0 flex-1">
-          <ConnectorProposalCard
-            proposal={row.proposal}
-            environmentId={ctx.activeThreadEnvironmentId}
-            threadId={ctx.threadRef?.threadId ?? null}
-            className="max-w-[min(88%,44rem)]"
-          />
-          {decoration?.actionBadges && decoration.actionBadges.length > 0 ? (
-            <BotActionBadgesStrip badges={decoration.actionBadges} />
-          ) : null}
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-w-0 px-1 py-0.5">

@@ -17,7 +17,6 @@ import {
 import { Link, useNavigate } from "@tanstack/react-router";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react";
 import {
-  BotIcon,
   Clock3Icon,
   FileSpreadsheetIcon,
   FileTextIcon,
@@ -43,8 +42,6 @@ import { useProjects, useQuietThreadShell } from "../../state/entities";
 import { environmentAtomList, environmentIdsKey } from "../../state/environmentAtomList";
 import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
-import { isBotsFeatureEnabled } from "../../env";
-import { botsEnvironment } from "../../state/bots";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -95,10 +92,6 @@ const workScheduledTasksListAtom = environmentAtomList(
   (environmentId) => serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
 );
 
-const workBotsListAtom = environmentAtomList("web-work-scheduled-bots-list", (environmentId) =>
-  botsEnvironment.list({ environmentId, input: { includeArchived: true } }),
-);
-
 const workScheduledTaskWritePermissionsAtom = environmentAtomList(
   "web-work-scheduled-task-write-permissions",
   (environmentId) => serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
@@ -130,7 +123,6 @@ function ScheduledTaskRow(props: {
   readonly timeZone: string | null;
   readonly spaceName: string | null;
   readonly spaceRouteKey: string | null;
-  readonly botName: string | null;
   readonly onEdit: () => void;
 }) {
   const gt = useGT();
@@ -266,28 +258,6 @@ function ScheduledTaskRow(props: {
             {props.task.lastRunStatus !== "never" ? (
               <Badge size="sm" variant={runStatusVariant(props.task.lastRunStatus)}>
                 {messages(RUN_STATUS_LABELS[props.task.lastRunStatus])}
-              </Badge>
-            ) : null}
-            {isBotsFeatureEnabled && props.task.botId ? (
-              <Badge
-                size="sm"
-                variant="outline"
-                render={
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const targetBotId = props.task.botId;
-                      if (!targetBotId) return;
-                      void navigate({
-                        to: "/bots",
-                        search: { bot: targetBotId, env: props.environmentId },
-                      });
-                    }}
-                  />
-                }
-              >
-                <BotIcon aria-hidden />
-                <span>{props.botName ?? gt("Bot")}</span>
               </Badge>
             ) : null}
             {props.task.silentUnlessSent ? (
@@ -465,17 +435,7 @@ export function ScheduledWorkspacePage(props: {
   const connectedEnvIds = connectedEnvironments.map((env) => env.environmentId);
   const connectedEnvKey = environmentIdsKey(connectedEnvIds);
   const taskQueries = useAtomValue(workScheduledTasksListAtom(connectedEnvKey));
-  const botQueries = useAtomValue(workBotsListAtom(isBotsFeatureEnabled ? connectedEnvKey : ""));
   const writePermissions = useAtomValue(workScheduledTaskWritePermissionsAtom(connectedEnvKey));
-  const botNameByKey = new Map<string, string>();
-  for (let index = 0; index < connectedEnvironments.length; index += 1) {
-    const env = connectedEnvironments[index];
-    const queryResult = botQueries[index];
-    if (!env || queryResult?._tag !== "Success") continue;
-    for (const bot of queryResult.value.bots) {
-      botNameByKey.set(`${env.environmentId}:${bot.id}`, bot.name);
-    }
-  }
   const canWriteByEnvId = new Map<EnvironmentId, boolean>(
     connectedEnvIds.map((envId, index) => [envId, writePermissions[index] === true]),
   );
@@ -548,15 +508,13 @@ export function ScheduledWorkspacePage(props: {
       return [];
     }
     if (queryResult._tag !== "Success") return [];
-    return queryResult.value.tasks
-      .filter((task) => isBotsFeatureEnabled || task.botId == null)
-      .map((task) => ({
-        environmentId: env.environmentId,
-        environmentLabel:
-          environments.length > 1 ? settingsScopeEnvironmentLabel(env, environments) : null,
-        timeZone: queryResult.value.timeZone ?? null,
-        task,
-      }));
+    return queryResult.value.tasks.map((task) => ({
+      environmentId: env.environmentId,
+      environmentLabel:
+        environments.length > 1 ? settingsScopeEnvironmentLabel(env, environments) : null,
+      timeZone: queryResult.value.timeZone ?? null,
+      task,
+    }));
   });
 
   const selectedSpace =
@@ -916,11 +874,6 @@ export function ScheduledWorkspacePage(props: {
                 timeZone={row.timeZone}
                 spaceName={spaceInfo?.displayName ?? null}
                 spaceRouteKey={spaceInfo?.routeKey ?? null}
-                botName={
-                  row.task.botId
-                    ? (botNameByKey.get(`${row.environmentId}:${row.task.botId}`) ?? null)
-                    : null
-                }
                 onEdit={() =>
                   setEditorState({
                     environmentId: row.environmentId,

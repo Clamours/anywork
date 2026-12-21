@@ -54,7 +54,6 @@ import {
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
-  BotIcon,
   CalendarClockIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
@@ -70,7 +69,6 @@ import {
   MessageSquareIcon,
   MessagesSquareIcon,
   PaletteIcon,
-  PlusIcon,
   RotateCcwIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
@@ -99,7 +97,6 @@ import type { LegendListRef } from "@legendapp/list/react";
 import { useAtomValue } from "@effect/atom-react";
 
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
-import { isBotsFeatureEnabled } from "../env";
 import { useDesktopLocalBootstraps } from "../connection/useDesktopLocalBootstraps";
 import { useHandleNewThread } from "../hooks/useHandleNewThread";
 import { copyThreadReference } from "../lib/copyThreadReference";
@@ -1629,31 +1626,6 @@ function OpenCommandPaletteDialog(props: {
         await navigate({ to: "/spaces" });
       },
     },
-    ...(isBotsFeatureEnabled
-      ? [
-          {
-            kind: "action" as const,
-            value: "action:bots",
-            searchTerms: ["bots", "assistants", "agents", "memory", "soul", "persistent"],
-            title: gt("Open bots"),
-            icon: <BotIcon className={ITEM_ICON_CLASS} />,
-            shortcutCommand: "work.bots" as const,
-            run: async () => {
-              await navigate({ to: "/bots" });
-            },
-          },
-          {
-            kind: "action" as const,
-            value: "action:new-bot",
-            searchTerms: ["new bot", "create bot", "assistant", "soul", "persistent"],
-            title: gt("New bot"),
-            icon: <PlusIcon className={ITEM_ICON_CLASS} />,
-            run: async () => {
-              await navigate({ to: "/bots", search: { create: "1" } });
-            },
-          },
-        ]
-      : []),
     {
       kind: "action",
       value: "action:outputs",
@@ -1804,7 +1776,6 @@ function OpenCommandPaletteDialog(props: {
       quickActionItems,
       recentThreadItems,
       projectItems: projectSearchItems,
-      botItems: workItems.botSearchItems,
       fileItems: workItems.fileSearchItems,
       fileActionItems,
       taskItems: workItems.taskSearchItems,
@@ -1888,7 +1859,6 @@ function OpenCommandPaletteDialog(props: {
           }
         : {}),
       projectSearchItems: projectSearchItems,
-      botSearchItems: workItems.botSearchItems,
       fileSearchItems: workItems.fileSearchItems,
       taskSearchItems: workItems.taskSearchItems,
       skillSearchItems: workItems.skillSearchItems,

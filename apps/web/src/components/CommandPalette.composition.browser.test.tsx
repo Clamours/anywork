@@ -129,9 +129,6 @@ vi.mock("../state/query", async (original) => ({
 vi.mock("./settings/useAvailableSettingsSearchItems", () => ({
   useAvailableSettingsSearchItems: () => [],
 }));
-vi.mock("../state/bots", () => ({
-  useAllEnvironmentBotTriage: () => ({ active: [], paused: [], archived: [] }),
-}));
 
 // The real palette and Base UI input must agree that confirming composition is typing.
 // AnyWork's add-project palette is Git-free (Local folder and New project only).

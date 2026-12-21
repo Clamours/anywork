@@ -45,14 +45,12 @@ export const de: Messages = {
     stageTabs: {
       workspace: "Workbench",
       coding: "Multi-Agent",
-      bots: "Dauerhafte Bots",
     },
     stageAlts: {
       workspace:
         "Heller AnyWork-Arbeitsbereich mit Projekt-Space und interaktiver Excel-Budgettabelle",
       coding:
         "AnyWork Multi-Agent-Coding-Ansicht mit Projektbaum, Diff-Überblick und Live-Markdown-Vorschau",
-      bots: "AnyWork-Ansicht für dauerhafte Bots mit aktivem Thread und geöffnetem SOUL.md-Inspektor",
     },
     capTitle: "Stark bei Code, natürlich für jede Aufgabe",
     capSub:
@@ -64,13 +62,6 @@ export const de: Messages = {
       excelAlt: "AnyWork Excel-Add-in-Seitenleiste bei der Analyse von Q4 Forecast.xlsx",
       wordAlt:
         "AnyWork Word-Add-in-Seitenleiste beim gemeinsamen Bearbeiten von Product Brief.docx",
-    },
-    capBots: {
-      badge: "Dauerhafte Bots",
-      title: "KI-Kollegen, die sich erinnern und im Takt bleiben",
-      body: "Definiere jede Rolle in einer klaren SOUL.md-Datei. Bots beobachten aktive Spaces, führen Prüfungen nach Plan aus und pflegen lokalen Speicher mit Secret-Schutz.",
-      shotAlt:
-        "AnyWork Bots-Ansicht mit einem aktiven KI-Bot samt SOUL.md-Identitäts- und Speicherinspektor",
     },
     capOutputs: {
       badge: "Spaces & Ergebnisse",

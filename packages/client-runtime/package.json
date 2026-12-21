@@ -559,14 +559,6 @@
       "types": "./src/state/plugins.ts",
       "default": "./src/state/plugins.ts"
     },
-    "./state/bots": {
-      "types": "./src/state/bots.ts",
-      "default": "./src/state/bots.ts"
-    },
-    "./state/bot-triage": {
-      "types": "./src/state/botTriage.ts",
-      "default": "./src/state/botTriage.ts"
-    },
     "./source-control-clients": {
       "types": "./src/sourceControlClients.ts",
       "default": "./src/sourceControlClients.ts"

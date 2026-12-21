@@ -45,14 +45,12 @@ export const fr: Messages = {
     stageTabs: {
       workspace: "Atelier",
       coding: "Multi-agents",
-      bots: "Bots persistants",
     },
     stageAlts: {
       workspace:
         "Espace AnyWork en mode clair affichant un projet et un tableur budget Excel interactif",
       coding:
         "Vue de code multi-agents AnyWork avec arborescence, résumé de diff et aperçu Markdown",
-      bots: "Espace Bots persistants AnyWork avec un fil actif et l'inspecteur SOUL.md ouvert",
     },
     capTitle: "Taillé pour le code, naturel pour tout votre bureau",
     capSub:
@@ -63,13 +61,6 @@ export const fr: Messages = {
       body: "Fini les copier-coller. AnyWork connecte vos agents locaux au document ouvert, lit votre sélection et affiche chaque révision avant d'écrire.",
       excelAlt: "Volet complément Excel AnyWork analysant Q4 Forecast.xlsx",
       wordAlt: "Volet complément Word AnyWork coéditant Product Brief.docx",
-    },
-    capBots: {
-      badge: "Bots persistants",
-      title: "Des collègues IA qui retiennent vos habitudes",
-      body: "Définissez chaque rôle dans un simple fichier SOUL.md. Les Bots surveillent vos espaces, exécutent vos tâches planifiées et gardent une mémoire locale protégée.",
-      shotAlt:
-        "Espace Bots AnyWork affichant un Bot actif avec son inspecteur d'identité SOUL.md et de mémoire",
     },
     capOutputs: {
       badge: "Espaces & livrables",

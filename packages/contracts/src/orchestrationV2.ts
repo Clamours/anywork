@@ -7,7 +7,6 @@ import * as SchemaGetter from "effect/SchemaGetter";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import {
-  BotId,
   CheckpointId,
   CheckpointRef,
   CheckpointScopeId,
@@ -42,7 +41,6 @@ import {
   TurnItemId,
 } from "./baseSchemas.ts";
 import { AuthMcpClientAccess } from "./auth.ts";
-import { BotThreadRole } from "./bot.ts";
 import { ChatAttachment } from "./chatAttachment.ts";
 import { ThreadGuestShare } from "./guestShare.ts";
 import { StoredThreadTags, ThreadTag } from "./threadTags.ts";
@@ -137,17 +135,6 @@ export const OrchestrationV2DelegatedFrom = Schema.Struct({
   title: Schema.String,
 });
 export type OrchestrationV2DelegatedFrom = typeof OrchestrationV2DelegatedFrom.Type;
-
-/**
- * First-class ownership stamp for threads belonging to a persistent Bot (its DM primary
- * thread or its background scheduled routine threads). Set by the server at creation time
- * so user-facing thread lists exclude Bot threads without client-side race conditions.
- */
-export const OrchestrationV2ThreadBotOwnership = Schema.Struct({
-  botId: BotId,
-  role: BotThreadRole,
-});
-export type OrchestrationV2ThreadBotOwnership = typeof OrchestrationV2ThreadBotOwnership.Type;
 
 /**
  * The thread in a linked environment whose agent sent this message here, and its title
@@ -491,7 +478,6 @@ export const OrchestrationV2AppThread = Schema.Struct({
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
-  botOwnership: Schema.optional(OrchestrationV2ThreadBotOwnership),
   lineage: OrchestrationV2AppThreadLineage,
   forkedFrom: Schema.NullOr(
     Schema.Union([
@@ -2261,7 +2247,6 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   historyOrigin: Schema.optional(OrchestrationV2ThreadHistoryOrigin),
   linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
   delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
-  botOwnership: Schema.optional(OrchestrationV2ThreadBotOwnership),
   latestRunId: Schema.NullOr(RunId),
   latestRunRequestedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   latestRunStartedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
@@ -3097,8 +3082,6 @@ export const OrchestrationV2Command = Schema.Union([
     linkOrigin: Schema.optional(OrchestrationV2LinkOrigin),
     /** Only the server sets this, with `linkOrigin`, for a linked environment's delegated task. */
     delegatedFrom: Schema.optional(OrchestrationV2DelegatedFrom),
-    /** Only the server sets this for threads owned by a persistent Bot. */
-    botOwnership: Schema.optional(OrchestrationV2ThreadBotOwnership),
     importedNativeThread: Schema.optional(
       Schema.Struct({
         ref: Schema.Struct({
@@ -3596,7 +3579,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     threadId: ThreadId,
     projectId: ProjectId,
   }),
-  /** Appends an already-authored assistant message (and optional inline tool cards) directly to a thread without invoking a provider turn (e.g., Bot scheduled routine delivery). */
+  /** Appends an already-authored assistant message (and optional inline tool cards) directly to a thread without invoking a provider turn (e.g., scheduled routine delivery). */
   Schema.Struct({
     type: Schema.Literal("thread.assistant-message.append"),
     commandId: CommandId,

@@ -1,7 +1,6 @@
 import * as Schema from "effect/Schema";
 
 import {
-  BotId,
   CommandId,
   ForwardCompatibleArray,
   IsoDateTime,
@@ -249,7 +248,6 @@ export const ScheduledTask = Schema.Struct({
   projectId: ProjectId,
   threadId: Schema.NullOr(ThreadId),
   threadMode: Schema.optional(ScheduledTaskThreadMode),
-  botId: Schema.optional(Schema.NullOr(BotId)),
   silentUnlessSent: Schema.optional(Schema.Boolean),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
@@ -294,8 +292,6 @@ export const ScheduledTaskProposal = Schema.Struct({
   projectName: Schema.optional(Schema.String),
   threadId: Schema.NullOr(ThreadId),
   threadMode: ScheduledTaskThreadMode,
-  botId: Schema.optional(Schema.NullOr(BotId)),
-  botName: Schema.optional(Schema.String),
   silentUnlessSent: Schema.optional(Schema.Boolean),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
   modelSelection: ModelSelection,
@@ -331,8 +327,6 @@ export const ScheduledTaskUpsertInput = Schema.Struct({
   unbindThread: Schema.optional(Schema.Boolean),
   /** Omitted: keep the stored mode, or derive it from `threadId` for a new or rebound task. */
   threadMode: Schema.optional(ScheduledTaskThreadMode),
-  /** Optional Bot that runs this routine, injecting its soul, memory, and connector policy. */
-  botId: Schema.optional(Schema.NullOr(BotId)),
   /** When true, runs that do not call `send_to_user` archive quietly instead of flagging attention. */
   silentUnlessSent: Schema.optional(Schema.Boolean),
   workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy,
@@ -464,7 +458,6 @@ export type ScheduledTaskRunOutcomeStatus = typeof ScheduledTaskRunOutcomeStatus
 export const ScheduledTaskRunRecord = Schema.Struct({
   id: ScheduledTaskRunId,
   taskId: ScheduledTaskId,
-  botId: Schema.NullOr(BotId),
   threadId: Schema.NullOr(ThreadId),
   trigger: ScheduledTaskRunTrigger,
   status: ScheduledTaskRunOutcomeStatus,
@@ -478,7 +471,6 @@ export type ScheduledTaskRunRecord = typeof ScheduledTaskRunRecord.Type;
 
 export const ScheduledTaskListRunsInput = Schema.Struct({
   taskId: Schema.optional(ScheduledTaskId),
-  botId: Schema.optional(BotId),
   limit: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 100 }))),
 });
 export type ScheduledTaskListRunsInput = typeof ScheduledTaskListRunsInput.Type;

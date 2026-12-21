@@ -107,7 +107,6 @@ export const STATIC_KEYBINDING_COMMANDS = [
   "chat.newWithoutProject",
   "chat.find",
   "work.spaces",
-  "work.bots",
   "work.outputs",
   "work.scheduled",
   "work.customize",

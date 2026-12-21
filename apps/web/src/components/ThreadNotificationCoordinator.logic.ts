@@ -11,11 +11,6 @@ export interface ThreadNotificationObservation {
   readonly completedAt: number | null;
   /** The latest run answers a background-work progress wake, like a Monitor line. */
   readonly backgroundWake: boolean;
-  /**
-   * Optional timestamp of a proactive assistant message appended outside a normal run
-   * (such as a background Bot routine posting via `send_to_user`).
-   */
-  readonly proactiveMessageAt?: number | null;
 }
 
 /** Matches the push relay's completion confirmation: a final wake can start right after a progress wake. */
@@ -82,7 +77,6 @@ export function createThreadNotificationGate<Key>(
       // The first sighting, archived threads, and stopped or silent runs never notify completion.
       if (!prior || silenced) {
         skip(key, next.completedAt);
-        skip(key, next.proactiveMessageAt ?? null);
       }
       const fresh = attend(key, prior, next);
       if (!prior || options.archived) return;
@@ -96,18 +90,7 @@ export function createThreadNotificationGate<Key>(
           release(key, at);
           return;
         }
-        handled.set(key, Math.max(at, next.proactiveMessageAt ?? -Infinity));
-        notify(key, "completion");
-        return;
-      }
-      const proactiveAt = next.proactiveMessageAt ?? null;
-      if (
-        !options.quiet &&
-        proactiveAt !== null &&
-        proactiveAt > (prior.proactiveMessageAt ?? -Infinity) &&
-        proactiveAt > (handled.get(key) ?? -Infinity)
-      ) {
-        handled.set(key, proactiveAt);
+        handled.set(key, at);
         notify(key, "completion");
       }
     },

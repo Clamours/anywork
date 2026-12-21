@@ -22,7 +22,6 @@ export const MigrationMergeCategories = Schema.Struct({
   themes: Schema.Boolean,
   skillsAndPlugins: Schema.Boolean,
   mcpConnectors: Schema.Boolean,
-  bots: Schema.Boolean,
 });
 export type MigrationMergeCategories = typeof MigrationMergeCategories.Type;
 
@@ -34,7 +33,6 @@ export const DEFAULT_MIGRATION_MERGE_CATEGORIES: MigrationMergeCategories = {
   themes: true,
   skillsAndPlugins: true,
   mcpConnectors: true,
-  bots: true,
 };
 
 export const MigrationEstimateInput = Schema.Struct({
@@ -55,7 +53,6 @@ export const MigrationEstimateResult = Schema.Struct({
   database: MigrationCategoryEstimate,
   config: MigrationCategoryEstimate,
   plugins: MigrationCategoryEstimate,
-  bots: MigrationCategoryEstimate,
   attachments: MigrationCategoryEstimate,
   managedWorkspaces: MigrationCategoryEstimate,
   credentials: MigrationCategoryEstimate,
@@ -83,7 +80,6 @@ export const MigrationManifestContents = Schema.Struct({
   attachments: MigrationManifestSectionStats,
   managedWorkspaces: MigrationManifestSectionStats,
   plugins: MigrationManifestSectionStats,
-  bots: MigrationManifestSectionStats,
   credentials: MigrationManifestSectionStats,
 });
 export type MigrationManifestContents = typeof MigrationManifestContents.Type;
@@ -170,7 +166,6 @@ export const MigrationConflictCategory = Schema.Literals([
   "skills",
   "plugins",
   "mcpConnectors",
-  "bots",
 ]);
 export type MigrationConflictCategory = typeof MigrationConflictCategory.Type;
 
@@ -194,7 +189,6 @@ export type MigrationMissingRepository = typeof MigrationMissingRepository.Type;
 export const MigrationPreflightCounts = Schema.Struct({
   projects: NonNegativeInt,
   threads: NonNegativeInt,
-  bots: NonNegativeInt,
   skills: NonNegativeInt,
   plugins: NonNegativeInt,
   mcpConnectors: NonNegativeInt,

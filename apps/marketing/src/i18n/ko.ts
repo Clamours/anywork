@@ -45,13 +45,11 @@ export const ko: Messages = {
     stageTabs: {
       workspace: "워크벤치",
       coding: "멀티 에이전트",
-      bots: "상주 Bots",
     },
     stageAlts: {
       workspace:
         "프로젝트 스페이스 옆에 인터랙티브 Excel 예산 시트를 띄운 라이트 모드 AnyWork 화면",
       coding: "프로젝트 트리, 실시간 Diff 요약, Markdown 미리보기를 보여주는 AnyWork 코딩 화면",
-      bots: "상주 AI Bot 스레드와 오른쪽 SOUL.md 인스펙터가 열린 AnyWork Bots 화면",
     },
     capTitle: "코드도 잘 쓰고, 일상 업무도 자연스럽게",
     capSub:
@@ -63,12 +61,6 @@ export const ko: Messages = {
       excelAlt: "Q4 Forecast.xlsx에서 빠른 분석을 실행하는 AnyWork Excel 추가 기능 사이드바",
       wordAlt:
         "Product Brief.docx를 변경 내용 추적과 함께 검토하는 AnyWork Word 추가 기능 사이드바",
-    },
-    capBots: {
-      badge: "상주 Bots",
-      title: "취향을 기억하고 일정에 맞춰 움직이는 AI 동료",
-      body: "SOUL.md 한 파일에 역할을 정의하세요. Bots가 여러 스페이스를 살피고 정기 작업을 수행하며 비밀 보호가 적용된 로컬 기억을 쌓습니다.",
-      shotAlt: "활성 AI Bot과 SOUL.md 정체성 및 기억 인스펙터를 표시하는 AnyWork Bots 화면",
     },
     capOutputs: {
       badge: "스페이스 & 산출물",

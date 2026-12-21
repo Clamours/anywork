@@ -793,7 +793,7 @@ export const OrchestratorMcpProposeScheduledTaskInput = Schema.Struct({
   bindToCurrentThread: Schema.optional(
     Schema.Boolean.annotate({
       description:
-        "Post runs in this thread instead of a new thread per run. Default: false for bots, true in own project otherwise.",
+        "Post runs in this thread instead of a new thread per run. Defaults to true when targeting the current thread's project.",
     }),
   ),
   freshSession: Schema.optional(
@@ -803,8 +803,7 @@ export const OrchestratorMcpProposeScheduledTaskInput = Schema.Struct({
   ),
   silentUnlessSent: Schema.optional(
     Schema.Boolean.annotate({
-      description:
-        "Run quietly in the background and notify only when `send_to_user` is called. Default: true for bots.",
+      description: "Run quietly in the background and notify only when `send_to_user` is called.",
     }),
   ),
   clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),

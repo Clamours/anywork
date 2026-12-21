@@ -101,11 +101,6 @@ export function useProjects(): ReadonlyArray<EnvironmentProject> {
   return useAtomValue(environmentProjects.projectsAtom);
 }
 
-/** Every project across live environments, including hidden Bot managed workspaces. */
-export function useAllProjects(): ReadonlyArray<EnvironmentProject> {
-  return useAtomValue(environmentProjects.allProjectsAtom);
-}
-
 /** Providers are left out; read them with `useEnvironmentProviders()`. */
 export function useServerConfigs() {
   return useAtomValue(environmentPresentations.serverConfigsAtom);
@@ -170,14 +165,9 @@ export function useQuietThreadShell(ref: ScopedThreadRef | null): EnvironmentThr
   );
 }
 
-/** Every non-Bot thread shell, held through streaming ticks; see quietThreadShellAtom. */
+/** Every thread shell, held through streaming ticks; see quietThreadShellAtom. */
 export function useQuietThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return useAtomValue(environmentThreadShells.quietThreadShellsAtom);
-}
-
-/** Every thread shell including Bot-owned threads, held through streaming ticks. */
-export function useAllQuietThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
-  return useAtomValue(environmentThreadShells.allQuietThreadShellsAtom);
 }
 
 export function useChildThreadInputs(ref: ScopedThreadRef | null) {

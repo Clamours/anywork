@@ -13,11 +13,11 @@ const decodeThreadPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJson),
 );
 
-layer("107_ClearThreadSettlementAndSnooze", (it) => {
+layer("106_ClearThreadSettlementAndSnooze", (it) => {
   it.effect("strips retired settlement/snooze fields while keeping autoResume and scripts", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 106 });
+      yield* runMigrations({ toMigrationInclusive: 105 });
 
       const threadPayload = {
         id: "thread-settled",
@@ -84,7 +84,7 @@ layer("107_ClearThreadSettlementAndSnooze", (it) => {
         )
       `;
 
-      yield* runMigrations({ toMigrationInclusive: 107 });
+      yield* runMigrations({ toMigrationInclusive: 106 });
 
       const [threadRow] = yield* sql<{ readonly payload_json: string }>`
         SELECT payload_json FROM orchestration_v2_projection_threads

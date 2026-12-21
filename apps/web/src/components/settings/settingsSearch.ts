@@ -256,7 +256,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     scope: "environment-defaults",
     searchTerms: [
       msg(
-        "backup migration export archive transfer machine credentials settings bots skills plugins mcp database",
+        "backup migration export archive transfer machine credentials settings skills plugins mcp database",
       ),
     ],
   },
@@ -1089,15 +1089,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     scope: "environment",
     environmentOnly: true,
     searchTerms: [msg("background foreground delivery allowlist blocklist desktop app policy")],
-  },
-  {
-    id: "computer-use-bots",
-    title: msg("Allow Computer Use in Bots"),
-    to: "/settings/computer",
-    targetId: "computer-policy",
-    scope: "environment",
-    environmentOnly: true,
-    searchTerms: [msg("computer use bots automation allowlist")],
   },
   {
     id: "device-sources",

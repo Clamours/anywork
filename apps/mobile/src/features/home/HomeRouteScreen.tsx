@@ -2,7 +2,6 @@ import { uuidv4 } from "../../lib/uuid";
 import { ThreadUndoNotice } from "./ThreadUndoNotice";
 import { use } from "react";
 import { NativePrimaryColumnContext } from "../../native/v5-workspace-context";
-import { useAtomValue } from "@effect/atom-react";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { useMemo, useState } from "react";
 import { Platform } from "react-native";
@@ -17,17 +16,8 @@ import {
   pickableProjectGroups,
 } from "@t3tools/client-runtime/state/project-grouping";
 
-import { isBotsFeatureEnabled } from "../../env";
-import { scopedProjectKey } from "../../lib/scopedEntities";
-import {
-  botsEnvironment,
-  hiddenBotWorkspaceProjectKeysAtom,
-  refreshEnvironmentBots,
-  type MobileActiveBotItem,
-} from "../../state/bots";
 import { useProjects } from "../../state/entities";
 import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { steadyNavigationThreadShellsAtom } from "../../state/threads";
 import { useLaunchingThreads, usePendingNewTasks } from "../../state/use-pending-new-tasks";
 import { useWorkspaceState } from "../../state/workspace";
@@ -67,9 +57,7 @@ export function HomeRouteScreen() {
   const { primarySidebarSearchQuery } = useWorkspacePaneState();
   const selectDetail = useSelectWorkspaceDetail();
   const projects = useProjects();
-  const hiddenBotWorkspaceProjectKeys = useAtomValue(hiddenBotWorkspaceProjectKeysAtom);
   const groupingSettings = useMobileProjectGroupingSettings();
-  const markBotRead = useAtomCommand(botsEnvironment.markRead, { reportFailure: false });
   // Stop rebuilding the streaming thread list while Thread covers Home.
   const visible = useHomeRouteVisible();
   const threads = useLaunchingThreads(
@@ -135,25 +123,17 @@ export function HomeRouteScreen() {
     setSelectedProjectKey,
   } = useHomeListOptions(availableEnvironmentIds);
   const selectedEnvironmentId = listOptions.selectedEnvironmentId;
-  const visibleProjects = useMemo(
-    () =>
-      projects.filter(
-        (project) =>
-          !hiddenBotWorkspaceProjectKeys.has(scopedProjectKey(project.environmentId, project.id)),
-      ),
-    [projects, hiddenBotWorkspaceProjectKeys],
-  );
   const projectScopes = useMemo(
     () =>
       buildHomeProjectScopes(
         {
-          projects: visibleProjects,
+          projects,
           environmentId: selectedEnvironmentId,
           projectGroupingMode: listOptions.projectGroupingMode,
         },
         m,
       ),
-    [listOptions.projectGroupingMode, visibleProjects, selectedEnvironmentId, m],
+    [listOptions.projectGroupingMode, projects, selectedEnvironmentId, m],
   );
   const projectFilterOptions = useMemo(
     () =>
@@ -208,16 +188,6 @@ export function HomeRouteScreen() {
                     icon: "folder",
                     onPress: () => navigation.navigate("Spaces"),
                   },
-                  ...(isBotsFeatureEnabled
-                    ? [
-                        {
-                          id: "workspace:bots",
-                          title: gt("Bots"),
-                          icon: "brain" as const,
-                          onPress: () => navigation.navigate("Bots"),
-                        },
-                      ]
-                    : []),
                   {
                     id: "workspace:outputs",
                     title: gt("Outputs"),
@@ -304,26 +274,6 @@ export function HomeRouteScreen() {
             });
           }}
           onAddProject={() => navigation.dispatch(StackActions.push("AddProject"))}
-          onSelectBot={(entry: MobileActiveBotItem) => {
-            if (entry.triage.isUnread) {
-              void markBotRead({
-                environmentId: entry.environmentId,
-                input: { id: entry.bot.id },
-              }).then(() => refreshEnvironmentBots(entry.environmentId));
-            }
-            if (entry.bot.primaryThreadId !== null) {
-              selectThreadRoute({
-                environmentId: String(entry.environmentId),
-                threadId: String(entry.bot.primaryThreadId),
-              });
-              return;
-            }
-            navigation.navigate("Bots", {
-              environmentId: String(entry.environmentId),
-              botId: String(entry.bot.id),
-            });
-          }}
-          onOpenBots={() => navigation.navigate("Bots")}
           canAddProject={catalogState.hasReadyEnvironment}
           onStartNewTask={startNewTask}
           pendingTasks={pendingTasks}

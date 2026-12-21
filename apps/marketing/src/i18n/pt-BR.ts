@@ -45,14 +45,12 @@ export const ptBR: Messages = {
     stageTabs: {
       workspace: "Bancada",
       coding: "Multiagente",
-      bots: "Bots persistentes",
     },
     stageAlts: {
       workspace:
         "Workspace claro do AnyWork exibindo um espaço de projeto ao lado de uma planilha Excel",
       coding:
         "Visão de código multiagente do AnyWork com árvore de arquivos, resumo de diff e Markdown",
-      bots: "Workspace de Bots persistentes do AnyWork com thread ativa e inspetor SOUL.md aberto",
     },
     capTitle: "Feito para código, natural para toda a sua mesa",
     capSub:
@@ -63,13 +61,6 @@ export const ptBR: Messages = {
       body: "Sem vai e vem de copiar e colar. O AnyWork conecta seus agentes locais ao documento aberto, lê a seleção atual e mostra cada revisão antes de gravar.",
       excelAlt: "Barra lateral do complemento AnyWork no Excel analisando Q4 Forecast.xlsx",
       wordAlt: "Barra lateral do complemento AnyWork no Word coeditando Product Brief.docx",
-    },
-    capBots: {
-      badge: "Bots persistentes",
-      title: "Colegas de IA que lembram e cumprem horários",
-      body: "Defina o papel de cada Bot em um arquivo SOUL.md simples. Eles acompanham projetos ativos, executam checagens agendadas e mantêm memória local protegida.",
-      shotAlt:
-        "Workspace de Bots do AnyWork exibindo um Bot ativo com seu inspetor de identidade SOUL.md e memória",
     },
     capOutputs: {
       badge: "Espaços e entregáveis",

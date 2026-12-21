@@ -109,10 +109,6 @@ import {
   threadErrorText,
 } from "@t3tools/client-runtime/state/threads";
 import { useProjects } from "../../state/entities";
-import { refreshEnvironmentBots } from "../../state/bots";
-import { useBotForThread } from "../../state/use-bots";
-import { MobileBotInspectorSheet } from "../work/bots/MobileBotInspectorSheet";
-import { isMobileScratchProject } from "../work/mobileWorkModel";
 import {
   projectThreadContentPresentation,
   threadSyncStatusLabel,
@@ -1028,12 +1024,6 @@ function ThreadRouteContent(
     selectedThread === null ? "" : scopedThreadKey(selectedThread.environmentId, selectedThread.id),
     connectionStatusLabel !== null ? connectionStatusLabel : threadSyncLabel,
   );
-  const activeThreadRef =
-    selectedThread !== null
-      ? scopeThreadRef(selectedThread.environmentId, selectedThread.id)
-      : null;
-  const botEntry = useBotForThread(activeThreadRef);
-  const [botInspectorOpen, setBotInspectorOpen] = useState(false);
   const [deliverablesOpen, setDeliverablesOpen] = useState(false);
   const deliverablesSummary = deriveThreadDeliverablesSummary({
     feed: composer.selectedThreadFeed,
@@ -1042,10 +1032,9 @@ function ThreadRouteContent(
       selectedThread?.officeDocuments ?? selectedThreadDetail?.thread.officeDocuments,
     workspaceRoot: selectedThreadCwd ?? selectedThreadProject?.workspaceRoot ?? null,
   });
-  const allProjects = useProjects();
   const inspectorHeader = props.inspectorPresentation ? (
     <ThreadInspectorHeader
-      title={botEntry ? botEntry.bot.name : (selectedThread?.title ?? gt("Thread"))}
+      title={selectedThread?.title ?? gt("Thread")}
       subtitle={threadStatusLabel ?? undefined}
       {...props.inspectorPresentation}
     />
@@ -1060,19 +1049,6 @@ function ThreadRouteContent(
   }
 
   const serverConfig = routeEnvironmentRuntime?.serverConfig ?? null;
-  const botPresentation =
-    botEntry !== null ? { name: botEntry.bot.name, avatar: botEntry.bot.avatar } : null;
-  const botEnvProjects =
-    botEntry !== null
-      ? allProjects
-          .filter(
-            (project) =>
-              project.environmentId === botEntry.environmentId &&
-              !project.archivedAt &&
-              !isMobileScratchProject(project),
-          )
-          .sort((left, right) => left.title.localeCompare(right.title))
-      : [];
   const renderThreadRouteBody = () => (
     <>
       <GitActionProgressOverlay
@@ -1083,17 +1059,13 @@ function ThreadRouteContent(
 
       <>
         <ThreadScreenBinding
-          botPresentation={botPresentation}
           header={
             props.inspectorPresentation ? null : (
               <ThreadHeader
-                title={botEntry ? botEntry.bot.name : selectedThread.title}
-                subtitle={
-                  threadStatusLabel ??
-                  (botEntry ? botEntry.bot.description || gt("Bot") : headerSubtitle)
-                }
+                title={selectedThread.title}
+                subtitle={threadStatusLabel ?? headerSubtitle}
                 gitControls={threadGitControlProps}
-                hasThreadCwd={selectedThreadCwd !== null && botEntry === null}
+                hasThreadCwd={selectedThreadCwd !== null}
                 inspectorMode={inspectorMode}
                 onOpenFilesInspector={handleOpenFilesInspector}
                 deliverableCount={deliverablesSummary.totalCount}
@@ -1101,7 +1073,6 @@ function ThreadRouteContent(
                 onOpenDeliverables={
                   deliverablesSummary.totalCount > 0 ? () => setDeliverablesOpen(true) : undefined
                 }
-                onOpenBotInspector={botEntry ? () => setBotInspectorOpen(true) : undefined}
                 onReturnToThread={props.onReturnToThread}
               />
             )
@@ -1219,29 +1190,8 @@ function ThreadRouteContent(
           threadId={selectedThread.id}
           workspaceRoot={selectedThreadCwd ?? selectedThreadProject?.workspaceRoot ?? null}
           summary={deliverablesSummary}
-          onOpenFilesInspector={
-            selectedThreadCwd !== null && botEntry === null ? handleOpenFilesInspector : undefined
-          }
+          onOpenFilesInspector={selectedThreadCwd !== null ? handleOpenFilesInspector : undefined}
           onClose={() => setDeliverablesOpen(false)}
-        />
-      ) : null}
-      {botEntry !== null && botInspectorOpen ? (
-        <MobileBotInspectorSheet
-          key={`${botEntry.environmentId}:${botEntry.bot.id}`}
-          environmentId={botEntry.environmentId}
-          bot={botEntry.bot}
-          envProjects={botEnvProjects}
-          onClose={() => setBotInspectorOpen(false)}
-          onMutated={() => refreshEnvironmentBots(botEntry.environmentId)}
-          onDeleted={() => {
-            setBotInspectorOpen(false);
-            refreshEnvironmentBots(botEntry.environmentId);
-            if (navigation.canGoBack()) {
-              navigation.goBack();
-            } else {
-              navigation.dispatch(StackActions.replace("Home"));
-            }
-          }}
         />
       ) : null}
     </>

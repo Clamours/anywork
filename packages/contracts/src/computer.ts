@@ -37,7 +37,6 @@ export const ComputerUseSettings = Schema.Struct({
   blockedApps: Schema.Array(TrimmedNonEmptyString).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
   ),
-  allowInBots: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
 export type ComputerUseSettings = typeof ComputerUseSettings.Type;
 
@@ -51,7 +50,6 @@ export const ComputerUseSettingsPatch = Schema.Struct({
   appPolicyMode: Schema.optionalKey(ComputerAppPolicyMode),
   allowedApps: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
   blockedApps: Schema.optionalKey(Schema.Array(TrimmedNonEmptyString)),
-  allowInBots: Schema.optionalKey(Schema.Boolean),
 });
 export type ComputerUseSettingsPatch = typeof ComputerUseSettingsPatch.Type;
 
@@ -375,8 +373,6 @@ export class ComputerAutomationUnavailableError extends Schema.TaggedError<Compu
 export const ComputerAutomationDisabledReason = Schema.Literals([
   "setting_disabled",
   "managed_policy",
-  "bots_disallowed",
-  "bots_require_allowlist",
   "linked_caller_denied",
   "paused",
 ]);

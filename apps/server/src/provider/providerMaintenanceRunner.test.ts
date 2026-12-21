@@ -1035,7 +1035,6 @@ describe("providerMaintenanceRunner", () => {
           generateBranchName: () => Effect.die("unused"),
           generateReviewGuide: () => Effect.die("unused"),
           generateTranscriptionPostProcessing: () => Effect.die("unused"),
-          generateBotMemoryDistillation: () => Effect.die("unused"),
           generateSkillGrouping: () => Effect.die("unused"),
           generateThreadTitle: () =>
             Effect.sync(() => {

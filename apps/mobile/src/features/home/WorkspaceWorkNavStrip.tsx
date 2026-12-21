@@ -1,28 +1,19 @@
 import { useNavigation } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
-import { Pressable, ScrollView, View } from "react-native";
+import { Pressable, ScrollView } from "react-native";
 
 import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
-import { isBotsFeatureEnabled } from "../../env";
 import { cn } from "../../lib/cn";
 
 interface WorkNavDestination {
   readonly id: string;
   readonly label: string;
   readonly icon: AppSymbolName;
-  readonly badgeTone?: "attention" | "running" | "unread" | null;
   readonly onPress: () => void;
 }
 
-const BADGE_DOT_CLASS: Record<"attention" | "running" | "unread", string> = {
-  attention: "bg-warning-foreground",
-  running: "bg-adaptive-sky-600-400",
-  unread: "bg-adaptive-emerald-600-400",
-};
-
 export function WorkspaceWorkNavStrip(props: {
-  readonly botBadgeTone?: "attention" | "running" | "unread" | null | undefined;
   readonly pane?: "screen" | "sidebar" | undefined;
   readonly gutter?: number | undefined;
 }) {
@@ -37,17 +28,6 @@ export function WorkspaceWorkNavStrip(props: {
       icon: "folder",
       onPress: () => navigation.navigate("Spaces"),
     },
-    ...(isBotsFeatureEnabled
-      ? [
-          {
-            id: "bots",
-            label: gt("Bots"),
-            icon: "robot" as const,
-            badgeTone: props.botBadgeTone ?? null,
-            onPress: () => navigation.navigate("Bots"),
-          },
-        ]
-      : []),
     {
       id: "outputs",
       label: gt("Outputs"),
@@ -108,9 +88,6 @@ export function WorkspaceWorkNavStrip(props: {
           >
             {item.label}
           </Text>
-          {item.badgeTone ? (
-            <View className={cn("size-1.5 rounded-full", BADGE_DOT_CLASS[item.badgeTone])} />
-          ) : null}
         </Pressable>
       ))}
     </ScrollView>

@@ -33,88 +33,6 @@ export const OFFICE_DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "ppt_edit",
 ]);
 
-/**
- * Additional tools exposed directly (without requiring `tool_search`) in persistent Bot sessions
- * so Bots can inspect projects/threads, coordinate asynchronously via watches, and maintain memory.
- */
-const BOT_DIRECT_TOOLS: ReadonlySet<string> = new Set([
-  "t3_project_list",
-  "t3_project_read",
-  "t3_thread_list",
-  "t3_thread_search",
-  "t3_thread_read",
-  "t3_thread_send",
-  "t3_thread_launch",
-  "t3_thread_watch",
-  "t3_thread_unwatch",
-  "t3_thread_watch_list",
-  "bot_soul_update",
-  "bot_memory_update",
-  "bot_memory_delete",
-  "bot_memory_recall",
-  "schedule_task",
-  "propose_scheduled_task",
-  "list_scheduled_tasks",
-  "delete_scheduled_task",
-  "send_to_user",
-]);
-
-export const MAX_BOT_DIRECT_READONLY_CONNECTOR_TOOLS = 16;
-
-export interface DirectConnectorToolCandidate {
-  readonly connectorId: string;
-  readonly proxyToolName: string;
-  readonly readOnlyHint?: boolean;
-}
-
-/**
- * Picks up to `limit` allowed read-only external MCP Hub proxy tools (`ext__*`) using fair,
- * deterministic round-robin across connectors so one large connector cannot starve others.
- */
-export function selectDirectReadOnlyConnectorTools(
-  descriptors: ReadonlyArray<DirectConnectorToolCandidate>,
-  allowedConnectorIds: ReadonlySet<string> | null | undefined,
-  limit = MAX_BOT_DIRECT_READONLY_CONNECTOR_TOOLS,
-): ReadonlySet<string> {
-  if (limit <= 0 || descriptors.length === 0) return new Set();
-  const byConnector = new Map<string, Array<string>>();
-  for (const descriptor of descriptors) {
-    if (descriptor.readOnlyHint !== true) continue;
-    if (
-      allowedConnectorIds !== undefined &&
-      allowedConnectorIds !== null &&
-      !allowedConnectorIds.has(descriptor.connectorId)
-    ) {
-      continue;
-    }
-    const existing = byConnector.get(descriptor.connectorId);
-    if (existing !== undefined) {
-      existing.push(descriptor.proxyToolName);
-    } else {
-      byConnector.set(descriptor.connectorId, [descriptor.proxyToolName]);
-    }
-  }
-  const buckets = [...byConnector.entries()]
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([, tools]) => [...new Set(tools)].sort((left, right) => left.localeCompare(right)));
-
-  const selected = new Set<string>();
-  let depth = 0;
-  while (selected.size < limit) {
-    let addedInPass = false;
-    for (const tools of buckets) {
-      const toolName = tools[depth];
-      if (toolName === undefined) continue;
-      selected.add(toolName);
-      addedInPass = true;
-      if (selected.size >= limit) break;
-    }
-    if (!addedInPass) break;
-    depth += 1;
-  }
-  return selected;
-}
-
 const MAX_RESULTS = 25;
 const MAX_PROXY_RESULTS = 10;
 // ACP harnesses like Devin and Antigravity truncate large tool results around 10 KB; stay comfortably under it.
@@ -149,9 +67,7 @@ export class McpToolExposure extends Context.Service<
       tool: string,
       options?: {
         readonly mode?: McpToolExposureMode | undefined;
-        readonly isBotSession?: boolean;
         readonly officeHostConnected?: boolean;
-        readonly directToolNames?: ReadonlySet<string>;
       },
     ) => boolean;
   }
@@ -266,16 +182,12 @@ export const make = (
       if (mode === "deferred-proxy") {
         return (
           PROXY_DIRECT_TOOLS.has(tool) ||
-          (options?.officeHostConnected === true && OFFICE_DIRECT_TOOLS.has(tool)) ||
-          (options?.isBotSession === true && BOT_DIRECT_TOOLS.has(tool)) ||
-          options?.directToolNames?.has(tool) === true
+          (options?.officeHostConnected === true && OFFICE_DIRECT_TOOLS.has(tool))
         );
       }
       return (
         DIRECT_TOOLS.has(tool) ||
         (options?.officeHostConnected === true && OFFICE_DIRECT_TOOLS.has(tool)) ||
-        (options?.isBotSession === true && BOT_DIRECT_TOOLS.has(tool)) ||
-        options?.directToolNames?.has(tool) === true ||
         loaded.get(providerSessionId)?.has(tool) === true
       );
     },

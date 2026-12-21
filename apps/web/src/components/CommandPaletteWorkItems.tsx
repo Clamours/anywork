@@ -32,7 +32,6 @@ import { useGT, useLocale, useMessages } from "gt-react";
 import { CalendarClockIcon, PackageIcon, PlugIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 
-import { isBotsFeatureEnabled } from "../env";
 import { useClientSettings } from "../hooks/useSettings";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useTheme } from "../hooks/useTheme";
@@ -43,7 +42,6 @@ import {
   type SidebarProjectSnapshot,
 } from "../sidebarProjectGrouping";
 import { useProjects } from "../state/entities";
-import { useAllEnvironmentBotTriage } from "../state/bots";
 import { environmentAtomList, environmentIdsKey } from "../state/environmentAtomList";
 import {
   useEnvironmentProviders,
@@ -67,7 +65,6 @@ import {
 } from "./CommandPalette.logic";
 import { scheduleLabel } from "./settings/scheduledTasksSettings.logic";
 import { settingsScopeEnvironmentLabel } from "./settings/settingsScopeAxis";
-import { BotAvatar } from "./work/BotAvatar";
 import { SkillIcon } from "./work/SkillIcon";
 import { isScratchSpaceGroup } from "./work/workOutputModel";
 
@@ -543,50 +540,47 @@ export function useCommandPaletteWorkItems(input: {
         const envLabel =
           environments.length > 1 ? settingsScopeEnvironmentLabel(env, environments) : null;
         const timeZone = result.value.timeZone ?? undefined;
-        return result.value.tasks
-          .filter((task) => isBotsFeatureEnabled || task.botId == null)
-          .map((task): CommandPaletteActionItem => {
-            const spaceName =
-              projectNameByKey.get(`${env.environmentId}:${task.projectId}`) ?? null;
-            const scheduleText = scheduleLabel(
-              task.schedule,
-              timeZone,
-              task.nextRunAt,
-              messages,
-              locale,
-            );
-            const statusLabel = !task.enabled ? gt("Paused") : null;
-            const description = [spaceName, scheduleText, statusLabel, envLabel]
-              .filter((part): part is string => Boolean(part))
-              .join(" · ");
-            const timestampSource = task.lastRunAt ?? task.nextRunAt;
-            return {
-              kind: "action",
-              value: `scheduled-task:${env.environmentId}:${task.id}`,
-              searchTerms: [
-                task.title,
-                truncateSearchTerm(task.prompt),
-                spaceName ?? "",
-                scheduleText,
-                envLabel ?? "",
-              ].filter((term) => term.length > 0),
-              title: task.title,
-              description,
-              ...(timestampSource
-                ? { timestamp: formatRelativeTimeLabel(timestampSource, input.now, messages) }
-                : {}),
-              icon: <CalendarClockIcon className={ITEM_ICON_CLASS} aria-hidden />,
-              run: async () => {
-                await navigate({
-                  to: "/scheduled",
-                  search: {
-                    environmentId: env.environmentId,
-                    taskId: task.id,
-                  },
-                });
-              },
-            };
-          });
+        return result.value.tasks.map((task): CommandPaletteActionItem => {
+          const spaceName = projectNameByKey.get(`${env.environmentId}:${task.projectId}`) ?? null;
+          const scheduleText = scheduleLabel(
+            task.schedule,
+            timeZone,
+            task.nextRunAt,
+            messages,
+            locale,
+          );
+          const statusLabel = !task.enabled ? gt("Paused") : null;
+          const description = [spaceName, scheduleText, statusLabel, envLabel]
+            .filter((part): part is string => Boolean(part))
+            .join(" · ");
+          const timestampSource = task.lastRunAt ?? task.nextRunAt;
+          return {
+            kind: "action",
+            value: `scheduled-task:${env.environmentId}:${task.id}`,
+            searchTerms: [
+              task.title,
+              truncateSearchTerm(task.prompt),
+              spaceName ?? "",
+              scheduleText,
+              envLabel ?? "",
+            ].filter((term) => term.length > 0),
+            title: task.title,
+            description,
+            ...(timestampSource
+              ? { timestamp: formatRelativeTimeLabel(timestampSource, input.now, messages) }
+              : {}),
+            icon: <CalendarClockIcon className={ITEM_ICON_CLASS} aria-hidden />,
+            run: async () => {
+              await navigate({
+                to: "/scheduled",
+                search: {
+                  environmentId: env.environmentId,
+                  taskId: task.id,
+                },
+              });
+            },
+          };
+        });
       })
     : [];
 
@@ -830,73 +824,10 @@ export function useCommandPaletteWorkItems(input: {
       ]
     : [];
 
-  const botTriage = useAllEnvironmentBotTriage();
-  const environmentLabelById = new Map<EnvironmentId, string>();
-  if (environments.length > 1) {
-    for (const env of environments) {
-      environmentLabelById.set(env.environmentId, settingsScopeEnvironmentLabel(env, environments));
-    }
-  }
-  const allBotEntries = isBotsFeatureEnabled
-    ? [...botTriage.active, ...botTriage.paused, ...botTriage.archived]
-    : [];
-  const botSearchItems: CommandPaletteActionItem[] = allBotEntries.map(
-    (entry): CommandPaletteActionItem => {
-      const envLabel = environmentLabelById.get(entry.environmentId) ?? null;
-      const statusLabel =
-        entry.bot.status === "archived"
-          ? gt("Archived")
-          : entry.bot.status === "paused"
-            ? gt("Paused")
-            : entry.needsAttention
-              ? gt("Needs attention")
-              : entry.isRunning
-                ? gt("Working…")
-                : entry.isUnread
-                  ? gt("Unread")
-                  : null;
-      const description = [
-        `@${entry.bot.slug}`,
-        statusLabel,
-        entry.bot.description.trim() || null,
-        envLabel,
-      ]
-        .filter((part): part is string => Boolean(part))
-        .join(" · ");
-      return {
-        kind: "action",
-        value: `bot:${entry.environmentId}:${entry.bot.id}`,
-        searchTerms: [
-          entry.bot.name,
-          entry.bot.slug,
-          `@${entry.bot.slug}`,
-          truncateSearchTerm(entry.bot.description),
-          envLabel ?? "",
-          "bot",
-        ].filter((term) => term.length > 0),
-        title: entry.bot.name,
-        description,
-        icon: (
-          <BotAvatar avatar={entry.bot.avatar} size="xs" dimmed={entry.bot.status !== "active"} />
-        ),
-        run: async () => {
-          await navigate({
-            to: "/bots",
-            search: {
-              bot: entry.bot.id,
-              env: entry.environmentId,
-            },
-          });
-        },
-      };
-    },
-  );
-
   return {
     fileLoaders,
     fileSearchItems,
     isFilesPending,
-    botSearchItems,
     taskSearchItems,
     skillSearchItems,
     connectorSearchItems,

@@ -44,7 +44,6 @@ import * as Stream from "effect/Stream";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as OfficeAutomationBroker from "../mcp/OfficeAutomationBroker.ts";
-import * as BotContextService from "../bots/BotContextService.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import { ServerConfig } from "../config.ts";
@@ -704,7 +703,6 @@ export const layer: Layer.Layer<
     const officeBrokerOption = yield* Effect.serviceOption(
       OfficeAutomationBroker.OfficeAutomationBroker,
     );
-    const botContextOption = yield* Effect.serviceOption(BotContextService.BotContextService);
     const serverConfigOption = yield* Effect.serviceOption(ServerConfig);
     const fileSystemOption = yield* Effect.serviceOption(FileSystem.FileSystem);
     const pathOption = yield* Effect.serviceOption(Path.Path);
@@ -2124,28 +2122,15 @@ export const layer: Layer.Layer<
           mcpAppModelContext,
           input.run.threadId,
         );
-        // Inject live Office add-in context and Epoch-frozen Bot context via the turn message
-        // payload so every BYOS CLI provider receives them without polluting persisted user messages.
+        // Inject live Office add-in context via the turn message payload so every
+        // BYOS CLI provider receives it without polluting persisted user messages.
         const officeContextBlock = Option.isNone(officeBrokerOption)
           ? null
           : yield* officeBrokerOption.value
               .promptContextForThread(input.run.threadId)
               .pipe(Effect.orElseSucceed(() => null));
-        const botTurnContext = Option.isNone(botContextOption)
-          ? null
-          : yield* botContextOption.value
-              .buildTurnContext({
-                threadId: input.run.threadId,
-                providerThreadId: input.providerThread.id,
-              })
-              .pipe(
-                Effect.map((ctxOpt) => (Option.isSome(ctxOpt) ? ctxOpt.value : null)),
-                Effect.orElseSucceed(() => null),
-              );
-        const botContextBlock = botTurnContext?.inlinePrefix ?? null;
-        const turnPrefixes = [botContextBlock, officeContextBlock].filter(
-          (block): block is string => block !== null && block.length > 0,
-        );
+        const turnPrefixes =
+          officeContextBlock !== null && officeContextBlock.length > 0 ? [officeContextBlock] : [];
         const stagedAttachmentPaths =
           input.message.attachments.length > 0 &&
           Option.isSome(serverConfigOption) &&
@@ -2240,8 +2225,6 @@ export const layer: Layer.Layer<
                 ))
               : input.session.startTurn(turnInput);
         yield* Effect.andThen(shouldStart, startTurn).pipe(
-          // Commit the Bot context epoch only after the provider accepted the turn so retries never drop SOUL/memory.
-          Effect.tap(() => (botTurnContext !== null ? botTurnContext.commit : Effect.void)),
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
           Effect.tap(() =>

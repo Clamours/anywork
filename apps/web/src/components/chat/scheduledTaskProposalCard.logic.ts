@@ -36,7 +36,6 @@ export function scheduledTaskProposalToDraftPreset(
     projectId: proposal.projectId,
     ...(proposal.threadId !== null ? { threadId: proposal.threadId } : {}),
     threadMode: proposal.threadMode,
-    ...(proposal.botId != null ? { botId: proposal.botId } : {}),
     ...(proposal.silentUnlessSent !== undefined
       ? { silentUnlessSent: proposal.silentUnlessSent }
       : {}),
@@ -71,7 +70,6 @@ export function scheduledTaskProposalsEqual(
     left.prompt === right.prompt &&
     left.rationale === right.rationale &&
     left.projectId === right.projectId &&
-    left.botId === right.botId &&
     left.silentUnlessSent === right.silentUnlessSent &&
     JSON.stringify(left.schedule) === JSON.stringify(right.schedule)
   );

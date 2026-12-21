@@ -12,7 +12,6 @@ import {
   type OrchestrationV2DelegatedFrom,
   type OrchestrationV2LinkOrigin,
   type OrchestrationV2ProviderThreadNativeMetadata,
-  type OrchestrationV2ThreadBotOwnership,
   type OrchestrationV2ThreadProjection,
   type ProviderDriverKind,
   type ProviderInteractionMode,
@@ -120,8 +119,6 @@ export interface ThreadLaunchInput {
   readonly linkOrigin?: OrchestrationV2LinkOrigin;
   /** The parent there, when that environment's agent delegated this as a task. */
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
-  /** First-class Bot ownership stamped at thread creation time. */
-  readonly botOwnership?: OrchestrationV2ThreadBotOwnership;
 }
 
 type PreparationInput = Pick<
@@ -1419,7 +1416,6 @@ const make = Effect.gen(function* () {
                 ...(input.delegatedFrom === undefined
                   ? {}
                   : { delegatedFrom: input.delegatedFrom }),
-                ...(input.botOwnership === undefined ? {} : { botOwnership: input.botOwnership }),
                 createdBy: input.createdBy,
                 creationSource: input.creationSource,
                 ...(initialMessage === undefined

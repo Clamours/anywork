@@ -441,12 +441,6 @@ const config: ExpoConfig = {
     secretsFeatureEnabled: ["1", "true"].includes(
       process.env.ANYWORK_FEATURE_SECRETS?.trim().toLowerCase() ?? "",
     ),
-    botsFeatureEnabled: (() => {
-      const normalized = process.env.ANYWORK_FEATURE_BOTS?.trim().toLowerCase() ?? "";
-      if (normalized === "1" || normalized === "true") return true;
-      if (normalized === "0" || normalized === "false") return false;
-      return APP_VARIANT === "development";
-    })(),
     iosPersonalTeamBuild: isIosPersonalTeamBuild,
     relay: {
       url: repoEnv.ANYWORK_RELAY_URL?.trim() || null,

@@ -291,11 +291,6 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
         "generateTranscriptionPostProcessing",
         nativeGeneration.generateTranscriptionPostProcessing(value),
       ),
-    generateBotMemoryDistillation: (value) =>
-      protect(
-        "generateBotMemoryDistillation",
-        nativeGeneration.generateBotMemoryDistillation(value),
-      ),
     generateSkillGrouping: (value) =>
       protect("generateSkillGrouping", nativeGeneration.generateSkillGrouping(value)),
   };

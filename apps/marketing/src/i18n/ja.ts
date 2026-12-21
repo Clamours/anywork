@@ -45,13 +45,11 @@ export const ja: Messages = {
     stageTabs: {
       workspace: "ワークベンチ",
       coding: "マルチエージェント",
-      bots: "常駐 Bots",
     },
     stageAlts: {
       workspace:
         "プロジェクトスペースと対話型 Excel 予算表を並べて表示したライトテーマの AnyWork 画面",
       coding: "ファイルツリー、差分サマリー、Markdown プレビューを備えた AnyWork 開発画面",
-      bots: "AI チームメイトのスレッドと SOUL.md インスペクタを開いた AnyWork Bots 画面",
     },
     capTitle: "開発にも、日々のデスクワークにも",
     capSub:
@@ -62,12 +60,6 @@ export const ja: Messages = {
       body: "コピペの往復は不要。ローカルエージェントが選択範囲と数式をリアルタイムに読み取り、変更履歴と差分を確認してから反映します。",
       excelAlt: "Q4 Forecast.xlsx をローカルエージェントと共同分析する AnyWork Excel アドイン画面",
       wordAlt: "Product Brief.docx を変更履歴付きで共同編集する AnyWork Word アドイン画面",
-    },
-    capBots: {
-      badge: "常駐 Bots",
-      title: "好みを覚え、予定通りに動く AI 同僚",
-      body: "シンプルな SOUL.md に役割を書くだけ。進行中のスペースを見守り、定時巡回をこなし、機密保護付きのローカルメモリを育てます。",
-      shotAlt: "稼働中の AI Bot と右側の SOUL.md 記憶インスペクタを表示した AnyWork Bots 画面",
     },
     capOutputs: {
       badge: "スペースと成果物",

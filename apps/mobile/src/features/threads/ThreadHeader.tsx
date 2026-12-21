@@ -22,7 +22,6 @@ export function ThreadHeader(props: {
   readonly deliverableCount?: number | undefined;
   readonly deliverablesOpen?: boolean | undefined;
   readonly onOpenDeliverables?: (() => void) | undefined;
-  readonly onOpenBotInspector?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -32,16 +31,6 @@ export function ThreadHeader(props: {
   const terminalMenu = threadTerminalMenu(props.gitControls, m);
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = [
-    ...(props.onOpenBotInspector
-      ? [
-          {
-            accessibilityLabel: gt("Bot inspector"),
-            icon: "slider.horizontal.3" as const,
-            separateBackground: false,
-            onPress: props.onOpenBotInspector,
-          },
-        ]
-      : []),
     ...(props.onOpenDeliverables && (props.deliverableCount ?? 0) > 0
       ? [
           {

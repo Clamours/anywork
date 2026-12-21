@@ -1,5 +1,4 @@
 import {
-  BotId,
   CommandId,
   ProjectId,
   ProviderInstanceId,
@@ -62,8 +61,6 @@ describe("compactDynamicToolOutput", () => {
       projectName: "t3code",
       threadId: null,
       threadMode: "new_thread",
-      botId: BotId.make("bot-1"),
-      botName: "Upstream Tracker",
       silentUnlessSent: true,
       workspaceStrategy: { type: "root" },
       modelSelection: { instanceId: ProviderInstanceId.make("claude-1"), model: "claude-sonnet" },
@@ -114,7 +111,6 @@ describe("compactDynamicToolOutput", () => {
       prompt: proposal.prompt,
       enabled: true,
       projectId: proposal.projectId,
-      botId: proposal.botId,
       silentUnlessSent: true,
       createdBy: "user",
       creationSource: "web",

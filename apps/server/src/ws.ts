@@ -236,8 +236,6 @@ import * as PluginManagerService from "./plugins/PluginManagerService.ts";
 import * as OfficeFontService from "./office/OfficeFontService.ts";
 import * as OfficeRuntimeService from "./office/OfficeRuntimeService.ts";
 import * as ComputerAutomationBroker from "./computer/ComputerAutomationBroker.ts";
-import * as BotNotificationService from "./bots/BotNotificationService.ts";
-import * as BotService from "./bots/BotService.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as DefectReporter from "./observability/DefectReporter.ts";
@@ -1457,8 +1455,6 @@ export const layerWsRpc = (
       const mcpConnectorProposals = yield* McpConnectorProposalService.McpConnectorProposalService;
       const mcpRegistry = yield* McpRegistryClient.McpRegistryClient;
       const pluginManager = yield* PluginManagerService.PluginManagerService;
-      const bots = yield* BotService.BotService;
-      const botNotifications = yield* BotNotificationService.BotNotificationService;
       const officeFileSystem = yield* FileSystem.FileSystem;
       const officePath = yield* Path.Path;
       const persistOfficeBinding = (input: {
@@ -1841,9 +1837,6 @@ export const layerWsRpc = (
             onSome: (root) => ({ scratchWorkspaceRoot: root }),
           }),
           newProjectsRoot: managedFolders.namedProjectsRoot,
-          ...(managedFolders.botWorkspacesRoot === undefined
-            ? {}
-            : { botWorkspacesRoot: managedFolders.botWorkspacesRoot }),
           ...(lastEventLoopStall === undefined ? {} : { lastEventLoopStall }),
           serverTime: DateTime.formatIso(yield* DateTime.now),
         };
@@ -2241,23 +2234,6 @@ export const layerWsRpc = (
             Effect.andThen(scheduledTasks.getWebhookDelivery(input)),
           ),
         [WS_METHODS.scheduledTasksListRuns]: (input) => scheduledTasks.listRuns(input),
-        [WS_METHODS.botsList]: (input) => bots.list(input),
-        [WS_METHODS.botsSubscribe]: (input) => bots.subscribeList(input),
-        [WS_METHODS.botsGet]: (input) => bots.get(input),
-        [WS_METHODS.botsUpsert]: (input) => bots.upsert(input),
-        [WS_METHODS.botsSetStatus]: (input) => bots.setStatus(input),
-        [WS_METHODS.botsMarkRead]: (input) => bots.markRead(input),
-        [WS_METHODS.botsDelete]: (input) => bots.delete(input),
-        [WS_METHODS.botsOpenPrimaryThread]: (input) => bots.openPrimaryThread(input),
-        [WS_METHODS.botsMemoryList]: (input) => bots.listMemory(input),
-        [WS_METHODS.botsMemoryWrite]: (input) => bots.writeMemory(input),
-        [WS_METHODS.botsMemoryDelete]: (input) => bots.deleteMemory(input),
-        [WS_METHODS.botsWatchesList]: (input) => bots.listWatches(input),
-        [WS_METHODS.botsWatchesCancel]: (input) => bots.cancelWatch(input),
-        [WS_METHODS.botsChannelsList]: (input) => botNotifications.listChannels(input),
-        [WS_METHODS.botsChannelsUpsert]: (input) => botNotifications.upsertChannel(input),
-        [WS_METHODS.botsChannelsDelete]: (input) => botNotifications.deleteChannel(input),
-        [WS_METHODS.botsChannelsTest]: (input) => botNotifications.testChannel(input),
         [WS_METHODS.serverProbe]: (_input) => Effect.succeed({}),
         [WS_METHODS.serverGetConfig]: (_input) =>
           loadServerConfig({

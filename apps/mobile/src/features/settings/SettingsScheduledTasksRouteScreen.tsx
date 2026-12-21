@@ -9,7 +9,6 @@ import {
 } from "@t3tools/contracts";
 import { readEnvironmentScope } from "../../state/session";
 import type {
-  BotId,
   EnvironmentId,
   ProjectId,
   ScheduledTask,
@@ -64,11 +63,9 @@ import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import { webhookAddress } from "@t3tools/client-runtime/webhook-address";
 import { tryCopyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { usePreparedConnection } from "../../state/session";
-import { isBotsFeatureEnabled } from "../../env";
-import { botsEnvironment } from "../../state/bots";
 import { buildModelOptions } from "../../lib/modelOptions";
 import { withImplicitFastModeSelection } from "../../lib/providerOptions";
-import { useAllProjects, useEnvironmentServerConfig } from "../../state/entities";
+import { useEnvironmentServerConfig, useProjects } from "../../state/entities";
 import { useEnvironmentQuery } from "../../state/query";
 import { usePaginatedBranches } from "../../state/queries";
 import { serverEnvironment } from "../../state/server";
@@ -741,14 +738,11 @@ function TaskForm({
   const tasks = useEnvironmentQuery(
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
-  // Pinned first. The chosen project stays listed after it is archived or belongs to a Bot workspace.
-  const projects = useAllProjects()
+  // Pinned first. The chosen project stays listed after it is archived.
+  const projects = useProjects()
     .filter(
       (project) =>
         project.environmentId === environmentId &&
-        (project.isBotWorkspace !== true ||
-          project.id === draft.projectId ||
-          project.id === draft.task?.projectId) &&
         (project.archivedAt == null ||
           project.id === draft.projectId ||
           project.id === draft.task?.projectId),
@@ -796,12 +790,6 @@ function TaskForm({
   const environmentUnavailable = !availableTargets.some(
     (target) => target.environmentId === environmentId,
   );
-  const botsQuery = useEnvironmentQuery(
-    environmentUnavailable || !isBotsFeatureEnabled
-      ? null
-      : botsEnvironment.list({ environmentId, input: { includeArchived: false } }),
-  );
-  const availableBots = isBotsFeatureEnabled ? (botsQuery.data?.bots ?? []) : [];
 
   const failure = (title: string, result: AtomCommandResult<unknown, unknown>) => {
     if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
@@ -893,7 +881,6 @@ function TaskForm({
       title: draft.title.trim(),
       prompt: draft.prompt.trim(),
       projectId: draft.projectId,
-      botId: draft.botId,
       silentUnlessSent: draft.silentUnlessSent,
       modelSelection: withImplicitFastModeSelection(draft.modelSelection, config?.providers ?? []),
       schedule,
@@ -990,38 +977,9 @@ function TaskForm({
         </SettingsSection>
 
         <SettingsSection title={gt("Context", { $context: "section heading: project and model" })}>
-          {isBotsFeatureEnabled && (availableBots.length > 0 || draft.botId !== null) ? (
-            <SelectRow
-              label={gt("Bot")}
-              value={
-                draft.botId
-                  ? (availableBots.find((bot) => bot.id === draft.botId)?.name ??
-                    gt("Selected bot"))
-                  : gt("None (standalone)")
-              }
-              actions={[
-                {
-                  id: "__none__",
-                  title: gt("None (standalone)"),
-                  state: draft.botId === null ? "on" : undefined,
-                },
-                ...availableBots.map((bot) => ({
-                  id: bot.id,
-                  title: bot.name,
-                  state: bot.id === draft.botId ? ("on" as const) : undefined,
-                })),
-              ]}
-              onSelect={(id) => {
-                setDraft((current) => ({
-                  ...current,
-                  botId: id === "__none__" ? null : (id as BotId),
-                }));
-              }}
-            />
-          ) : null}
           <SelectRow
             label={gt("Project")}
-            borderTop={isBotsFeatureEnabled && (availableBots.length > 0 || draft.botId !== null)}
+            borderTop={false}
             value={
               projects.find((project) => project.id === draft.projectId)?.title ??
               (projects.length ? gt("Choose project") : gt("No projects available"))
@@ -1670,9 +1628,7 @@ function EnvironmentTasks({
     serverEnvironment.scheduledTasksLive({ environmentId, input: {} }),
   );
   const visibleTasks = tasks.data?.tasks.filter(
-    (task) =>
-      (isBotsFeatureEnabled || task.botId == null) &&
-      (projectIds === null || projectIds.includes(task.projectId)),
+    (task) => projectIds === null || projectIds.includes(task.projectId),
   );
   const canOperate = useAtomValue(
     serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),

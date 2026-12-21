@@ -309,9 +309,6 @@ vi.mock("../features/threads/CollapsibleUserMessageBody", () => ({
 }));
 vi.mock("../features/threads/HtmlRenderWebView", () => ({}));
 vi.mock("../features/threads/McpAppWebView", () => ({}));
-vi.mock("../features/work/BotAvatar", () => ({
-  MobileBotAvatar: () => null,
-}));
 vi.mock("../features/threads/ConnectorProposalCard", () => ({
   ConnectorProposalCard: () => null,
 }));

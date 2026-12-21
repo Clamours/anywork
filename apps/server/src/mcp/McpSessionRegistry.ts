@@ -1,4 +1,4 @@
-import { type BotId, type McpConnectorId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { type McpConnectorId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -26,9 +26,7 @@ export interface McpCredentialRequest {
   /** When true, `capabilities` is used verbatim instead of merging default base capabilities. */
   readonly replaceCapabilities?: boolean;
   readonly subagent?: boolean;
-  readonly botId?: BotId;
   readonly allowedConnectorIds?: ReadonlySet<McpConnectorId> | null;
-  readonly exposeReadOnlyConnectorToolsDirectly?: boolean;
 }
 
 export interface McpIssuedCredential {
@@ -151,9 +149,6 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
               "issues",
               ...(request.capabilities ?? defaultOptionalCapabilities),
             ]);
-      if (request.botId !== undefined) {
-        capabilities.add("bot-memory");
-      }
       const scope: McpInvocationContext.McpThreadInvocationScope = {
         environmentId,
         requestNamespace: providerSessionId,
@@ -162,15 +157,11 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
           providerSessionId,
           providerInstanceId: ProviderInstanceId.make(request.providerInstanceId),
           subagent: request.subagent === true,
-          ...(request.botId !== undefined ? { botId: request.botId } : {}),
         },
         client: undefined,
         capabilities,
         ...(request.allowedConnectorIds !== undefined
           ? { allowedConnectorIds: request.allowedConnectorIds }
-          : {}),
-        ...(request.exposeReadOnlyConnectorToolsDirectly !== undefined
-          ? { exposeReadOnlyConnectorToolsDirectly: request.exposeReadOnlyConnectorToolsDirectly }
           : {}),
         issuedAt: issuedAlive.wallMs,
       };
