@@ -2782,8 +2782,10 @@ it.layer(
         const fresh = yield* h.refresh("/workspace", true).pipe(Effect.forkChild);
         const completeFresh = yield* h.nextScan("/workspace");
         yield* completeInitial("initial");
-        yield* completeFresh("fresh");
         yield* Fiber.join(initial);
+        // Let the waiting rescan wake from `initial` and join the still-running `fresh` scan.
+        yield* TestClock.adjust(0);
+        yield* completeFresh("fresh");
         const reply = yield* Fiber.join(fresh);
         assert.deepEqual(
           reply[0]?.workspaceSnapshots

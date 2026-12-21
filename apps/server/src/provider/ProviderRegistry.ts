@@ -1246,19 +1246,23 @@ export const layer = Layer.effect(
             ),
           )
         : Effect.succeed(scannedFrom);
+      const isActiveScan = () =>
+        Ref.getUnsafe(workspaceRefreshesRef).get(instance)?.get(input.cwd) === token;
       const runScan = refreshMachineSnapshot.pipe(
         Effect.flatMap((scanBase) =>
           snapshotForCwd(input.scanCwd ?? input.cwd).pipe(
             Effect.flatMap((scopedSnapshot) =>
-              enrichSkillList(scopedSnapshot.skills).pipe(
-                Effect.map((skills) => ({
-                  scanBase,
-                  scopedSnapshot:
-                    skills === scopedSnapshot.skills
-                      ? scopedSnapshot
-                      : { ...scopedSnapshot, skills },
-                })),
-              ),
+              !isActiveScan()
+                ? Effect.succeed({ scanBase, scopedSnapshot })
+                : enrichSkillList(scopedSnapshot.skills).pipe(
+                    Effect.map((skills) => ({
+                      scanBase,
+                      scopedSnapshot:
+                        skills === scopedSnapshot.skills
+                          ? scopedSnapshot
+                          : { ...scopedSnapshot, skills },
+                    })),
+                  ),
             ),
           ),
         ),
@@ -1269,7 +1273,7 @@ export const layer = Layer.effect(
               if (currentInstance !== instance) return Ref.get(providersRef);
               return updateProviders((currentProviders) => {
                 // Read ownership inside the update so a newer claim cannot race publication.
-                if (Ref.getUnsafe(workspaceRefreshesRef).get(instance)?.get(input.cwd) !== token) {
+                if (!isActiveScan()) {
                   return currentProviders;
                 }
                 return currentProviders.map((candidate) => {
