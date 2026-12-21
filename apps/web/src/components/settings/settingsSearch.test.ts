@@ -140,6 +140,9 @@ describe("searchSettings", () => {
       "review-guide-model",
       "review-guide-instructions",
       "source-control-writing-style",
+      "account-profile",
+      "account-environments",
+      "account-mobile-clients",
       "t3-connect",
       "hold-webhooks-while-offline",
       "tailscale-https",
@@ -188,6 +191,39 @@ describe("searchSettings", () => {
     // Hosted web reaches remote computers but has no primary one to set up.
     expect(ids(false)).not.toContain("welcome-page");
     expect(ids(true)).toContain("welcome-page");
+  });
+
+  it("finds Account settings only when cloud public config is enabled", () => {
+    const base = {
+      hasEnvironment: false,
+      hasProviderSettingsEnvironment: false,
+      canManageLocalBackend: false,
+      isWslSettingsRowVisible: false,
+    };
+    const withoutCloud = filterAvailableSettingsSearchItems({
+      ...base,
+      hasCloudPublicConfig: false,
+    });
+    const withCloud = filterAvailableSettingsSearchItems({
+      ...base,
+      hasCloudPublicConfig: true,
+    });
+
+    expect(searchSettings("mobile clients", withoutCloud)).toEqual([]);
+    expect(searchSettings("mobile clients", withCloud)[0]).toMatchObject({
+      id: "account-mobile-clients",
+      to: "/settings/account",
+    });
+    expect(searchSettings("account", withCloud)[0]).toMatchObject({
+      id: "account-profile",
+      to: "/settings/account",
+    });
+    expect(searchSettings("sign out", withCloud)).toContainEqual(
+      expect.objectContaining({
+        id: "account-profile",
+        to: "/settings/account",
+      }),
+    );
   });
 
   it("finds keybinding commands by label, command id, and default key", () => {

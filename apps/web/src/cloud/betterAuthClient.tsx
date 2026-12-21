@@ -21,8 +21,6 @@ export interface CloudAuthProviders {
 
 export type CloudAuthStatus = "loading" | "ready" | "error";
 
-export type CloudAccountModalPage = "t3-connect" | "mobile-clients";
-
 export interface CloudAuthActionResult {
   readonly ok: boolean;
   readonly error?: string;
@@ -42,11 +40,8 @@ export interface CloudAuthContextValue {
   readonly accountSource: CloudAuthAccountSource;
   readonly signInOpen: boolean;
   readonly signInReturnUrl: string | null;
-  readonly accountDialogPage: CloudAccountModalPage | null;
   readonly openSignIn: (options?: { readonly returnUrl?: string }) => void;
   readonly closeSignIn: () => void;
-  readonly openAccountProfile: (page?: CloudAccountModalPage) => void;
-  readonly closeAccountProfile: () => void;
   readonly getToken: (options?: unknown) => Promise<string | null>;
   readonly refreshSession: () => Promise<void>;
   readonly retry: () => void;
@@ -210,11 +205,8 @@ const FALLBACK_AUTH_CONTEXT: CloudAuthContextValue = {
   accountSource: noopAccountSource,
   signInOpen: false,
   signInReturnUrl: null,
-  accountDialogPage: null,
   openSignIn: () => {},
   closeSignIn: () => {},
-  openAccountProfile: () => {},
-  closeAccountProfile: () => {},
   getToken: async () => null,
   refreshSession: async () => {},
   retry: () => {},
@@ -259,7 +251,6 @@ export function CloudAuthProvider({ children }: { readonly children: ReactNode }
   const [providers, setProviders] = useState<CloudAuthProviders>(DEFAULT_PROVIDERS);
   const [signInOpen, setSignInOpen] = useState(false);
   const [signInReturnUrl, setSignInReturnUrl] = useState<string | null>(null);
-  const [accountDialogPage, setAccountDialogPage] = useState<CloudAccountModalPage | null>(null);
 
   const [store] = useState(() => {
     let token: string | null = null;
@@ -556,7 +547,6 @@ export function CloudAuthProvider({ children }: { readonly children: ReactNode }
     }
     await applyToken(null);
     setUser(null);
-    setAccountDialogPage(null);
     setStatus("ready");
     emitAccount({ user: null, confirmedSignedOut: true });
   };
@@ -640,7 +630,6 @@ export function CloudAuthProvider({ children }: { readonly children: ReactNode }
     accountSource,
     signInOpen,
     signInReturnUrl,
-    accountDialogPage,
     openSignIn: (options) => {
       setSignInReturnUrl(options?.returnUrl ?? null);
       setSignInOpen(true);
@@ -648,12 +637,6 @@ export function CloudAuthProvider({ children }: { readonly children: ReactNode }
     closeSignIn: () => {
       setSignInOpen(false);
       setSignInReturnUrl(null);
-    },
-    openAccountProfile: (page = "t3-connect") => {
-      setAccountDialogPage(page);
-    },
-    closeAccountProfile: () => {
-      setAccountDialogPage(null);
     },
     getToken: () => readCurrentToken(),
     refreshSession: loadSession,

@@ -21,6 +21,7 @@ import {
   connectionStatusText,
   environmentMcpUrl,
 } from "@t3tools/client-runtime/connection";
+import { Link } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";
@@ -524,7 +525,7 @@ function ConfiguredCloudLinkRow({
     needsRelayConfiguration,
     reconcileCloudState,
   } = useCloudLinkController(environmentId);
-  const { user: cloudUser, openAccountProfile } = useCloudAuth();
+  const { user: cloudUser } = useCloudAuth();
   const { openAuthPrompt } = useT3ConnectAuthPrompt();
   // The server unlinks and refuses relay changes under such a policy; unlinking stays possible.
   const messages = useMessages();
@@ -574,7 +575,7 @@ function ConfiguredCloudLinkRow({
     isSignedIn && accountLabel ? (
       <span className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
         <span>{accountLabel}</span>
-        <InlineButton onClick={() => openAccountProfile("t3-connect")}>
+        <InlineButton render={<Link to="/settings/account" />}>
           <T>Manage account</T>
         </InlineButton>
       </span>

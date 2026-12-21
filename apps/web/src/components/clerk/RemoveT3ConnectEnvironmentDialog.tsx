@@ -1,8 +1,10 @@
 import { Discovery } from "@t3tools/client-runtime/relay";
 import type { EnvironmentId } from "@t3tools/contracts";
+import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
 import { useState } from "react";
 
+import { useCloudAuth } from "../../cloud/betterAuthClient";
 import { useRelayEnvironmentDiscovery } from "../../state/environments";
 import {
   AlertDialog,
@@ -14,7 +16,6 @@ import {
   AlertDialogTitle,
 } from "../ui/alert-dialog";
 import { Button, InlineButton } from "../ui/button";
-import { useT3ConnectAccountPage } from "./T3ConnectAccountPages";
 
 export function RemoveT3ConnectEnvironmentDialog({
   environmentLabel,
@@ -27,7 +28,8 @@ export function RemoveT3ConnectEnvironmentDialog({
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
 }) {
-  const accountPage = useT3ConnectAccountPage();
+  const { isSignedIn } = useCloudAuth();
+  const navigate = useNavigate();
   const gt = useGT();
   const discovery = useRelayEnvironmentDiscovery();
   const registration = environmentId
@@ -40,12 +42,11 @@ export function RemoveT3ConnectEnvironmentDialog({
   ) {
     setShown({ label: environmentLabel, registration });
   }
-  const openAccountPage = accountPage.open;
-  const accountPageLink = openAccountPage ? (
+  const accountPageLink = isSignedIn ? (
     <InlineButton
       onClick={() => {
         onCancel();
-        openAccountPage();
+        void navigate({ to: "/settings/account", hash: "account-environments" });
       }}
     >
       <T>AnyWork Connect settings</T>
