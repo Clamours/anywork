@@ -141,10 +141,24 @@ export const MuseTokenUsageEvent = Schema.Struct({
   turnId: NonEmptyString,
   promptTokens: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   usage: MuseUsage,
+  durationMs: Schema.optional(Schema.Finite),
+  modelId: Schema.optional(Schema.String),
+  finishReason: Schema.optional(Schema.String),
+  cumulative: Schema.optional(
+    Schema.Struct({
+      cost: Schema.optional(
+        Schema.Struct({
+          usd: Schema.Finite,
+          partial: Schema.optional(Schema.Boolean),
+        }),
+      ),
+    }),
+  ),
 });
 export const MuseContextUsage = Schema.Struct({
   usedTokens: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   windowTokens: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+  pressure: Schema.optional(Schema.Literals(["normal", "warning", "blocked"])),
 });
 export const MuseTodoList = Schema.Struct({
   items: Schema.Array(Schema.Struct({ text: Schema.String, status: Schema.String })),
@@ -153,6 +167,8 @@ export const MuseTurnCompleted = Schema.Struct({
   turnId: NonEmptyString,
   terminal: NonEmptyString,
   reason: Schema.optional(Schema.String),
+  durationMs: Schema.optional(Schema.Finite),
+  timeToFirstTokenMs: Schema.optional(Schema.Finite),
   error: Schema.optional(
     Schema.Struct({
       message: Schema.String,

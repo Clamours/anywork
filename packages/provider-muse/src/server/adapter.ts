@@ -23,6 +23,8 @@ import {
   type RuntimeRequestId,
   type ServerProviderModel,
   type ThreadId,
+  type TurnCostSummary,
+  type TurnTimingMetrics,
 } from "@t3tools/contracts";
 import type { MuseSettings } from "../settings.ts";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -233,6 +235,21 @@ interface ActiveTurn {
   readonly settledRequests: Set<string>;
   readonly retries: Array<MuseRetryRow>;
   readonly done: Deferred.Deferred<void>;
+  readonly telemetry: {
+    turnStartedAtMs: number | undefined;
+    foregroundCompletedAtMs: number | undefined;
+    ttftMs: number | undefined;
+    completedDurationMs: number | undefined;
+    llmDurationMs: number;
+    toolDurationMs: number;
+    readonly countedToolItemIds: Set<string>;
+    toolUses: number;
+    steps: number;
+    readonly models: Set<string>;
+    costUsdBaseline: number | undefined;
+    costUsdLatest: number | undefined;
+    costPartial: boolean;
+  };
   todoPlanId?: PlanId;
   nextOrdinal: number;
   flushScheduled: boolean;
@@ -284,6 +301,7 @@ const INFORMATIONAL_NOTIFICATIONS = new Set([
   "session/contextUsage",
   "session/tokenUsage",
   "session/todoListChanged",
+  "turn/foregroundCompleted",
   "turn/retryScheduled",
   "turn/modelRetryScheduled",
   "usage/changed",
@@ -346,7 +364,13 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         ProviderAdapter.ProviderAdapterV2Error | Cause.Done
       >();
       type Inbox =
-        | { type: "notification"; method: string; params: unknown; epoch: number }
+        | {
+            type: "notification";
+            method: string;
+            params: unknown;
+            emittedAtMs: number | undefined;
+            epoch: number;
+          }
         | { type: "failure"; cause: unknown; epoch: number }
         | { type: "flush"; turn: ActiveTurn };
       const inbox = yield* Queue.unbounded<Inbox>();
@@ -364,6 +388,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
       let active: ActiveTurn | undefined;
       let lastProviderTurn: OrchestrationV2ProviderTurn | undefined;
       let latestSubscriptionUsage: MuseSubscriptionUsage | undefined;
+      let sessionCumulativeCostUsd: number | undefined;
       const agentEndedAt = new Map<string, DateTime.Utc>();
       const resolveModel = Effect.fnUntraced(function* (selection: ModelSelection) {
         if (selection.model !== MUSE_DEFAULT_MODEL) return selection.model;
@@ -377,7 +402,10 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
       const agentTitles = new Map<string, string>();
       const finishedBackground: Array<BackgroundWorkReport> = [];
       let wake:
-        | { readonly nativeId: string; readonly events: Array<[string, unknown]> }
+        | {
+            readonly nativeId: string;
+            readonly events: Array<[string, unknown, number | undefined]>;
+          }
         | undefined;
       const eventDelivery = ProviderContinuationRequests.makeEventDeliveryBarrier();
       const emit = (event: ProviderAdapter.ProviderAdapterV2Event) =>
@@ -1052,7 +1080,84 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         yield* settleRetries(turn, status === "completed" ? "completed" : "interrupted");
         for (const entry of pending.values())
           if (entry.request.providerTurnId !== null) yield* resolvePending(entry, "cancelled");
-        turn.providerTurn = { ...turn.providerTurn, status, completedAt };
+        const telemetry = turn.telemetry;
+        const completedMs = DateTime.toEpochMillis(completedAt);
+        const startMs =
+          telemetry.turnStartedAtMs ??
+          DateTime.toEpochMillis(turn.providerTurn.startedAt ?? completedAt);
+        const wallDurationMs =
+          telemetry.foregroundCompletedAtMs !== undefined &&
+          telemetry.foregroundCompletedAtMs >= startMs
+            ? Math.round(telemetry.foregroundCompletedAtMs - startMs)
+            : telemetry.completedDurationMs !== undefined
+              ? Math.round(telemetry.completedDurationMs)
+              : Math.max(0, Math.round(completedMs - startMs));
+        const llmDurationMs = Math.round(telemetry.llmDurationMs);
+        const toolDurationMs = Math.round(telemetry.toolDurationMs);
+        const terminalTiming: TurnTimingMetrics | undefined =
+          wallDurationMs > 0 || telemetry.ttftMs !== undefined || llmDurationMs > 0
+            ? {
+                ...(wallDurationMs > 0 ? { wallDurationMs } : {}),
+                ...(telemetry.ttftMs !== undefined
+                  ? { ttftMs: telemetry.ttftMs, ttftSource: "provider_native" as const }
+                  : {}),
+                ...(llmDurationMs > 0 ? { llmDurationMs } : {}),
+                ...(toolDurationMs > 0 ? { toolDurationMs } : {}),
+                ...(telemetry.steps > 0 ? { stepCount: telemetry.steps } : {}),
+              }
+            : undefined;
+        const costDeltaUsd =
+          telemetry.costUsdLatest !== undefined
+            ? telemetry.costUsdBaseline !== undefined &&
+              telemetry.costUsdLatest >= telemetry.costUsdBaseline
+              ? telemetry.costUsdLatest - telemetry.costUsdBaseline
+              : telemetry.costUsdLatest
+            : undefined;
+        const cost: TurnCostSummary | undefined =
+          costDeltaUsd !== undefined && costDeltaUsd > 0
+            ? {
+                amount: costDeltaUsd,
+                currency: "USD",
+                source: "provider_reported",
+                ...(telemetry.costPartial ? { partial: true } : {}),
+              }
+            : undefined;
+        const existingUsage = turn.providerTurn.turnTokenUsage;
+        const upgradedTurnTokenUsage: OrchestrationV2ProviderTurn["turnTokenUsage"] =
+          existingUsage === undefined
+            ? undefined
+            : (() => {
+                const extras = {
+                  ...(telemetry.models.size > 0 ? { models: [...telemetry.models] } : {}),
+                  ...(telemetry.toolUses > 0 ? { toolUses: telemetry.toolUses } : {}),
+                  ...(cost !== undefined ? { cost } : {}),
+                };
+                if (
+                  status === "completed" &&
+                  existingUsage.usageStatus === "partial" &&
+                  telemetry.steps > 0 &&
+                  existingUsage.inputTokens !== undefined &&
+                  existingUsage.outputTokens !== undefined
+                ) {
+                  return {
+                    ...existingUsage,
+                    ...extras,
+                    usageStatus: "complete" as const,
+                    inputTokens: existingUsage.inputTokens,
+                    outputTokens: existingUsage.outputTokens,
+                  };
+                }
+                return { ...existingUsage, ...extras };
+              })();
+        turn.providerTurn = {
+          ...turn.providerTurn,
+          status,
+          completedAt,
+          ...(terminalTiming === undefined ? {} : { timing: terminalTiming }),
+          ...(upgradedTurnTokenUsage === undefined
+            ? {}
+            : { turnTokenUsage: upgradedTurnTokenUsage }),
+        };
         lastProviderTurn = turn.providerTurn;
         yield* emit({
           type: "provider_turn.updated",
@@ -1387,7 +1492,11 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           }
         }
       });
-      const handleNotification = Effect.fnUntraced(function* (method: string, data: unknown) {
+      const handleNotification = Effect.fnUntraced(function* (
+        method: string,
+        data: unknown,
+        emittedAtMs?: number,
+      ) {
         const params = yield* decode(recordSchema, data);
         // usage/changed is account-wide and carries no session ID.
         if (method === "usage/changed") {
@@ -1408,6 +1517,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
             ...currentTurn?.tokenUsage,
             usedTokens: usage.usedTokens,
             maxTokens: usage.windowTokens ?? currentTurn?.tokenUsage?.maxTokens ?? undefined,
+            ...(usage.pressure !== undefined ? { pressure: usage.pressure } : {}),
             updatedAt,
           };
           yield* updateThread({ contextUsage: tokenUsage });
@@ -1476,7 +1586,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         ) {
           const turnId = typeof params.turnId === "string" ? params.turnId : itemEvent?.turnId;
           if (turnId === wake.nativeId) {
-            wake.events.push([method, data]);
+            wake.events.push([method, data, emittedAtMs]);
             return;
           }
         }
@@ -1485,6 +1595,24 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         if (typeof params.turnId === "string" && !owns(turn, params.turnId) && !turn.compact)
           return;
         switch (method) {
+          case "turn/started":
+            if (
+              params.turnId === turn.nativeId &&
+              emittedAtMs !== undefined &&
+              turn.telemetry.turnStartedAtMs === undefined
+            ) {
+              turn.telemetry.turnStartedAtMs = emittedAtMs;
+            }
+            break;
+          case "turn/foregroundCompleted":
+            if (
+              params.turnId === turn.nativeId &&
+              emittedAtMs !== undefined &&
+              turn.telemetry.foregroundCompletedAtMs === undefined
+            ) {
+              turn.telemetry.foregroundCompletedAtMs = emittedAtMs;
+            }
+            break;
           case "item/started":
           case "item/updated":
           case "item/completed": {
@@ -1499,6 +1627,17 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
             if (previous && previous.revision >= item.revision) return;
             if (method === "item/started" && MODEL_OUTPUT_KINDS.has(item.kind))
               yield* settleRetries(turn, "completed");
+            if (
+              method === "item/completed" &&
+              item.kind === "toolCall" &&
+              !turn.telemetry.countedToolItemIds.has(item.itemId)
+            ) {
+              turn.telemetry.countedToolItemIds.add(item.itemId);
+              turn.telemetry.toolUses += 1;
+              if (item.durationMs !== undefined && item.durationMs >= 0) {
+                turn.telemetry.toolDurationMs += item.durationMs;
+              }
+            }
             turn.items.set(item.itemId, item);
             turn.dirty.delete(item.itemId);
             yield* publishItem(turn, item);
@@ -1549,6 +1688,12 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
             const result = yield* decode(MuseTurnCompleted, params);
             // A joined Muse turn ending does not end this run; its own turn does.
             if (result.turnId !== turn.nativeId) break;
+            if (result.durationMs !== undefined && result.durationMs >= 0) {
+              turn.telemetry.completedDurationMs = result.durationMs;
+            }
+            if (result.timeToFirstTokenMs !== undefined && result.timeToFirstTokenMs >= 0) {
+              turn.telemetry.ttftMs = Math.round(result.timeToFirstTokenMs);
+            }
             if (result.usage) {
               const usage = result.usage;
               turn.providerTurn = {
@@ -1594,23 +1739,42 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           case "session/tokenUsage": {
             const usage = yield* decode(MuseTokenUsageEvent, params);
             yield* settleRetries(turn, "completed");
+            turn.telemetry.steps += 1;
+            if (usage.durationMs !== undefined && usage.durationMs >= 0) {
+              turn.telemetry.llmDurationMs += usage.durationMs;
+            }
+            if (usage.modelId !== undefined && usage.modelId.trim().length > 0) {
+              turn.telemetry.models.add(usage.modelId.trim());
+            }
+            if (usage.cumulative?.cost !== undefined && usage.cumulative.cost.usd >= 0) {
+              turn.telemetry.costUsdLatest = usage.cumulative.cost.usd;
+              if (usage.cumulative.cost.partial) turn.telemetry.costPartial = true;
+              sessionCumulativeCostUsd = usage.cumulative.cost.usd;
+            }
             const previous = turn.providerTurn.turnTokenUsage;
             const contextUsage = thread?.contextUsage;
+            const nowIso = DateTime.formatIso(yield* DateTime.now);
+            const nextTokenUsage = {
+              ...turn.providerTurn.tokenUsage,
+              usedTokens:
+                contextUsage?.usedTokens ??
+                Math.max(0, usage.promptTokens + usage.usage.outputTokens),
+              ...(contextUsage?.maxTokens !== undefined
+                ? { maxTokens: contextUsage.maxTokens }
+                : {}),
+              ...(contextUsage?.pressure !== undefined ? { pressure: contextUsage.pressure } : {}),
+              inputTokens: usage.promptTokens > 0 ? usage.promptTokens : usage.usage.inputTokens,
+              outputTokens: usage.usage.outputTokens,
+              cachedInputTokens: usage.usage.cacheReadTokens ?? usage.usage.cachedTokens,
+              ...(usage.usage.cacheWriteTokens !== undefined && usage.usage.cacheWriteTokens > 0
+                ? { cacheCreationTokens: usage.usage.cacheWriteTokens }
+                : {}),
+              reasoningOutputTokens: usage.usage.reasoningTokens,
+              updatedAt: nowIso,
+            };
             turn.providerTurn = {
               ...turn.providerTurn,
-              ...(contextUsage
-                ? {
-                    tokenUsage: {
-                      ...turn.providerTurn.tokenUsage,
-                      usedTokens: contextUsage.usedTokens,
-                      inputTokens: usage.usage.inputTokens,
-                      outputTokens: usage.usage.outputTokens,
-                      cachedInputTokens: usage.usage.cacheReadTokens ?? usage.usage.cachedTokens,
-                      reasoningOutputTokens: usage.usage.reasoningTokens,
-                      updatedAt: DateTime.formatIso(yield* DateTime.now),
-                    },
-                  }
-                : {}),
+              tokenUsage: nextTokenUsage,
               turnTokenUsage: {
                 usageScope: "main_agent",
                 usageStatus: "partial",
@@ -1767,7 +1931,7 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
                     { provider: "muse", method: entry.method, params: entry.params },
                     input.threadId,
                   );
-                yield* handleNotification(entry.method, entry.params).pipe(
+                yield* handleNotification(entry.method, entry.params, entry.emittedAtMs).pipe(
                   Effect.catch((cause) =>
                     INFORMATIONAL_NOTIFICATIONS.has(entry.method)
                       ? Effect.logWarning(`Skipped an unreadable Muse ${entry.method}`, cause)
@@ -1847,10 +2011,16 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
         ).pipe(Effect.provideService(Scope.Scope, scope));
         host = created;
         created.connection.onNotification((notification) => {
+          const rawEmittedAt = (notification as { readonly emittedAtMs?: unknown }).emittedAtMs;
+          const emittedAtMs =
+            typeof rawEmittedAt === "number" && Number.isFinite(rawEmittedAt)
+              ? rawEmittedAt
+              : undefined;
           Queue.offerUnsafe(inbox, {
             type: "notification",
             method: notification.method,
             params: notification.params,
+            emittedAtMs,
             epoch,
           });
         });
@@ -2148,6 +2318,21 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           settledRequests: new Set(),
           retries: [],
           done: yield* Deferred.make<void>(),
+          telemetry: {
+            turnStartedAtMs: undefined,
+            foregroundCompletedAtMs: undefined,
+            ttftMs: undefined,
+            completedDurationMs: undefined,
+            llmDurationMs: 0,
+            toolDurationMs: 0,
+            countedToolItemIds: new Set(),
+            toolUses: 0,
+            steps: 0,
+            models: new Set(),
+            costUsdBaseline: sessionCumulativeCostUsd,
+            costUsdLatest: undefined,
+            costPartial: false,
+          },
           nextOrdinal: turnInput.providerTurnOrdinal * 100 + 1,
           flushScheduled: false,
           interruptRequested: false,
@@ -2173,8 +2358,8 @@ export const makeMuseAdapterV2 = Effect.fn("makeMuseAdapterV2")(function* (
           if (held) wake = undefined;
           if (continuation && !held) return yield* finish(turn, "completed");
           if (held && !continuation) turn.joined.add(held.nativeId);
-          for (const [method, data] of held?.events ?? [])
-            yield* handleNotification(method, data).pipe(Effect.catch(failHost));
+          for (const [method, data, emittedAtMs] of held?.events ?? [])
+            yield* handleNotification(method, data, emittedAtMs).pipe(Effect.catch(failHost));
         }).pipe(eventPermit.withPermits(1));
         if (continuation) return;
         yield* Effect.gen(function* () {

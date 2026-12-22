@@ -30,6 +30,7 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import { UsageLimitResetFallback } from "../usage/UsageLimitSources.ts";
+import { TurnCostPricer } from "../usage/turnCostPricing.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
@@ -252,6 +253,7 @@ export const layer: Layer.Layer<
     const agentScope = yield* AgentScope;
     const instances = yield* ProviderInstanceRegistry.ProviderInstanceRegistry;
     const usageLimitResets = yield* UsageLimitResetFallback;
+    const turnCostPricer = yield* TurnCostPricer;
     const scope = yield* Effect.scope;
 
     const makeDomainEvent =
@@ -515,14 +517,23 @@ export const layer: Layer.Layer<
                     })),
                   ];
             }
-            case "provider_turn.updated":
+            case "provider_turn.updated": {
+              const pricedTurn =
+                input.event.providerTurn.turnTokenUsage !== undefined &&
+                input.event.providerTurn.turnTokenUsage.cost === undefined
+                  ? {
+                      ...input.event.providerTurn,
+                      turnTokenUsage: yield* turnCostPricer.priceTurn({
+                        usage: input.event.providerTurn.turnTokenUsage,
+                        model: input.event.providerTurn.model,
+                      }),
+                    }
+                  : input.event.providerTurn;
               return [
-                ...(["completed", "interrupted", "failed", "cancelled"].includes(
-                  input.event.providerTurn.status,
-                )
+                ...(["completed", "interrupted", "failed", "cancelled"].includes(pricedTurn.status)
                   ? yield* dismissNativeUserInputs(
                       input,
-                      input.event.providerTurn.id,
+                      pricedTurn.id,
                       input.event.threadId,
                       input.event.retainedRuntimeRequestIds,
                     )
@@ -530,10 +541,11 @@ export const layer: Layer.Layer<
                 yield* makeDomainEvent(input, {
                   type: "provider-turn.updated",
                   ...(input.event.threadId === undefined ? {} : { threadId: input.event.threadId }),
-                  payload: input.event.providerTurn,
-                  nodeId: input.event.providerTurn.nodeId,
+                  payload: pricedTurn,
+                  nodeId: pricedTurn.nodeId,
                 }),
               ];
+            }
             case "node.updated":
               // Adapters send an unchanged node again with each text delta. Compare with the
               // stored node, not the last one sent, because the server also writes nodes.

@@ -30,17 +30,45 @@ function asFiniteNumber(value: unknown): number | null {
 }
 
 type NullableContextWindowUsage = {
-  readonly [Key in keyof ThreadTokenUsageSnapshot]: undefined extends ThreadTokenUsageSnapshot[Key]
+  readonly [
+    Key in keyof ThreadTokenUsageSnapshot
+  ]-?: undefined extends ThreadTokenUsageSnapshot[Key]
     ? Exclude<ThreadTokenUsageSnapshot[Key], undefined> | null
     : ThreadTokenUsageSnapshot[Key];
 };
 
 export type ContextWindowSnapshot = NullableContextWindowUsage & {
+  readonly uncachedInputTokens: number | null;
+  readonly cacheHitRatio: number | null;
+  readonly visibleOutputTokens: number | null;
+  readonly promptCacheExpiresAt: string | null;
   readonly remainingTokens: number | null;
   readonly usedPercentage: number | null;
   readonly remainingPercentage: number | null;
   readonly updatedAt: string;
 };
+
+/** Provider turns outside rewound runs, whose usage describes context the conversation dropped. */
+export function keptProviderTurns(
+  projection: Pick<ThreadStructure, "providerTurns" | "runs"> & {
+    readonly attempts?: ThreadStructure["attempts"];
+  },
+): ThreadStructure["providerTurns"] {
+  const rolledBackRuns = new Set(
+    projection.runs.filter((run) => run.status === "rolled_back").map((run) => run.id),
+  );
+  if (rolledBackRuns.size === 0 || projection.attempts === undefined) {
+    return projection.providerTurns;
+  }
+  const discardedAttempts = new Set(
+    projection.attempts
+      .filter((attempt) => rolledBackRuns.has(attempt.runId))
+      .map((attempt) => attempt.id),
+  );
+  return projection.providerTurns.filter(
+    (turn) => turn.runAttemptId === null || !discardedAttempts.has(turn.runAttemptId),
+  );
+}
 
 /**
  * Newest report by timestamp among the active provider thread's turns, since a provider switch leaves
@@ -90,6 +118,36 @@ function isRetiredProviderThreadItem(
   );
 }
 
+function clampPercentage(value: number | null): number | null {
+  return value === null ? null : Math.max(0, Math.min(100, value));
+}
+
+function deriveTokenSubsets(input: {
+  readonly inputTokens: number | null;
+  readonly cachedInputTokens: number | null;
+  readonly cacheCreationTokens: number | null;
+  readonly outputTokens: number | null;
+  readonly reasoningOutputTokens: number | null;
+}) {
+  const uncachedInputTokens =
+    input.inputTokens === null
+      ? null
+      : Math.max(
+          0,
+          input.inputTokens - (input.cachedInputTokens ?? 0) - (input.cacheCreationTokens ?? 0),
+        );
+  // Cache writes are fresh billed tokens, so cache hit ratio measures cache reads only.
+  const cacheHitRatio =
+    input.inputTokens !== null && input.inputTokens > 0 && input.cachedInputTokens !== null
+      ? Math.max(0, Math.min(1, input.cachedInputTokens / input.inputTokens))
+      : null;
+  const visibleOutputTokens =
+    input.outputTokens === null
+      ? null
+      : Math.max(0, input.outputTokens - (input.reasoningOutputTokens ?? 0));
+  return { uncachedInputTokens, cacheHitRatio, visibleOutputTokens };
+}
+
 function compactionSnapshot(
   item: CompactionItem,
   maxTokens: number | null,
@@ -103,12 +161,20 @@ function compactionSnapshot(
     usedTokens,
     totalProcessedTokens: asFiniteNumber(item.beforeTokenCount),
     maxTokens,
+    maxOutputTokens: null,
+    usagePercentage: usedPercentage,
     remainingTokens: maxTokens !== null ? Math.max(0, Math.round(maxTokens - usedTokens)) : null,
     usedPercentage,
     remainingPercentage: usedPercentage !== null ? Math.max(0, 100 - usedPercentage) : null,
     inputTokens: null,
+    uncachedInputTokens: null,
     cachedInputTokens: null,
+    cacheCreationTokens: null,
+    cacheCreation5mTokens: null,
+    cacheCreation1hTokens: null,
+    cacheHitRatio: null,
     outputTokens: null,
+    visibleOutputTokens: null,
     reasoningOutputTokens: null,
     lastUsedTokens: null,
     lastInputTokens: null,
@@ -119,6 +185,9 @@ function compactionSnapshot(
     durationMs: null,
     compactsAutomatically: true,
     autoCompactThreshold: null,
+    pressure: null,
+    contextBreakdown: null,
+    promptCacheExpiresAt: null,
     cost: null,
     updatedAt,
   };
@@ -155,39 +224,70 @@ export function deriveLatestContextWindowSnapshot(
     }
   }
 
+  const providerUsage = providerThread?.contextUsage ?? null;
   if (liveUsage != null) {
     const usedTokens = Math.max(0, liveUsage.usedTokens);
-    const maxTokens = liveUsage.maxTokens ?? null;
-    const usedPercentage =
+    const maxTokens = liveUsage.maxTokens ?? asFiniteNumber(providerUsage?.maxTokens);
+    const computedPercentage =
       maxTokens !== null && maxTokens > 0 ? Math.min(100, (usedTokens / maxTokens) * 100) : null;
+    const usedPercentage =
+      computedPercentage ??
+      clampPercentage(
+        asFiniteNumber(liveUsage.usagePercentage) ?? asFiniteNumber(providerUsage?.usagePercentage),
+      );
     const remainingTokens =
       maxTokens !== null ? Math.max(0, Math.round(maxTokens - usedTokens)) : null;
     const remainingPercentage = usedPercentage !== null ? Math.max(0, 100 - usedPercentage) : null;
+    const inputTokens = asFiniteNumber(liveUsage.inputTokens);
+    const cachedInputTokens = asFiniteNumber(liveUsage.cachedInputTokens);
+    const cacheCreationTokens = asFiniteNumber(liveUsage.cacheCreationTokens);
+    const outputTokens = asFiniteNumber(liveUsage.outputTokens);
+    const reasoningOutputTokens = asFiniteNumber(liveUsage.reasoningOutputTokens);
+    const subsets = deriveTokenSubsets({
+      inputTokens,
+      cachedInputTokens,
+      cacheCreationTokens,
+      outputTokens,
+      reasoningOutputTokens,
+    });
     return {
       usedTokens,
-      totalProcessedTokens: null,
+      totalProcessedTokens: asFiniteNumber(providerUsage?.totalProcessedTokens),
       maxTokens,
+      maxOutputTokens:
+        asFiniteNumber(liveUsage.maxOutputTokens) ?? asFiniteNumber(providerUsage?.maxOutputTokens),
+      usagePercentage: usedPercentage,
       remainingTokens,
       usedPercentage,
       remainingPercentage,
-      inputTokens: liveUsage.inputTokens ?? null,
-      cachedInputTokens: liveUsage.cachedInputTokens ?? null,
-      outputTokens: liveUsage.outputTokens ?? null,
-      reasoningOutputTokens: liveUsage.reasoningOutputTokens ?? null,
-      lastUsedTokens: null,
-      lastInputTokens: null,
-      lastCachedInputTokens: null,
-      lastOutputTokens: null,
-      lastReasoningOutputTokens: null,
-      toolUses: null,
-      durationMs: null,
-      compactsAutomatically: true,
-      autoCompactThreshold: liveUsage.autoCompactThreshold ?? null,
-      cost: null,
+      inputTokens,
+      uncachedInputTokens: subsets.uncachedInputTokens,
+      cachedInputTokens,
+      cacheCreationTokens,
+      cacheCreation5mTokens: asFiniteNumber(liveUsage.cacheCreation5mTokens),
+      cacheCreation1hTokens: asFiniteNumber(liveUsage.cacheCreation1hTokens),
+      cacheHitRatio: subsets.cacheHitRatio,
+      outputTokens,
+      visibleOutputTokens: subsets.visibleOutputTokens,
+      reasoningOutputTokens,
+      lastUsedTokens: asFiniteNumber(providerUsage?.lastUsedTokens),
+      lastInputTokens: asFiniteNumber(providerUsage?.lastInputTokens),
+      lastCachedInputTokens: asFiniteNumber(providerUsage?.lastCachedInputTokens),
+      lastOutputTokens: asFiniteNumber(providerUsage?.lastOutputTokens),
+      lastReasoningOutputTokens: asFiniteNumber(providerUsage?.lastReasoningOutputTokens),
+      toolUses: asFiniteNumber(providerUsage?.toolUses),
+      durationMs: asFiniteNumber(providerUsage?.durationMs),
+      compactsAutomatically:
+        liveUsage.compactsAutomatically ?? providerUsage?.compactsAutomatically ?? true,
+      autoCompactThreshold:
+        liveUsage.autoCompactThreshold ?? providerUsage?.autoCompactThreshold ?? null,
+      pressure: liveUsage.pressure ?? providerUsage?.pressure ?? null,
+      contextBreakdown: liveUsage.contextBreakdown ?? providerUsage?.contextBreakdown ?? null,
+      promptCacheExpiresAt: liveUsage.promptCacheExpiresAt ?? null,
+      cost: providerUsage?.cost ?? null,
       updatedAt: liveUsage.updatedAt,
     };
   }
-  const providerUsage = providerThread?.contextUsage;
   const providerUsageUpdatedAt = providerThread?.updatedAt;
   if (
     providerUsage !== null &&
@@ -196,19 +296,41 @@ export function deriveLatestContextWindowSnapshot(
   ) {
     const maxTokens = asFiniteNumber(providerUsage.maxTokens);
     const usedTokens = providerUsage.usedTokens;
-    const usedPercentage =
+    const computedPercentage =
       maxTokens !== null && maxTokens > 0 ? Math.min(100, (usedTokens / maxTokens) * 100) : null;
+    const usedPercentage =
+      computedPercentage ?? clampPercentage(asFiniteNumber(providerUsage.usagePercentage));
+    const inputTokens = asFiniteNumber(providerUsage.inputTokens);
+    const cachedInputTokens = asFiniteNumber(providerUsage.cachedInputTokens);
+    const cacheCreationTokens = asFiniteNumber(providerUsage.cacheCreationTokens);
+    const outputTokens = asFiniteNumber(providerUsage.outputTokens);
+    const reasoningOutputTokens = asFiniteNumber(providerUsage.reasoningOutputTokens);
+    const subsets = deriveTokenSubsets({
+      inputTokens,
+      cachedInputTokens,
+      cacheCreationTokens,
+      outputTokens,
+      reasoningOutputTokens,
+    });
     return {
       usedTokens,
       totalProcessedTokens: asFiniteNumber(providerUsage.totalProcessedTokens),
       maxTokens,
+      maxOutputTokens: asFiniteNumber(providerUsage.maxOutputTokens),
+      usagePercentage: usedPercentage,
       remainingTokens: maxTokens === null ? null : Math.max(0, Math.round(maxTokens - usedTokens)),
       usedPercentage,
       remainingPercentage: usedPercentage === null ? null : Math.max(0, 100 - usedPercentage),
-      inputTokens: asFiniteNumber(providerUsage.inputTokens),
-      cachedInputTokens: asFiniteNumber(providerUsage.cachedInputTokens),
-      outputTokens: asFiniteNumber(providerUsage.outputTokens),
-      reasoningOutputTokens: asFiniteNumber(providerUsage.reasoningOutputTokens),
+      inputTokens,
+      uncachedInputTokens: subsets.uncachedInputTokens,
+      cachedInputTokens,
+      cacheCreationTokens,
+      cacheCreation5mTokens: asFiniteNumber(providerUsage.cacheCreation5mTokens),
+      cacheCreation1hTokens: asFiniteNumber(providerUsage.cacheCreation1hTokens),
+      cacheHitRatio: subsets.cacheHitRatio,
+      outputTokens,
+      visibleOutputTokens: subsets.visibleOutputTokens,
+      reasoningOutputTokens,
       lastUsedTokens: asFiniteNumber(providerUsage.lastUsedTokens),
       lastInputTokens: asFiniteNumber(providerUsage.lastInputTokens),
       lastCachedInputTokens: asFiniteNumber(providerUsage.lastCachedInputTokens),
@@ -219,6 +341,9 @@ export function deriveLatestContextWindowSnapshot(
       compactsAutomatically: providerUsage.compactsAutomatically ?? null,
       cost: providerUsage.cost ?? null,
       autoCompactThreshold: providerUsage.autoCompactThreshold ?? null,
+      pressure: providerUsage.pressure ?? null,
+      contextBreakdown: providerUsage.contextBreakdown ?? null,
+      promptCacheExpiresAt: null,
       updatedAt: DateTime.formatIso(providerUsageUpdatedAt),
     };
   }
@@ -295,7 +420,9 @@ export function compactBeforeSendTokens(input: {
     | "runtimeRequests"
     | "runs"
     | "visibleTurnItems"
-  >;
+  > & {
+    readonly attempts?: ThreadStructure["attempts"];
+  };
   readonly visibleTurnItems: ReadonlyArray<{ readonly item: ThreadStructureTurnItem }>;
   readonly selection: ModelSelection;
   readonly providers: ReadonlyArray<ServerProvider>;
@@ -344,7 +471,9 @@ export function compactBeforeSendTokens(input: {
     (thread) => thread.id === activeProviderThreadId,
   );
   const liveUsage = latestProviderTurnTokenUsage(
-    projection.providerTurns.filter((turn) => turn.providerThreadId === activeProviderThreadId),
+    keptProviderTurns(projection).filter(
+      (turn) => turn.providerThreadId === activeProviderThreadId,
+    ),
     input.selection.instanceId === projection.thread.modelSelection.instanceId ? projection : null,
     providerThread,
   );

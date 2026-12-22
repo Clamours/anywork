@@ -59,6 +59,7 @@ import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import { mcpToolResultOutput } from "@t3tools/shared/toolOutput";
 import type {
   ChatAttachment,
+  InferenceSpeedTier,
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
   OrchestrationV2ExecutionNode,
@@ -82,11 +83,13 @@ import type {
   ProviderTurnId,
   ProviderInstanceId,
   RuntimeMode,
+  TurnTimingMetrics,
 } from "@t3tools/contracts";
 import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -219,16 +222,67 @@ export function codexProviderTurnTokenUsage(
   tokenUsage: CodexSchema.V2ThreadTokenUsageUpdatedNotification["tokenUsage"],
   updatedAt: string,
 ) {
+  const cacheCreationTokens = tokenUsage.last.cacheWriteInputTokens;
   return {
     usedTokens: Math.max(0, tokenUsage.last.totalTokens),
     maxTokens: tokenUsage.modelContextWindow ?? null,
     inputTokens: Math.max(0, tokenUsage.last.inputTokens),
     cachedInputTokens: Math.max(0, tokenUsage.last.cachedInputTokens),
+    ...(cacheCreationTokens !== undefined && cacheCreationTokens > 0
+      ? { cacheCreationTokens: Math.max(0, cacheCreationTokens) }
+      : {}),
     outputTokens: Math.max(0, tokenUsage.last.outputTokens),
     reasoningOutputTokens: Math.max(0, tokenUsage.last.reasoningOutputTokens),
     updatedAt,
   };
 }
+
+interface CodexTurnTelemetryTracker {
+  turnStartedAtMs: number;
+  ttftMs: number | undefined;
+  stepDecodeStartedAtMs: number | null;
+  lastOutputActivityAtMs: number | null;
+  decodeDurationMs: number;
+  toolActiveCount: number;
+  toolSpanStartedAtMs: number | null;
+  toolDurationMs: number;
+  toolUses: number;
+  stepCount: number;
+  compactionBeforeTokens: number | undefined;
+  compactionAfterTokens: number | undefined;
+}
+
+function makeCodexTurnTelemetryTracker(startedAt: DateTime.Utc): CodexTurnTelemetryTracker {
+  return {
+    turnStartedAtMs: DateTime.toEpochMillis(startedAt),
+    ttftMs: undefined,
+    stepDecodeStartedAtMs: null,
+    lastOutputActivityAtMs: null,
+    decodeDurationMs: 0,
+    toolActiveCount: 0,
+    toolSpanStartedAtMs: null,
+    toolDurationMs: 0,
+    toolUses: 0,
+    stepCount: 0,
+    compactionBeforeTokens: undefined,
+    compactionAfterTokens: undefined,
+  };
+}
+
+function resolveCodexSpeedTier(serviceTier: string | undefined): InferenceSpeedTier | undefined {
+  if (serviceTier === "fast") return "fast";
+  if (serviceTier === "priority") return "priority";
+  if (serviceTier === "standard") return "standard";
+  return undefined;
+}
+
+const CODEX_TOOL_ITEM_TYPES = new Set([
+  "commandExecution",
+  "mcpToolCall",
+  "dynamicToolCall",
+  "fileChange",
+  "webSearch",
+]);
 const CODEX_ASSISTANT_DELTA_FLUSH_INTERVAL_MS = 50;
 // Plan flushes store three copies; use the client's assistant-text cadence.
 const CODEX_PLAN_DELTA_FLUSH_INTERVAL_MS = 400;
@@ -1331,6 +1385,7 @@ interface ActiveCodexTurnContext {
   readonly rootNodeId: OrchestrationV2ExecutionNode["id"];
   readonly subagent: CodexSubagentThreadContext | null;
   readonly startedAt: DateTime.Utc;
+  readonly telemetry: CodexTurnTelemetryTracker;
   readonly runningCompactionItemIds: Set<string>;
   readonly runningWebSearchItems: Map<string, CodexWebSearchItem>;
   // Modern approval requests omit paths; keep the kinds without retaining patch bodies.
@@ -2321,6 +2376,31 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         // Codex reports MCP startup on thread start, usually before the turn context exists.
         const mcpStartupFailures = new Map<string, Map<string, string>>();
         const turnTokenUsageByThread = new Map<string, CodexTurnTokenUsageState>();
+        const latestUsedTokensByThread = new Map<string, number>();
+        const recordCodexOutputActivity = (
+          context: ActiveCodexTurnContext,
+          nowMs: number,
+        ): void => {
+          const telemetry = context.telemetry;
+          if (telemetry.ttftMs === undefined && nowMs >= telemetry.turnStartedAtMs) {
+            telemetry.ttftMs = Math.round(nowMs - telemetry.turnStartedAtMs);
+          }
+          if (telemetry.stepDecodeStartedAtMs === null) {
+            telemetry.stepDecodeStartedAtMs = nowMs;
+          }
+          telemetry.lastOutputActivityAtMs = nowMs;
+        };
+        const flushCodexStepDecode = (context: ActiveCodexTurnContext, endMs: number): void => {
+          const telemetry = context.telemetry;
+          if (telemetry.stepDecodeStartedAtMs !== null) {
+            const effectiveEnd = telemetry.lastOutputActivityAtMs ?? endMs;
+            if (effectiveEnd >= telemetry.stepDecodeStartedAtMs) {
+              telemetry.decodeDurationMs += effectiveEnd - telemetry.stepDecodeStartedAtMs;
+            }
+            telemetry.stepDecodeStartedAtMs = null;
+            telemetry.lastOutputActivityAtMs = null;
+          }
+        };
         const usageStateForThread = (nativeThreadId: string) => {
           let state = turnTokenUsageByThread.get(nativeThreadId);
           if (!state) {
@@ -2708,6 +2788,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             rootNodeId: input.turnInput.rootNodeId,
             subagent: null,
             startedAt: input.startedAt,
+            telemetry: makeCodexTurnTelemetryTracker(input.startedAt),
             itemPositions: new Map(),
             fileChangeKindsByItem: new Map(),
             messagePhases: new Map(),
@@ -3344,6 +3425,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               rootNodeId: providerNodeId,
               subagent,
               startedAt: turn.startedAt,
+              telemetry: makeCodexTurnTelemetryTracker(turn.startedAt),
               itemPositions: new Map(),
               fileChangeKindsByItem: new Map(),
               messagePhases: new Map(),
@@ -4101,6 +4183,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         ) {
           const context = yield* awaitActiveTurn(payload.turnId);
           if (context === undefined || payload.delta.length === 0) return;
+          recordCodexOutputActivity(context, yield* Clock.currentTimeMillis);
           yield* completeProviderRetry(context, yield* DateTime.now);
           const itemId = reasoningPartKey(payload.turnId, payload.itemId, stream, index);
           // Reserve positions before delayed flushes so later tools stay after them.
@@ -5082,6 +5165,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           Effect.gen(function* () {
             const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
             if (context !== undefined) {
+              if (payload.delta.length > 0) {
+                recordCodexOutputActivity(context, yield* Clock.currentTimeMillis);
+              }
               yield* completeProviderRetry(context, yield* DateTime.now);
             }
             yield* agentMessageDeltas.append({
@@ -5124,6 +5210,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const context = yield* awaitActiveTurn(payload.turnId);
             if (context === undefined) {
               return;
+            }
+            if (payload.delta.length > 0) {
+              recordCodexOutputActivity(context, yield* Clock.currentTimeMillis);
             }
             yield* completeProviderRetry(context, yield* DateTime.now);
             yield* planDeltas.append({
@@ -5227,6 +5316,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         yield* client.handleServerNotification("thread/tokenUsage/updated", (payload) =>
           Effect.gen(function* () {
+            const usedTokens = Math.max(0, payload.tokenUsage.last.totalTokens);
+            latestUsedTokensByThread.set(payload.threadId, usedTokens);
             accumulateCodexTurnTokenUsage(
               usageStateForThread(payload.threadId),
               payload.turnId,
@@ -5235,6 +5326,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const context = yield* awaitActiveTurn(payload.turnId);
             if (context === undefined) {
               return;
+            }
+            context.telemetry.stepCount += 1;
+            if (context.runningCompactionItemIds.size > 0) {
+              context.telemetry.compactionAfterTokens = usedTokens;
             }
             const now = yield* DateTime.now;
             yield* emitProviderEvent({
@@ -5528,8 +5623,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             nativeItemId,
             updatedAt,
           );
-          if (status === "running") context.runningCompactionItemIds.add(nativeItemId);
-          else context.runningCompactionItemIds.delete(nativeItemId);
+          if (status === "running") {
+            context.runningCompactionItemIds.add(nativeItemId);
+            const nativeThreadId = context.providerThread.nativeThreadRef?.nativeId;
+            if (nativeThreadId != null) {
+              context.telemetry.compactionBeforeTokens =
+                latestUsedTokensByThread.get(nativeThreadId);
+              context.telemetry.compactionAfterTokens = undefined;
+            }
+          } else {
+            context.runningCompactionItemIds.delete(nativeItemId);
+          }
+          const beforeTokenCount = context.telemetry.compactionBeforeTokens;
+          const afterTokenCount =
+            status === "completed" ? context.telemetry.compactionAfterTokens : undefined;
           yield* emitProviderEvent({
             type: "turn_item.updated",
             driver: CODEX_PROVIDER,
@@ -5557,6 +5664,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     : status === "failed"
                       ? "Context compaction failed"
                       : "Context compaction stopped",
+              ...(beforeTokenCount !== undefined ? { beforeTokenCount } : {}),
+              ...(afterTokenCount !== undefined ? { afterTokenCount } : {}),
               startedAt,
               completedAt: status === "running" ? null : updatedAt,
               updatedAt,
@@ -5638,6 +5747,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 payload.item.id,
                 DateTime.makeUnsafe(payload.startedAtMs),
               );
+            }
+
+            if (CODEX_TOOL_ITEM_TYPES.has(payload.item.type)) {
+              const startMs = payload.startedAtMs;
+              flushCodexStepDecode(context, startMs);
+              context.telemetry.toolUses += 1;
+              if (context.telemetry.toolActiveCount === 0) {
+                context.telemetry.toolSpanStartedAtMs = startMs;
+              }
+              context.telemetry.toolActiveCount += 1;
+            } else if (
+              payload.item.type === "agentMessage" ||
+              payload.item.type === "plan" ||
+              payload.item.type === "reasoning"
+            ) {
+              recordCodexOutputActivity(context, payload.startedAtMs);
             }
 
             if (payload.item.type === "fileChange") {
@@ -5777,6 +5902,30 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               return;
             }
             const { context, settled } = resolved;
+
+            if (payload.item.type === "userMessage") {
+              if (context.telemetry.ttftMs === undefined && payload.completedAtMs > 0) {
+                context.telemetry.turnStartedAtMs = payload.completedAtMs;
+              }
+            } else if (CODEX_TOOL_ITEM_TYPES.has(payload.item.type)) {
+              const telemetry = context.telemetry;
+              if (telemetry.toolActiveCount > 0) {
+                telemetry.toolActiveCount -= 1;
+                if (telemetry.toolActiveCount === 0 && telemetry.toolSpanStartedAtMs !== null) {
+                  telemetry.toolDurationMs += Math.max(
+                    0,
+                    payload.completedAtMs - telemetry.toolSpanStartedAtMs,
+                  );
+                  telemetry.toolSpanStartedAtMs = null;
+                }
+              }
+            } else if (
+              payload.item.type === "agentMessage" ||
+              payload.item.type === "plan" ||
+              payload.item.type === "reasoning"
+            ) {
+              recordCodexOutputActivity(context, payload.completedAtMs);
+            }
 
             if (payload.item.type === "reasoning") {
               yield* completeReasoning(payload.turnId, payload.item);
@@ -7000,6 +7149,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           readonly nativeTurnId: string;
           readonly status: OrchestrationV2ProviderTurn["status"];
           readonly completedAt: DateTime.Utc;
+          readonly turnDurationMs?: number;
           readonly failureMessage?: string;
           readonly failureErrorInfo?: CodexErrorInfo;
           readonly continueRun?: boolean;
@@ -7101,6 +7251,45 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 (goalsByNativeThread.get(nativeThreadId)?.status === "active" ||
                   (activation !== undefined && !activation.stopped));
               const executedModel = reportedTurnModel(nativeThreadId ?? "", input.nativeTurnId);
+              const terminalNowMs = yield* Clock.currentTimeMillis;
+              flushCodexStepDecode(input.context, terminalNowMs);
+              const telemetry = input.context.telemetry;
+              if (telemetry.toolSpanStartedAtMs !== null) {
+                telemetry.toolDurationMs += Math.max(
+                  0,
+                  terminalNowMs - telemetry.toolSpanStartedAtMs,
+                );
+                telemetry.toolSpanStartedAtMs = null;
+                telemetry.toolActiveCount = 0;
+              }
+              const nativeWallMs =
+                input.turnDurationMs !== undefined &&
+                Number.isFinite(input.turnDurationMs) &&
+                input.turnDurationMs >= 0
+                  ? Math.round(input.turnDurationMs)
+                  : undefined;
+              const wallDurationMs =
+                nativeWallMs ?? Math.max(0, Math.round(terminalNowMs - telemetry.turnStartedAtMs));
+              const decodeDurationMs = Math.round(telemetry.decodeDurationMs);
+              const toolDurationMs = Math.round(telemetry.toolDurationMs);
+              const terminalTiming: TurnTimingMetrics | undefined =
+                wallDurationMs > 0 || telemetry.ttftMs !== undefined || decodeDurationMs > 0
+                  ? {
+                      ...(wallDurationMs > 0 ? { wallDurationMs } : {}),
+                      ...(telemetry.ttftMs !== undefined
+                        ? { ttftMs: telemetry.ttftMs, ttftSource: "adapter_clock" as const }
+                        : {}),
+                      ...(decodeDurationMs > 0
+                        ? { decodeDurationMs, decodeSource: "adapter_clock" as const }
+                        : {}),
+                      ...(toolDurationMs > 0 ? { toolDurationMs } : {}),
+                      ...(telemetry.stepCount > 0 ? { stepCount: telemetry.stepCount } : {}),
+                    }
+                  : undefined;
+              const speedTier = resolveCodexSpeedTier(
+                input.context.appliedServiceTier ??
+                  getCodexServiceTierOptionValue(input.context.input.modelSelection),
+              );
               const completedTurn: OrchestrationV2ProviderTurn = {
                 id: input.context.providerTurnId,
                 providerThreadId: input.context.providerThread.id,
@@ -7116,6 +7305,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 status: input.status,
                 startedAt: input.context.startedAt,
                 completedAt: input.completedAt,
+                ...(terminalTiming === undefined ? {} : { timing: terminalTiming }),
                 turnTokenUsage: completeCodexTurnTokenUsage(
                   usageStateForThread(
                     input.context.providerThread.nativeThreadRef?.nativeId ??
@@ -7124,6 +7314,10 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   input.nativeTurnId,
                   input.status === "completed",
                   executedModel,
+                  {
+                    ...(speedTier === undefined ? {} : { speedTier }),
+                    toolUses: telemetry.toolUses,
+                  },
                 ),
                 ...(executedModel === undefined ? {} : { model: executedModel }),
               };
@@ -7582,6 +7776,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               nativeTurnId: payload.turn.id,
               status,
               completedAt: codexTimestamp(payload.turn.completedAt),
+              ...(payload.turn.durationMs != null
+                ? { turnDurationMs: payload.turn.durationMs }
+                : {}),
               ...(payload.turn.error?.message === undefined
                 ? {}
                 : {
@@ -7620,6 +7817,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             rootNodeId: turnInput.rootNodeId,
             subagent: null,
             startedAt: now,
+            telemetry: makeCodexTurnTelemetryTracker(now),
             itemPositions: new Map(),
             fileChangeKindsByItem: new Map(),
             messagePhases: new Map(),
@@ -9188,6 +9386,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 Effect.andThen(revertCodexThread(client, threadId, numTurns)),
               );
               turnTokenUsageByThread.delete(threadId);
+              latestUsedTokensByThread.delete(threadId);
               return {
                 providerThread: {
                   ...threadInput.providerThread,

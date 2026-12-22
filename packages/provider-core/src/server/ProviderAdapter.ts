@@ -1,4 +1,4 @@
-import type { OrchestrationV2HistoricalMessage } from "@t3tools/contracts";
+import type { ContextBreakdown, OrchestrationV2HistoricalMessage } from "@t3tools/contracts";
 import {
   ChatAttachment,
   CheckpointId,
@@ -740,6 +740,10 @@ export interface ProviderAdapterV2SessionRuntime {
     modelSelection: ModelSelection,
     cwd?: string | null,
   ) => number | undefined;
+  /** On-demand category breakdown of what fills the thread's context window (e.g. Claude `getContextUsage`). */
+  readonly getContextBreakdown?: (input: {
+    readonly providerThread: OrchestrationV2ProviderThread;
+  }) => Effect.Effect<ContextBreakdown | null, ProviderAdapterV2Error>;
   readonly canReuseContextUsage?: (previous: ModelSelection, next: ModelSelection) => boolean;
   /** Excludes turn-scoped options from native thread load matching. */
   readonly normalizeThreadLoadModelSelection?: (selection: ModelSelection) => ModelSelection;

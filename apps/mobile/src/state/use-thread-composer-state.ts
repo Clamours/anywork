@@ -5,7 +5,16 @@ import * as Dialog from "../components/ui/Dialog";
 import { AuthFilesystemReadScope, AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import { readEnvironmentScope, useEnvironmentScope } from "./session";
 import { useAtomValue } from "@effect/atom-react";
-import { compactBeforeSendTokens } from "@t3tools/client-runtime/state/context-window";
+import {
+  compactBeforeSendTokens,
+  deriveLatestContextWindowSnapshot,
+  keptProviderTurns,
+  latestProviderTurnTokenUsage,
+} from "@t3tools/client-runtime/state/context-window";
+import {
+  deriveThreadSessionTotals,
+  deriveTurnTelemetryByRunId,
+} from "@t3tools/client-runtime/state/thread-telemetry";
 import { threadRuntimeIsActive } from "@t3tools/client-runtime/state/shell";
 import { threadSteersDuringCompaction } from "@t3tools/client-runtime/state/thread-workflows";
 import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
@@ -482,6 +491,43 @@ export function useThreadComposerState(input: {
   const providerSubagentStatus = selectedThreadProjection
     ? deriveProviderSubagentStatus(selectedThreadProjection.projection)
     : null;
+
+  const activeProviderThread =
+    selectedThreadProjection?.projection.providerThreads.find(
+      (thread) => thread.id === selectedThreadProjection.projection.thread.activeProviderThreadId,
+    ) ?? null;
+  const activeKeptProviderTurns = selectedThreadProjection
+    ? keptProviderTurns(selectedThreadProjection.projection)
+    : [];
+  const latestLiveTokenUsage = latestProviderTurnTokenUsage(
+    activeKeptProviderTurns,
+    selectedThreadProjection?.projection,
+    activeProviderThread,
+  );
+  const contextWindow = selectedThreadProjection
+    ? deriveLatestContextWindowSnapshot(
+        selectedThreadVisibleTurnItems,
+        latestLiveTokenUsage,
+        activeProviderThread,
+      )
+    : null;
+  const sessionTotals = selectedThreadProjection
+    ? deriveThreadSessionTotals(
+        selectedThreadProjection.projection,
+        activeProviderThread?.id ?? null,
+      )
+    : null;
+  const turnTelemetryByRunId = selectedThreadProjection
+    ? deriveTurnTelemetryByRunId(selectedThreadProjection.projection)
+    : undefined;
+  let activeTurnLiveTelemetry = null;
+  for (let i = activeKeptProviderTurns.length - 1; i >= 0; i -= 1) {
+    const turn = activeKeptProviderTurns[i];
+    if (turn && turn.status === "running" && turn.liveTelemetry !== undefined) {
+      activeTurnLiveTelemetry = turn.liveTelemetry;
+      break;
+    }
+  }
 
   const activeThreadBusy = threadRuntimeIsActive(selectedThreadRuntime);
   const resumeCompactionTokens = (selection: ModelSelection | null, text: string, now: string) =>
@@ -1090,6 +1136,11 @@ export function useThreadComposerState(input: {
     ),
     providerSubagentStatus,
     isCompacting,
+    activeProviderThreadId: activeProviderThread?.id ?? null,
+    contextWindow,
+    sessionTotals,
+    turnTelemetryByRunId,
+    activeTurnLiveTelemetry,
     compactBeforeSend:
       compactTokens === null || selectedThreadKey === null
         ? null

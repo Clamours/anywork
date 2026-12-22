@@ -18,6 +18,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import { KiroSettings } from "../settings.ts";
 import { buildKiroAcpSpawnInput } from "./acpSupport.ts";
+import { extractKiroSessionUpdateTelemetry } from "./adapter.ts";
 import { KiroDriver } from "./driver.ts";
 import { kiroAuthFromWhoami } from "./status.ts";
 
@@ -77,6 +78,80 @@ describe("KiroDriver", () => {
       status: "authenticated",
       label: "Kiro account",
       email: "jane.doe@example.com",
+    });
+  });
+
+  it("extracts Kiro context breakdown and credit turn completion telemetry", () => {
+    const contextTelemetry = extractKiroSessionUpdateTelemetry(
+      {
+        sessionId: "kiro-1",
+        update: {
+          sessionUpdate: "session_info_update",
+          _meta: {
+            kiro: {
+              kind: "context_usage",
+              usagePercentage: 9.38,
+              breakdown: {
+                tools: {
+                  mcp: { tokens: 0, percent: 0 },
+                  builtin: { tokens: 5_481, percent: 0.5 },
+                },
+                memory: { tokens: 0, percent: 0 },
+                kiroResponses: { tokens: 64, percent: 1.1 },
+                yourPrompts: { tokens: 473, percent: 7.8 },
+                sessionFiles: { tokens: 0, percent: 0, items: [] },
+              },
+            },
+          },
+        },
+      },
+      "2026-12-22T00:00:00.000Z",
+    );
+    assert.deepEqual(contextTelemetry, {
+      contextUsage: {
+        usedTokens: 6_018,
+        usagePercentage: 9.38,
+        contextBreakdown: {
+          source: "provider_estimated",
+          totalTokens: 6_018,
+          entries: [
+            { category: "system_tools", label: "Built-in tools", tokens: 5_481, percent: 0.5 },
+            {
+              category: "assistant_messages",
+              label: "Assistant messages",
+              tokens: 64,
+              percent: 1.1,
+            },
+            { category: "user_messages", label: "User prompts", tokens: 473, percent: 7.8 },
+          ],
+          capturedAt: "2026-12-22T00:00:00.000Z",
+        },
+      },
+    });
+
+    const completionTelemetry = extractKiroSessionUpdateTelemetry({
+      sessionId: "kiro-1",
+      update: {
+        sessionUpdate: "session_info_update",
+        _meta: {
+          kiro: {
+            kind: "turn_completion",
+            elapsedTime: 4_250,
+            requestIds: ["req-1", "req-2"],
+            promptTurnSummaries: [
+              { usage: 0.12, usedTools: ["fs_read", "execute_bash"] },
+              { usage: 0.09, usedTools: ["fs_write"] },
+            ],
+          },
+        },
+      },
+    });
+    assert.deepEqual(completionTelemetry, {
+      timing: { wallDurationMs: 4_250, stepCount: 2 },
+      turnUsage: {
+        cost: { amount: 0.21, currency: "credits", source: "provider_reported" },
+        toolUses: 3,
+      },
     });
   });
 });

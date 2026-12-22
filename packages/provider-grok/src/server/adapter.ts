@@ -49,6 +49,8 @@ import {
   xAiBackgroundShellTaskId,
   isXAiPersistentMonitor,
   extractXAiExitPlanMarkdown,
+  extractXAiPromptResponseTelemetry,
+  extractXAiSessionUpdateTelemetry,
   registerXAiSubagentFinished,
   makeXAiAskUserQuestionCancelledResponse,
   makeXAiAskUserQuestionResponse,
@@ -178,6 +180,7 @@ export interface GrokAdapterV2Options {
 
 const registerGrokAcpExtensions: NonNullable<AcpAdapterV2Flavor["registerExtensions"]> = ({
   runtime,
+  reportTurnTelemetry,
   requestUserInput,
   applyBackgroundTaskMutation,
   finishSubagent,
@@ -185,7 +188,7 @@ const registerGrokAcpExtensions: NonNullable<AcpAdapterV2Flavor["registerExtensi
   lastProposedPlanMarkdown,
 }) =>
   registerXAiBackgroundTaskTracking(runtime, applyBackgroundTaskMutation).pipe(
-    Effect.andThen(registerXAiSubagentFinished(runtime, finishSubagent)),
+    Effect.andThen(registerXAiSubagentFinished(runtime, finishSubagent, reportTurnTelemetry)),
     Effect.andThen(registerGrokAskUserQuestionExtensions({ runtime, requestUserInput })),
     Effect.andThen(
       registerGrokExitPlanModeExtensions({
@@ -430,6 +433,8 @@ export function makeGrokAcpAdapterFlavor(
           : { class: "provider_error" }),
       }),
     registerExtensions: registerGrokAcpExtensions,
+    onSessionUpdateTelemetry: extractXAiSessionUpdateTelemetry,
+    onPromptResponseTelemetry: extractXAiPromptResponseTelemetry,
     extractSubagentUpdate: extractXAiAcpSubagentUpdate,
     extractSubagentEndNotice: extractXAiAcpSubagentEndNotice,
     normalizeToolCall: normalizeXAiAcpToolCallState,

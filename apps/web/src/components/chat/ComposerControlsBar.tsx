@@ -16,10 +16,15 @@ import {
   type ModelSelection,
   type ProviderDriverKind,
   type ProviderInstanceId,
+  type ProviderThreadId,
   type RuntimeMode,
   type ServerProvider,
+  type ThreadId,
 } from "@t3tools/contracts";
+import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
+import type { ThreadSessionTotals } from "@t3tools/client-runtime/state/thread-telemetry";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
+import { ComposerContextRing } from "./ComposerContextRing";
 import { cn } from "~/lib/utils";
 import { resolveComposerTraitsInput } from "./composerProviderState";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
@@ -87,6 +92,12 @@ export function ComposerControlsBar(props: {
   onModelPickerOpenChange: (open: boolean) => void;
   modelPickerIconClassName: string | undefined;
   getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
+  activeThreadId: ThreadId | null;
+  activeProviderThreadId: ProviderThreadId | null;
+  contextWindow: ContextWindowSnapshot | null;
+  sessionTotals: ThreadSessionTotals | null;
+  canCompactContext: boolean;
+  onCompactContext: () => void;
 }) {
   const {
     environmentId,
@@ -266,6 +277,16 @@ export function ComposerControlsBar(props: {
   ) : (
     <>
       {composerModelPicker}
+      <ComposerContextRing
+        environmentId={environmentId}
+        threadId={props.activeThreadId}
+        providerThreadId={props.activeProviderThreadId}
+        contextWindow={props.contextWindow}
+        sessionTotals={props.sessionTotals}
+        size={controlSize}
+        canCompact={props.canCompactContext}
+        onCompactContext={props.onCompactContext}
+      />
 
       <>
         {restingBlockDefs.map((def, index) => {

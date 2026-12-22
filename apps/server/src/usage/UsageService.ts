@@ -3,6 +3,7 @@ import {
   ProviderInstanceId,
   USAGE_CONTRACT_VERSION,
   type ServerSettings as ServerSettingsValue,
+  type TurnTokenUsage,
   type UsageProviderKind,
   type UsageSource,
   type UsagePricing,
@@ -46,6 +47,11 @@ import {
   parseRateTable,
   type RateTable,
 } from "./usagePricing.ts";
+import {
+  priceTurnTokenUsageWithTable,
+  TurnCostPricer,
+  type TurnCostPricingInput,
+} from "./turnCostPricing.ts";
 import {
   DESKTOP_HOST_SCOPE_ENV,
   listTranscriptFiles,
@@ -161,6 +167,7 @@ export class UsageService extends Context.Service<
   {
     readonly readSummary: (input: UsageSummaryInput) => Effect.Effect<UsageSummary, UsageReadError>;
     readonly refreshRates: Effect.Effect<UsagePricing>;
+    readonly priceTurnTokenUsage: (input: TurnCostPricingInput) => Effect.Effect<TurnTokenUsage>;
   }
 >()("t3/usage/UsageService") {}
 
@@ -1252,7 +1259,36 @@ export const make = Effect.gen(function* () {
     return yield* Deferred.await(deferred);
   });
 
-  return { readSummary, refreshRates, awaitPersisted } as const;
+  const priceTurnTokenUsage = Effect.fn("UsageService.priceTurnTokenUsage")(function* (
+    input: TurnCostPricingInput,
+  ) {
+    if (input.usage.cost !== undefined || input.usage.usageStatus === "unavailable") {
+      return input.usage;
+    }
+    yield* loadSavedRates;
+    if (rates.size === 0) {
+      // Warm LiteLLM pricing in the background without blocking turn settlement.
+      yield* ensureRates(false).pipe(Effect.ignoreCause, Effect.forkDetach);
+    }
+    const settings = yield* readSettings.pipe(Effect.orElseSucceed(() => null));
+    const overrides =
+      settings === null ? undefined : createOverrideRateTable(settings.usagePriceOverrides);
+    return priceTurnTokenUsageWithTable({
+      usage: input.usage,
+      model: input.model,
+      table: rates,
+      ...(overrides === undefined ? {} : { overrides }),
+    });
+  });
+
+  return { readSummary, refreshRates, awaitPersisted, priceTurnTokenUsage } as const;
 });
 
 export const layer = Layer.effect(UsageService, make);
+
+export const layerTurnCostPricer = Layer.effect(
+  TurnCostPricer,
+  Effect.map(UsageService, (usage) => ({
+    priceTurn: (input) => usage.priceTurnTokenUsage(input),
+  })),
+);

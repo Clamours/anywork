@@ -374,7 +374,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/appearance",
     searchTerms: [
       msg(
-        "customize show hide panel card environment editor scripts branch pull request git changes servers automations lineage usage limits 5 hour weekly quota tokens context window",
+        "customize show hide panel card environment editor scripts branch pull request git changes servers automations lineage usage limits 5 hour weekly quota",
       ),
     ],
   },
@@ -383,6 +383,16 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Effort display"),
     to: "/settings/appearance",
     searchTerms: [msg("reasoning effort thinking bars graph word label level composer")],
+  },
+  {
+    id: "turn-telemetry-display",
+    title: msg("Response stats"),
+    to: "/settings/appearance",
+    searchTerms: [
+      msg(
+        "speed tok/s tokens per second ttft latency duration cost cache hit rate telemetry hover",
+      ),
+    ],
   },
   {
     id: "math-rendering",

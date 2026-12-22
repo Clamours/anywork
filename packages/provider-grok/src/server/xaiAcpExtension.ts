@@ -1,4 +1,10 @@
-import type { ProviderUserInputAnswers, UserInputQuestion } from "@t3tools/contracts";
+import type {
+  ProviderUserInputAnswers,
+  TurnCostSummary,
+  TurnModelUsageEntry,
+  UserInputQuestion,
+} from "@t3tools/contracts";
+import type { AcpTurnTelemetryUpdate } from "@t3tools/provider-acp/server/adapter";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -19,6 +25,10 @@ const XAiPromptCompleteNotification = Schema.Struct({
   promptId: Schema.optional(Schema.String),
   stopReason: Schema.optional(Schema.String),
   agentResult: Schema.optional(Schema.NullOr(Schema.Unknown)),
+  elapsedMs: Schema.optional(Schema.Finite),
+  usage: Schema.optional(Schema.Unknown),
+  modelUsage: Schema.optional(Schema.Unknown),
+  usageIsIncomplete: Schema.optional(Schema.Boolean),
 });
 
 type XAiPromptCompleteNotification = typeof XAiPromptCompleteNotification.Type;
@@ -36,6 +46,18 @@ const XAiSessionUpdateNotification = Schema.Struct({
     status: Schema.optional(Schema.String),
     output: Schema.optional(Schema.NullOr(Schema.String)),
     error: Schema.optional(Schema.NullOr(Schema.String)),
+    elapsed_ms: Schema.optional(Schema.Finite),
+    elapsedMs: Schema.optional(Schema.Finite),
+    usage: Schema.optional(Schema.Unknown),
+    model_usage: Schema.optional(Schema.Unknown),
+    modelUsage: Schema.optional(Schema.Unknown),
+    usage_is_incomplete: Schema.optional(Schema.Boolean),
+    usageIsIncomplete: Schema.optional(Schema.Boolean),
+    input_tokens: Schema.optional(Schema.Finite),
+    output_tokens: Schema.optional(Schema.Finite),
+    cache_read_input_tokens: Schema.optional(Schema.Finite),
+    cache_creation_input_tokens: Schema.optional(Schema.Finite),
+    reasoning_tokens: Schema.optional(Schema.Finite),
   }),
   _meta: Schema.optional(Schema.Unknown),
 });
@@ -65,11 +87,18 @@ export function xAiPromptCompleteFromSessionUpdate(
     return null;
   }
   const stopReason = nonEmptyString(update.stop_reason) ?? nonEmptyString(update.stopReason);
+  const elapsedMs = update.elapsed_ms ?? update.elapsedMs;
+  const modelUsage = update.model_usage ?? update.modelUsage;
+  const usageIsIncomplete = update.usage_is_incomplete ?? update.usageIsIncomplete;
   return {
     sessionId: notification.sessionId,
     promptId,
     ...(stopReason === undefined ? {} : { stopReason }),
     ...(update.agent_result === undefined ? {} : { agentResult: update.agent_result }),
+    ...(elapsedMs === undefined ? {} : { elapsedMs }),
+    ...(update.usage === undefined ? {} : { usage: update.usage }),
+    ...(modelUsage === undefined ? {} : { modelUsage }),
+    ...(usageIsIncomplete === undefined ? {} : { usageIsIncomplete }),
   };
 }
 
@@ -505,16 +534,267 @@ export function xAiSubagentFinishedNotice(
   };
 }
 
+function finiteNonNegativeInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0
+    ? Math.round(value)
+    : undefined;
+}
+
+function finiteNonNegativeNum(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function xAiResponseCompletedTelemetry(
+  notification: XAiSessionUpdateNotification,
+): AcpTurnTelemetryUpdate | null {
+  const update = notification.update;
+  if (update.sessionUpdate !== "response_completed") return null;
+  // Grok response_completed input_tokens is UNCACHED; add cache read + creation for inclusive input.
+  const uncachedInput = finiteNonNegativeInt(update.input_tokens);
+  const cacheRead = finiteNonNegativeInt(update.cache_read_input_tokens) ?? 0;
+  const cacheWrite = finiteNonNegativeInt(update.cache_creation_input_tokens) ?? 0;
+  const outputTokens = finiteNonNegativeInt(update.output_tokens);
+  const reasoningTokens = finiteNonNegativeInt(update.reasoning_tokens);
+  if (uncachedInput === undefined && outputTokens === undefined) return null;
+  const inputTokens = (uncachedInput ?? 0) + cacheRead + cacheWrite;
+  const usedTokens = inputTokens + (outputTokens ?? 0);
+  return {
+    contextUsage: {
+      usedTokens,
+      inputTokens,
+      ...(cacheRead > 0 ? { cachedInputTokens: cacheRead } : {}),
+      ...(cacheWrite > 0 ? { cacheCreationTokens: cacheWrite } : {}),
+      ...(outputTokens !== undefined ? { outputTokens } : {}),
+      ...(reasoningTokens !== undefined && outputTokens !== undefined
+        ? { reasoningOutputTokens: Math.min(outputTokens, reasoningTokens) }
+        : {}),
+    },
+  };
+}
+
+export function extractXAiSessionUpdateTelemetry(
+  notification: EffectAcpSchema.SessionNotification,
+  context: { readonly modelContextWindow: number | undefined },
+): AcpTurnTelemetryUpdate | undefined {
+  const meta = unknownRecord(notification._meta);
+  if (meta === undefined) return undefined;
+  const totalTokens = finiteNonNegativeInt(meta.totalTokens ?? meta.total_tokens);
+  const chunkId = finiteNonNegativeInt(meta.chunkId ?? meta.chunk_id);
+  const streamStartMs = finiteNonNegativeNum(meta.streamStartMs ?? meta.stream_start_ms);
+  const agentTimestampMs = finiteNonNegativeNum(meta.agentTimestampMs ?? meta.agent_timestamp_ms);
+  const contextUsage =
+    totalTokens !== undefined && totalTokens > 0
+      ? {
+          usedTokens: totalTokens,
+          ...(context.modelContextWindow !== undefined
+            ? { maxTokens: context.modelContextWindow }
+            : {}),
+        }
+      : undefined;
+  const ttftMs =
+    chunkId === 1 &&
+    streamStartMs !== undefined &&
+    agentTimestampMs !== undefined &&
+    agentTimestampMs >= streamStartMs
+      ? Math.round(agentTimestampMs - streamStartMs)
+      : undefined;
+  const liveTelemetry =
+    chunkId !== undefined && chunkId > 0 && streamStartMs !== undefined
+      ? {
+          streamingStartedAtMs: Math.round(streamStartMs),
+          liveOutputTokens: chunkId,
+          basis: "chunk_count" as const,
+        }
+      : undefined;
+  if (contextUsage === undefined && ttftMs === undefined && liveTelemetry === undefined) {
+    return undefined;
+  }
+  return {
+    ...(contextUsage !== undefined ? { contextUsage } : {}),
+    ...(ttftMs !== undefined ? { timing: { ttftMs, ttftSource: "provider_native" as const } } : {}),
+    ...(liveTelemetry !== undefined ? { liveTelemetry } : {}),
+  };
+}
+
+export function extractXAiPromptResponseTelemetry(
+  response: EffectAcpSchema.PromptResponse,
+  context: { readonly modelContextWindow: number | undefined },
+): AcpTurnTelemetryUpdate | undefined {
+  const meta = unknownRecord(response._meta);
+  if (meta === undefined) return undefined;
+  const elapsedMs = finiteNonNegativeInt(meta.elapsed_ms ?? meta.elapsedMs);
+  const usageRecord = unknownRecord(meta.usage);
+  const modelUsageRecord = unknownRecord(meta.modelUsage ?? meta.model_usage);
+  const usageIncomplete =
+    meta.usageIsIncomplete === true ||
+    meta.usage_is_incomplete === true ||
+    usageRecord?.usageIsIncomplete === true ||
+    usageRecord?.usage_is_incomplete === true;
+
+  const apiDurationMs = finiteNonNegativeInt(
+    usageRecord?.apiDurationMs ?? usageRecord?.api_duration_ms,
+  );
+  const modelCalls = finiteNonNegativeInt(usageRecord?.modelCalls ?? usageRecord?.model_calls);
+  // Grok turn_completed / PromptResponse._meta.usage.inputTokens is INCLUSIVE of cache reads/writes.
+  const inputTokens = finiteNonNegativeInt(usageRecord?.inputTokens ?? usageRecord?.input_tokens);
+  const outputTokens = finiteNonNegativeInt(
+    usageRecord?.outputTokens ?? usageRecord?.output_tokens,
+  );
+  const cachedReadTokens = finiteNonNegativeInt(
+    usageRecord?.cachedReadTokens ??
+      usageRecord?.cached_read_tokens ??
+      usageRecord?.cachedInputTokens,
+  );
+  const cacheCreationTokens = finiteNonNegativeInt(
+    usageRecord?.cacheCreationTokens ?? usageRecord?.cache_creation_tokens,
+  );
+  const reasoningTokens = finiteNonNegativeInt(
+    usageRecord?.reasoningTokens ?? usageRecord?.reasoning_tokens,
+  );
+  const costTicks = finiteNonNegativeNum(
+    usageRecord?.costUsdTicks ?? usageRecord?.cost_usd_ticks ?? meta.costUsdTicks,
+  );
+  const costUsd =
+    costTicks !== undefined
+      ? costTicks / 1e10
+      : finiteNonNegativeNum(usageRecord?.costUsd ?? usageRecord?.cost_usd);
+  const cost: TurnCostSummary | undefined =
+    costUsd !== undefined && costUsd > 0
+      ? {
+          amount: costUsd,
+          currency: "USD",
+          source: "provider_reported",
+          ...(usageIncomplete ? { partial: true } : {}),
+        }
+      : undefined;
+
+  const modelBreakdown: TurnModelUsageEntry[] = [];
+  const models: string[] = [];
+  if (modelUsageRecord !== undefined) {
+    for (const [model, rawEntry] of Object.entries(modelUsageRecord)) {
+      const entry = unknownRecord(rawEntry);
+      if (entry === undefined) continue;
+      models.push(model);
+      const entryIn = finiteNonNegativeInt(entry.inputTokens ?? entry.input_tokens) ?? 0;
+      const entryOut = finiteNonNegativeInt(entry.outputTokens ?? entry.output_tokens) ?? 0;
+      const entryCached = finiteNonNegativeInt(entry.cachedReadTokens ?? entry.cached_read_tokens);
+      const entryCacheWrite = finiteNonNegativeInt(
+        entry.cacheCreationTokens ?? entry.cache_creation_tokens,
+      );
+      const entryReasoning = finiteNonNegativeInt(entry.reasoningTokens ?? entry.reasoning_tokens);
+      const entryTicks = finiteNonNegativeNum(entry.costUsdTicks ?? entry.cost_usd_ticks);
+      const entryCost =
+        entryTicks !== undefined
+          ? entryTicks / 1e10
+          : finiteNonNegativeNum(entry.costUsd ?? entry.cost_usd);
+      if (entryIn > 0 || entryOut > 0 || (entryCost ?? 0) > 0) {
+        modelBreakdown.push({
+          model,
+          inputTokens: entryIn,
+          outputTokens: entryOut,
+          ...(entryCached !== undefined && entryCached > 0
+            ? { cachedInputTokens: entryCached }
+            : {}),
+          ...(entryCacheWrite !== undefined && entryCacheWrite > 0
+            ? { cacheCreationTokens: entryCacheWrite }
+            : {}),
+          ...(entryReasoning !== undefined && entryReasoning > 0
+            ? { reasoningTokens: Math.min(entryOut, entryReasoning) }
+            : {}),
+          ...(entryCost !== undefined ? { costUsd: entryCost } : {}),
+        });
+      }
+    }
+  }
+
+  const timing =
+    elapsedMs !== undefined || apiDurationMs !== undefined || modelCalls !== undefined
+      ? {
+          ...(elapsedMs !== undefined ? { wallDurationMs: elapsedMs } : {}),
+          ...(apiDurationMs !== undefined ? { llmDurationMs: apiDurationMs } : {}),
+          ...(modelCalls !== undefined && modelCalls > 0 ? { stepCount: modelCalls } : {}),
+        }
+      : undefined;
+
+  const turnUsage =
+    inputTokens !== undefined && outputTokens !== undefined
+      ? {
+          usageStatus: usageIncomplete ? ("partial" as const) : ("complete" as const),
+          inputTokens,
+          outputTokens,
+          ...(cachedReadTokens !== undefined
+            ? { cachedInputTokens: Math.min(inputTokens, cachedReadTokens) }
+            : {}),
+          ...(cacheCreationTokens !== undefined
+            ? {
+                cacheCreationTokens: Math.min(
+                  Math.max(0, inputTokens - (cachedReadTokens ?? 0)),
+                  cacheCreationTokens,
+                ),
+              }
+            : {}),
+          ...(reasoningTokens !== undefined
+            ? { reasoningTokens: Math.min(outputTokens, reasoningTokens) }
+            : {}),
+          ...(cost !== undefined ? { cost } : {}),
+          ...(models.length > 0 ? { models } : {}),
+          ...(modelBreakdown.length > 0 ? { modelBreakdown } : {}),
+        }
+      : cost !== undefined || models.length > 0
+        ? {
+            ...(cost !== undefined ? { cost } : {}),
+            ...(models.length > 0 ? { models } : {}),
+            ...(modelBreakdown.length > 0 ? { modelBreakdown } : {}),
+          }
+        : undefined;
+
+  const contextUsage =
+    context.modelContextWindow !== undefined &&
+    (inputTokens !== undefined || outputTokens !== undefined)
+      ? {
+          maxTokens: context.modelContextWindow,
+          ...(inputTokens !== undefined ? { inputTokens } : {}),
+          ...(outputTokens !== undefined ? { outputTokens } : {}),
+          ...(cachedReadTokens !== undefined ? { cachedInputTokens: cachedReadTokens } : {}),
+          ...(cacheCreationTokens !== undefined ? { cacheCreationTokens } : {}),
+          ...(reasoningTokens !== undefined && outputTokens !== undefined
+            ? { reasoningOutputTokens: Math.min(outputTokens, reasoningTokens) }
+            : {}),
+        }
+      : undefined;
+
+  if (timing === undefined && turnUsage === undefined && contextUsage === undefined) {
+    return undefined;
+  }
+  return {
+    ...(contextUsage !== undefined ? { contextUsage } : {}),
+    ...(turnUsage !== undefined ? { turnUsage } : {}),
+    ...(timing !== undefined ? { timing } : {}),
+  };
+}
+
 export const registerXAiSubagentFinished = (
   runtime: Pick<AcpSessionRuntime.AcpSessionRuntime["Service"], "handleExtNotification">,
   finish: (notice: XAiSubagentFinishedNotice) => Effect.Effect<void>,
+  onTelemetry?: (notice: {
+    readonly sessionId: string;
+    readonly update: AcpTurnTelemetryUpdate;
+  }) => Effect.Effect<void>,
 ): Effect.Effect<void> =>
   Effect.forEach(
     xAiSessionNotificationMethods,
     (method) =>
       runtime.handleExtNotification(method, XAiSessionUpdateNotification, (notification) => {
         const notice = xAiSubagentFinishedNotice(notification);
-        return notice === null ? Effect.void : finish(notice);
+        const telemetry = onTelemetry ? xAiResponseCompletedTelemetry(notification) : null;
+        return Effect.gen(function* () {
+          if (telemetry !== null && onTelemetry !== undefined) {
+            yield* onTelemetry({ sessionId: notification.sessionId, update: telemetry });
+          }
+          if (notice !== null) {
+            yield* finish(notice);
+          }
+        });
       }),
     { discard: true },
   );
@@ -1312,6 +1592,18 @@ function promptResponseFromXAi(
   }
   if (notification.agentResult !== undefined) {
     meta.agentResult = notification.agentResult as Schema.Json;
+  }
+  if (notification.elapsedMs !== undefined) {
+    meta.elapsed_ms = notification.elapsedMs;
+  }
+  if (notification.usage !== undefined) {
+    meta.usage = notification.usage as Schema.Json;
+  }
+  if (notification.modelUsage !== undefined) {
+    meta.modelUsage = notification.modelUsage as Schema.Json;
+  }
+  if (notification.usageIsIncomplete !== undefined) {
+    meta.usageIsIncomplete = notification.usageIsIncomplete;
   }
   return {
     stopReason,

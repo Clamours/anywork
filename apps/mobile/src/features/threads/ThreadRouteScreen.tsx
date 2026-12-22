@@ -1100,6 +1100,11 @@ function ThreadRouteContent(
               : composer.activeWorkStartedAt
           }
           isCompacting={composer.isCompacting}
+          activeProviderThreadId={composer.activeProviderThreadId}
+          contextWindow={composer.contextWindow}
+          sessionTotals={composer.sessionTotals}
+          turnTelemetryByRunId={composer.turnTelemetryByRunId}
+          activeTurnLiveTelemetry={composer.activeTurnLiveTelemetry}
           compactBeforeSend={composer.compactBeforeSend}
           runlessWorkActive={composer.runlessWorkActive}
           extensionStatuses={composer.extensionStatuses}

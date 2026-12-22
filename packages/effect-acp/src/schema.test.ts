@@ -2,7 +2,14 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Schema from "effect/Schema";
 
 import * as V1 from "./_generated/schema-v1.gen.ts";
+import { CompatAgentRpcs } from "./rpc.ts";
 import * as V2 from "./schema.ts";
+
+const compatPromptSuccessSchema = CompatAgentRpcs.requests.get("session/prompt")?.successSchema;
+const decodeCompatPromptSuccess =
+  compatPromptSuccessSchema === undefined
+    ? undefined
+    : Schema.decodeUnknownSync(compatPromptSuccessSchema);
 
 describe("pinned ACP wire schemas", () => {
   it("validates known content variants without accepting malformed ones as future content", () => {
@@ -42,5 +49,31 @@ describe("pinned ACP wire schemas", () => {
     const isAvailableCommand2 = Schema.is(V2.AvailableCommand);
 
     expect(isAvailableCommand2({ ...command, input: { type: "text", hint: "Task" } })).toBe(true);
+  });
+
+  it("decodes fx-style lenient PromptResponse usage without totalTokens and preserves _meta", () => {
+    expect(decodeCompatPromptSuccess).toBeDefined();
+    const decoded = decodeCompatPromptSuccess!({
+      stopReason: "end_turn",
+      usage: {
+        inputTokens: 1200,
+        outputTokens: 350,
+        reasoningTokens: 80,
+        cacheReadTokens: 900,
+        cacheWriteTokens: 100,
+      },
+      _meta: { elapsedMs: 1234 },
+    });
+    expect(decoded).toEqual({
+      stopReason: "end_turn",
+      usage: {
+        inputTokens: 1200,
+        outputTokens: 350,
+        reasoningTokens: 80,
+        cacheReadTokens: 900,
+        cacheWriteTokens: 100,
+      },
+      _meta: { elapsedMs: 1234 },
+    });
   });
 });

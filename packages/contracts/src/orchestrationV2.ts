@@ -76,12 +76,16 @@ import {
 import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { OrchestrationProjectShell } from "./orchestrationProject.ts";
 import {
+  ContextBreakdown,
+  ContextPressureLevel,
+  ProviderTurnLiveTelemetry,
+  ThreadTokenUsageSnapshot,
+  TurnTimingMetrics,
   TurnTokenUsage,
   ToolActivitySurface,
   ToolActivityIcon,
   ToolActivitySource,
 } from "./providerRuntime.ts";
-import { ThreadTokenUsageSnapshot } from "./providerRuntime.ts";
 
 export const OrchestrationV2Actor = Schema.Literals(["user", "agent", "system"]);
 export type OrchestrationV2Actor = typeof OrchestrationV2Actor.Type;
@@ -226,13 +230,21 @@ export type OrchestrationV2ContextTransferResolution =
 export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
   usedTokens: NonNegativeInt,
   maxTokens: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  maxOutputTokens: Schema.optional(PositiveInt),
+  usagePercentage: Schema.optional(Schema.Number.check(Schema.isFinite())),
   inputTokens: Schema.optional(NonNegativeInt),
   cachedInputTokens: Schema.optional(NonNegativeInt),
+  cacheCreationTokens: Schema.optional(NonNegativeInt),
+  cacheCreation5mTokens: Schema.optional(NonNegativeInt),
+  cacheCreation1hTokens: Schema.optional(NonNegativeInt),
   outputTokens: Schema.optional(NonNegativeInt),
   reasoningOutputTokens: Schema.optional(NonNegativeInt),
   promptCacheTtlMs: Schema.optional(PositiveInt),
+  compactsAutomatically: Schema.optional(Schema.Boolean),
   autoCompactThreshold: Schema.optional(PositiveInt),
   promptCacheExpiresAt: Schema.optional(Schema.String),
+  pressure: Schema.optional(ContextPressureLevel),
+  contextBreakdown: Schema.optional(ContextBreakdown),
   updatedAt: Schema.String,
 });
 export type OrchestrationV2ProviderTurnTokenUsage =
@@ -1264,6 +1276,8 @@ export const OrchestrationV2ProviderTurn = Schema.Struct({
   completedAt: Schema.NullOr(Schema.DateTimeUtc),
   tokenUsage: Schema.optional(OrchestrationV2ProviderTurnTokenUsage),
   turnTokenUsage: Schema.optional(TurnTokenUsage),
+  timing: Schema.optional(TurnTimingMetrics),
+  liveTelemetry: Schema.optional(ProviderTurnLiveTelemetry),
   /** The model the provider reported running this turn's root agent, which can differ from the requested one. */
   model: Schema.optional(TrimmedNonEmptyString),
 });
@@ -3835,6 +3849,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getThreadContentChanges: "orchestration.getThreadContentChanges",
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
+  getContextBreakdown: "orchestration.getContextBreakdown",
   stopWorkflow: "orchestration.stopWorkflow",
   forceStopThread: "orchestration.forceStopThread",
   getTurnItem: "orchestration.getTurnItem",
@@ -4306,6 +4321,35 @@ export class OrchestrationV2GetNativeChildWorkError extends Schema.TaggedError<O
   }
 }
 
+export const OrchestrationV2GetContextBreakdownInput = Schema.Struct({
+  threadId: ThreadId,
+  providerThreadId: Schema.optional(ProviderThreadId),
+});
+export type OrchestrationV2GetContextBreakdownInput =
+  typeof OrchestrationV2GetContextBreakdownInput.Type;
+
+export const OrchestrationV2GetContextBreakdownResult = Schema.Struct({
+  supported: Schema.Boolean,
+  breakdown: Schema.NullOr(ContextBreakdown),
+  reason: Schema.optional(
+    Schema.Literals(["session_inactive", "provider_unsupported", "unavailable"]),
+  ),
+});
+export type OrchestrationV2GetContextBreakdownResult =
+  typeof OrchestrationV2GetContextBreakdownResult.Type;
+
+export class OrchestrationV2GetContextBreakdownError extends Schema.TaggedError<OrchestrationV2GetContextBreakdownError>()(
+  "OrchestrationV2GetContextBreakdownError",
+  {
+    threadId: ThreadId,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {
+  override get message(): string {
+    return "Failed to inspect the thread's context breakdown.";
+  }
+}
+
 const WORKFLOW_FILE_ERROR_MESSAGES = {
   "invalid-path": "Workflow files must be absolute paths with the expected extension.",
   "root-unavailable": "Workflow file root unavailable.",
@@ -4542,6 +4586,10 @@ export const OrchestrationV2RpcSchemas = {
   getNativeChildWork: {
     input: OrchestrationV2GetNativeChildWorkInput,
     output: OrchestrationV2GetNativeChildWorkResult,
+  },
+  getContextBreakdown: {
+    input: OrchestrationV2GetContextBreakdownInput,
+    output: OrchestrationV2GetContextBreakdownResult,
   },
   getTurnItem: {
     input: OrchestrationV2GetTurnItemInput,

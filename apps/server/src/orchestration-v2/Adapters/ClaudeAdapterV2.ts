@@ -31,6 +31,7 @@ import {
   claudeLedgerDelta,
   claudeModelLedger,
   claudeReportedContextWindows,
+  claudeReportedMaxOutputTokens,
   normalizeClaudeTurnTokenUsage,
   type ClaudeLedgerUsage,
   type ClaudeModelLedger,
@@ -60,6 +61,7 @@ import {
   type SpawnedProcess as ClaudeSpawnedProcess,
   type SDKAssistantMessage,
   type SDKAPIRetryMessage,
+  type SDKControlGetContextUsageResponse,
   type SDKMessage,
   type SDKRateLimitInfo,
   type SDKResultMessage,
@@ -94,6 +96,10 @@ import {
 } from "@t3tools/shared/claudeCompaction";
 import {
   type ChatAttachment,
+  type ContextBreakdown,
+  type ContextBreakdownCategory,
+  type ContextBreakdownEntry,
+  type ContextBreakdownItem,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ClaudeSettings,
   TrimmedNonEmptyString,
@@ -128,10 +134,12 @@ import {
   ProviderDriverKind,
   type ProviderInstanceId,
   type ProviderRequestKind,
+  type ProviderTurnLiveTelemetry,
   type ProviderUserInputAnswers,
   type ProviderThreadId,
   type RunId,
   type ThreadId,
+  type TurnTimingMetrics,
   resolveIdleCompaction,
   isDelegatedAppThread,
 } from "@t3tools/contracts";
@@ -322,6 +330,10 @@ function claudeMessageInputTokens(usage: {
   );
 }
 
+interface ClaudeOutputTokensDetails {
+  readonly thinking_tokens?: number | null;
+}
+
 export function claudeProviderTurnTokenUsage(
   usage: {
     readonly input_tokens: number;
@@ -329,14 +341,26 @@ export function claudeProviderTurnTokenUsage(
     readonly cache_read_input_tokens?: number | null;
     readonly cache_creation?: ClaudeCacheCreation | null;
     readonly output_tokens: number;
+    readonly output_tokens_details?: ClaudeOutputTokensDetails | null;
   },
   maxTokens: number | null,
   updatedAt: string,
   autoCompactWindow = "",
   requestedAt?: DateTime.Utc,
+  maxOutputTokens?: number | null,
 ) {
   const inputTokens = claudeMessageInputTokens(usage);
   const outputTokens = usage.output_tokens;
+  const rawThinkingTokens = usage.output_tokens_details?.thinking_tokens;
+  const reasoningOutputTokens =
+    typeof rawThinkingTokens === "number" &&
+    Number.isFinite(rawThinkingTokens) &&
+    rawThinkingTokens >= 0
+      ? Math.min(outputTokens, Math.round(rawThinkingTokens))
+      : 0;
+  const cacheCreationTokens = usage.cache_creation_input_tokens ?? 0;
+  const cacheCreation5mTokens = usage.cache_creation?.ephemeral_5m_input_tokens;
+  const cacheCreation1hTokens = usage.cache_creation?.ephemeral_1h_input_tokens;
   const promptCacheTtlMs = claudePromptCacheTtlMs(usage.cache_creation);
   // The cache lifetime starts with the request, not when its response ends.
   const promptCacheExpiresAt =
@@ -346,10 +370,18 @@ export function claudeProviderTurnTokenUsage(
   return {
     usedTokens: inputTokens + outputTokens,
     maxTokens,
+    ...(maxOutputTokens != null && maxOutputTokens > 0 ? { maxOutputTokens } : {}),
     inputTokens,
     cachedInputTokens: usage.cache_read_input_tokens ?? 0,
+    ...(cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
+    ...(cacheCreation5mTokens !== undefined && cacheCreation5mTokens > 0
+      ? { cacheCreation5mTokens }
+      : {}),
+    ...(cacheCreation1hTokens !== undefined && cacheCreation1hTokens > 0
+      ? { cacheCreation1hTokens }
+      : {}),
     outputTokens,
-    reasoningOutputTokens: 0,
+    reasoningOutputTokens,
     ...(promptCacheTtlMs === undefined ? {} : { promptCacheTtlMs }),
     ...claudeAutoCompactThreshold(autoCompactWindow, maxTokens),
     ...(promptCacheExpiresAt === undefined ? {} : { promptCacheExpiresAt }),
@@ -366,9 +398,15 @@ function mergeClaudeStreamUsage(
     readonly input_tokens?: number | null;
     readonly cache_creation_input_tokens?: number | null;
     readonly cache_read_input_tokens?: number | null;
+    readonly cache_creation?: ClaudeCacheCreation | null;
     readonly output_tokens: number;
+    readonly output_tokens_details?: ClaudeOutputTokensDetails | null;
   },
 ): ClaudeMessageUsage {
+  const mergedThinking =
+    delta.output_tokens_details?.thinking_tokens ??
+    current.output_tokens_details?.thinking_tokens ??
+    null;
   return {
     ...current,
     input_tokens: delta.input_tokens ?? current.input_tokens,
@@ -376,7 +414,228 @@ function mergeClaudeStreamUsage(
       delta.cache_creation_input_tokens ?? current.cache_creation_input_tokens ?? null,
     cache_read_input_tokens:
       delta.cache_read_input_tokens ?? current.cache_read_input_tokens ?? null,
+    cache_creation: delta.cache_creation ?? current.cache_creation ?? null,
     output_tokens: delta.output_tokens,
+    ...(mergedThinking !== null
+      ? { output_tokens_details: { thinking_tokens: mergedThinking } }
+      : {}),
+  };
+}
+
+function classifyClaudeContextCategory(
+  row: SDKControlGetContextUsageResponse["categories"][number],
+): ContextBreakdownCategory {
+  if (row.kind === "buffer") return "autocompact_buffer";
+  switch (row.id) {
+    case "system_prompt":
+      return "system_prompt";
+    case "system_tools":
+      return "system_tools";
+    case "mcp_tools":
+    case "mcp_instructions":
+      return "mcp_tools";
+    case "skills":
+      return "skills";
+    case "memory_files":
+      return "memory";
+    case "custom_agents":
+      return "agents";
+    case "messages":
+      return "user_messages";
+    case "autocompact_buffer":
+    case "compact_buffer":
+      return "autocompact_buffer";
+    default:
+      break;
+  }
+  const lower = row.name.trim().toLowerCase();
+  if (lower.includes("system prompt")) return "system_prompt";
+  if (lower.includes("system tool") || lower.includes("built-in tool")) return "system_tools";
+  if (lower.includes("mcp")) return "mcp_tools";
+  if (lower.includes("skill")) return "skills";
+  if (lower.includes("memory") || lower.includes("claude.md")) return "memory";
+  if (lower.includes("agent")) return "agents";
+  if (lower.includes("message") || lower.includes("conversation")) return "user_messages";
+  if (lower.includes("file")) return "context_files";
+  return "other";
+}
+
+function topBreakdownItems(
+  items: ReadonlyArray<ContextBreakdownItem>,
+  limit = 25,
+): ReadonlyArray<ContextBreakdownItem> | undefined {
+  const positive = items.filter((item) => (item.tokens ?? 0) > 0);
+  if (positive.length === 0) return undefined;
+  return positive
+    .slice()
+    .sort((left, right) => (right.tokens ?? 0) - (left.tokens ?? 0))
+    .slice(0, limit);
+}
+
+function mapClaudeContextUsageToBreakdown(
+  sdk: SDKControlGetContextUsageResponse,
+  capturedAt: string,
+): ContextBreakdown {
+  let freeTokens: number | undefined;
+  const itemsByCategory = new Map<ContextBreakdownCategory, ReadonlyArray<ContextBreakdownItem>>();
+
+  if (sdk.systemPromptSections && sdk.systemPromptSections.length > 0) {
+    const items = topBreakdownItems(
+      sdk.systemPromptSections.map((section) => ({
+        name: section.name,
+        tokens: Math.max(0, Math.round(section.tokens)),
+      })),
+    );
+    if (items) itemsByCategory.set("system_prompt", items);
+  }
+  if (sdk.systemTools && sdk.systemTools.length > 0) {
+    const items = topBreakdownItems(
+      sdk.systemTools.map((tool) => ({
+        name: tool.name,
+        tokens: Math.max(0, Math.round(tool.tokens)),
+      })),
+    );
+    if (items) itemsByCategory.set("system_tools", items);
+  }
+
+  const mcpItems = topBreakdownItems(
+    sdk.mcpTools.map((tool) => ({
+      name: tool.serverName ? `${tool.serverName}: ${tool.name}` : tool.name,
+      tokens: Math.max(0, Math.round(tool.tokens)),
+    })),
+  );
+  if (mcpItems) itemsByCategory.set("mcp_tools", mcpItems);
+
+  const memoryItems = topBreakdownItems(
+    sdk.memoryFiles.map((file) => ({
+      name: file.type ? `${file.path} (${file.type})` : file.path,
+      tokens: Math.max(0, Math.round(file.tokens)),
+    })),
+  );
+  if (memoryItems) itemsByCategory.set("memory", memoryItems);
+
+  const agentItems = topBreakdownItems(
+    sdk.agents.map((agent) => ({
+      name: agent.source ? `${agent.agentType} (${agent.source})` : agent.agentType,
+      tokens: Math.max(0, Math.round(agent.tokens)),
+    })),
+  );
+  if (agentItems) itemsByCategory.set("agents", agentItems);
+
+  if (sdk.skills && sdk.skills.skillFrontmatter.length > 0) {
+    const skillItems = topBreakdownItems(
+      sdk.skills.skillFrontmatter.map((skill) => ({
+        name: skill.pluginName ? `${skill.name} (${skill.pluginName})` : skill.name,
+        tokens: Math.max(0, Math.round(skill.tokens)),
+      })),
+    );
+    if (skillItems) itemsByCategory.set("skills", skillItems);
+  }
+
+  const maxTokens =
+    Number.isFinite(sdk.rawMaxTokens) && sdk.rawMaxTokens > 0
+      ? Math.round(sdk.rawMaxTokens)
+      : Number.isFinite(sdk.maxTokens) && sdk.maxTokens > 0
+        ? Math.round(sdk.maxTokens)
+        : undefined;
+  const totalTokens =
+    Number.isFinite(sdk.totalTokens) && sdk.totalTokens >= 0
+      ? Math.round(sdk.totalTokens)
+      : undefined;
+
+  const pct = (tokens: number) =>
+    maxTokens !== undefined && maxTokens > 0
+      ? { percent: Math.min(100, (tokens / maxTokens) * 100) }
+      : {};
+
+  const entries: ContextBreakdownEntry[] = [];
+  const usedCategories = new Set<ContextBreakdownCategory>();
+  const msgBreakdown = sdk.messageBreakdown;
+  for (const row of sdk.categories) {
+    const tokens = Number.isFinite(row.tokens) && row.tokens >= 0 ? Math.round(row.tokens) : 0;
+    if (row.kind === "free") {
+      freeTokens = (freeTokens ?? 0) + tokens;
+      continue;
+    }
+    if (row.kind === "deferred" || row.isDeferred === true) continue;
+    if (tokens <= 0) continue;
+    const category = classifyClaudeContextCategory(row);
+    if (category === "user_messages" && msgBreakdown !== undefined) {
+      const subRows: Array<{
+        readonly category: ContextBreakdownCategory;
+        readonly tokens: number;
+        readonly items?: ReadonlyArray<ContextBreakdownItem> | undefined;
+      }> = [
+        {
+          category: "user_messages",
+          tokens: Math.max(0, Math.round(msgBreakdown.userMessageTokens)),
+        },
+        {
+          category: "assistant_messages",
+          tokens: Math.max(0, Math.round(msgBreakdown.assistantMessageTokens)),
+        },
+        {
+          category: "tool_calls",
+          tokens: Math.max(0, Math.round(msgBreakdown.toolCallTokens)),
+          items: topBreakdownItems(
+            msgBreakdown.toolCallsByType.map((tool) => ({
+              name: tool.name,
+              tokens: Math.max(0, Math.round(tool.callTokens)),
+            })),
+          ),
+        },
+        {
+          category: "tool_results",
+          tokens: Math.max(0, Math.round(msgBreakdown.toolResultTokens)),
+          items: topBreakdownItems(
+            msgBreakdown.toolCallsByType.map((tool) => ({
+              name: tool.name,
+              tokens: Math.max(0, Math.round(tool.resultTokens)),
+            })),
+          ),
+        },
+        {
+          category: "attachments",
+          tokens: Math.max(0, Math.round(msgBreakdown.attachmentTokens)),
+          items: topBreakdownItems(
+            msgBreakdown.attachmentsByType.map((att) => ({
+              name: att.name,
+              tokens: Math.max(0, Math.round(att.tokens)),
+            })),
+          ),
+        },
+      ];
+      let addedAny = false;
+      for (const sub of subRows) {
+        if (sub.tokens <= 0) continue;
+        addedAny = true;
+        entries.push({
+          category: sub.category,
+          tokens: sub.tokens,
+          ...pct(sub.tokens),
+          ...(sub.items !== undefined ? { items: sub.items } : {}),
+        });
+      }
+      if (addedAny) continue;
+    }
+    const items = !usedCategories.has(category) ? itemsByCategory.get(category) : undefined;
+    usedCategories.add(category);
+    entries.push({
+      category,
+      label: row.name,
+      tokens,
+      ...pct(tokens),
+      ...(items !== undefined ? { items } : {}),
+    });
+  }
+
+  return {
+    source: "provider_estimated",
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(maxTokens !== undefined ? { maxTokens } : {}),
+    ...(freeTokens !== undefined ? { freeTokens } : {}),
+    entries,
+    capturedAt,
   };
 }
 export const CLAUDE_DEFAULT_INSTANCE_ID = defaultInstanceIdForDriver(CLAUDE_PROVIDER);
@@ -782,6 +1041,10 @@ export interface ClaudeAgentSdkQuerySession {
   }) => Effect.Effect<unknown, ClaudeAgentSdkQueryRunnerError>;
   readonly listPermissionRules: Effect.Effect<
     ReadonlyArray<ClaudePermissionRule>,
+    ClaudeAgentSdkQueryRunnerError
+  >;
+  readonly getContextUsage?: () => Effect.Effect<
+    SDKControlGetContextUsageResponse,
     ClaudeAgentSdkQueryRunnerError
   >;
   readonly interrupt: Effect.Effect<void, ClaudeAgentSdkQueryRunnerError>;
@@ -1991,6 +2254,11 @@ export const layerQueryRunner: Layer.Layer<
           Effect.map(({ state }) => state.rules),
           Effect.mapError((cause) => queryRunnerError(cause, "listPermissionRules")),
         ),
+        getContextUsage: () =>
+          Effect.tryPromise({
+            try: () => queryRuntime.getContextUsage({ detail: "full" }),
+            catch: (cause) => queryRunnerError(cause, "getContextUsage"),
+          }),
         interrupt: Effect.tryPromise({
           try: () => queryRuntime.interrupt(),
           catch: (cause) => queryRunnerError(cause, "interrupt"),
@@ -5303,6 +5571,23 @@ interface ActiveClaudeTurnContext {
   // Ledger growth of the steered segments; undefined once any segment's growth is unknown.
   steeredLedgerUsage: ClaudeLedgerUsage | undefined;
   readonly rootModels: Set<string>;
+  readonly telemetry: {
+    readonly turnStartedAtMs: number;
+    firstStepTtftMs: number | undefined;
+    nativeTtftSeen: boolean;
+    adapterTtftMs: number | undefined;
+    stepDecodeStartedAtMs: number | null;
+    decodeDurationMs: number;
+    toolActiveCount: number;
+    toolSpanStartedAtMs: number | null;
+    toolDurationMs: number;
+    toolUses: number;
+    stepCount: number;
+    steeredDurationMs: number;
+    steeredSteps: number;
+    liveTelemetryStartedAtMs: number | null;
+    lastLiveEmitMs: number;
+  };
   readonly subagentsByTaskId: Map<string, ActiveClaudeSubagent>;
   readonly subagentsByToolUseId: Map<string, ActiveClaudeSubagent>;
   readonly promptUuid: string | null;
@@ -5839,12 +6124,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
   let modelCatalog = yield* loadModelCatalog;
   // Results report the window Claude Code compacts against; outside the catalog it is the only source.
   const reportedContextWindows = new Map<string, number>();
+  const reportedMaxOutputTokens = new Map<string, number>();
   const claudeContextWindow = (modelSelection: ModelSelection): number | null =>
     resolveClaudeCatalogContextWindowTokens(modelCatalog, modelSelection) ??
     reportedContextWindows.get(
       compileClaudeModelSelection(modelSelection, modelCatalog).apiModelId,
     ) ??
     null;
+  const claudeMaxOutputTokens = (modelSelection: ModelSelection): number | null =>
+    reportedMaxOutputTokens.get(
+      compileClaudeModelSelection(modelSelection, modelCatalog).apiModelId,
+    ) ?? null;
   const continuationRequests = adapterOptions.continuationRequests ?? {
     offer: () => Effect.void,
   };
@@ -6618,11 +6908,13 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           // arrives after generation, so it leaves the cache expiry unknown.
           if (requestStarted && context.streamUsage !== null) context.streamUsage.requestedAt = now;
           const maxTokens = claudeContextWindow(context.input.modelSelection);
+          const maxOutputTokens = claudeMaxOutputTokens(context.input.modelSelection);
           const tokenUsage =
             typeof usage === "number"
               ? {
                   usedTokens: usage,
                   maxTokens,
+                  ...(maxOutputTokens !== null ? { maxOutputTokens } : {}),
                   ...claudeAutoCompactThreshold(context.autoCompactWindow, maxTokens),
                   updatedAt: DateTime.formatIso(now),
                 }
@@ -6632,6 +6924,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   DateTime.formatIso(now),
                   context.autoCompactWindow,
                   context.streamUsage?.requestedAt,
+                  maxOutputTokens,
                 );
           if (typeof usage !== "number") {
             if (claudeMessageInputTokens(usage) <= 0) return;
@@ -8836,6 +9129,14 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             ...(input.presentation === undefined ? {} : { presentation: input.presentation }),
           };
           input.registry.set(input.nativeItemId, toolCall);
+          if (input.context !== null && input.runId !== null) {
+            const telemetry = input.context.telemetry;
+            telemetry.toolUses += 1;
+            if (telemetry.toolActiveCount === 0) {
+              telemetry.toolSpanStartedAtMs = yield* Clock.currentTimeMillis;
+            }
+            telemetry.toolActiveCount += 1;
+          }
           yield* emitToolCallArtifacts(
             buildToolCallArtifacts({
               context: input.context,
@@ -9039,6 +9340,17 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }),
           );
           input.registry.delete(toolCall.nativeItemId);
+          if (input.context !== null && toolCall.runId !== null) {
+            const telemetry = input.context.telemetry;
+            if (telemetry.toolActiveCount > 0) {
+              telemetry.toolActiveCount -= 1;
+              if (telemetry.toolActiveCount === 0 && telemetry.toolSpanStartedAtMs !== null) {
+                const nowMs = yield* Clock.currentTimeMillis;
+                telemetry.toolDurationMs += Math.max(0, nowMs - telemetry.toolSpanStartedAtMs);
+                telemetry.toolSpanStartedAtMs = null;
+              }
+            }
+          }
         });
 
         const emitSubagentThinking = Effect.fnUntraced(function* (
@@ -9498,6 +9810,15 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             assistant.fallbackText = "";
           }
           context.steeredSegmentUsage.push(context.heldResult.usage);
+          if (
+            Number.isFinite(context.heldResult.duration_ms) &&
+            context.heldResult.duration_ms >= 0
+          ) {
+            context.telemetry.steeredDurationMs += context.heldResult.duration_ms;
+          }
+          if (Number.isFinite(context.heldResult.num_turns) && context.heldResult.num_turns > 0) {
+            context.telemetry.steeredSteps += context.heldResult.num_turns;
+          }
           context.steeredLedgerUsage = addClaudeLedgerUsage(
             context.steeredLedgerUsage,
             resultLedgerUsage.get(context.heldResult),
@@ -9813,6 +10134,63 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   failure: null,
                   threadDisposition,
                 };
+          const terminalTiming: TurnTimingMetrics | undefined = (() => {
+            const telemetry = input.context.telemetry;
+            const nowMs = DateTime.toEpochMillis(input.completedAt);
+            const openDecodeMs =
+              telemetry.stepDecodeStartedAtMs !== null
+                ? Math.max(0, nowMs - telemetry.stepDecodeStartedAtMs)
+                : 0;
+            const openToolMs =
+              telemetry.toolSpanStartedAtMs !== null
+                ? Math.max(0, nowMs - telemetry.toolSpanStartedAtMs)
+                : 0;
+            const decodeDurationMs = Math.round(telemetry.decodeDurationMs + openDecodeMs);
+            const toolDurationMs = Math.round(telemetry.toolDurationMs + openToolMs);
+            const resultDurationMs =
+              input.result !== undefined &&
+              Number.isFinite(input.result.duration_ms) &&
+              input.result.duration_ms >= 0
+                ? Math.round(input.result.duration_ms + telemetry.steeredDurationMs)
+                : undefined;
+            const wallDurationMs =
+              resultDurationMs ?? Math.max(0, Math.round(nowMs - telemetry.turnStartedAtMs));
+            const resultStreamTtft =
+              input.result?.subtype === "success" &&
+              typeof input.result.ttft_stream_ms === "number" &&
+              Number.isFinite(input.result.ttft_stream_ms) &&
+              input.result.ttft_stream_ms >= 0
+                ? Math.round(input.result.ttft_stream_ms)
+                : undefined;
+            const ttftMs = resultStreamTtft ?? telemetry.firstStepTtftMs ?? telemetry.adapterTtftMs;
+            const resultSteps =
+              input.result !== undefined &&
+              Number.isFinite(input.result.num_turns) &&
+              input.result.num_turns > 0
+                ? Math.round(input.result.num_turns + telemetry.steeredSteps)
+                : undefined;
+            const stepCount =
+              resultSteps ?? (telemetry.stepCount > 0 ? telemetry.stepCount : undefined);
+            const ttftSource =
+              resultStreamTtft !== undefined || telemetry.nativeTtftSeen
+                ? ("provider_native" as const)
+                : telemetry.adapterTtftMs !== undefined
+                  ? ("adapter_clock" as const)
+                  : undefined;
+            if (wallDurationMs === 0 && ttftMs === undefined && decodeDurationMs === 0) {
+              return undefined;
+            }
+            return {
+              ...(wallDurationMs > 0 ? { wallDurationMs } : {}),
+              ...(ttftMs !== undefined ? { ttftMs } : {}),
+              ...(decodeDurationMs > 0
+                ? { decodeDurationMs, decodeSource: "adapter_clock" as const }
+                : {}),
+              ...(toolDurationMs > 0 ? { toolDurationMs } : {}),
+              ...(stepCount !== undefined && stepCount > 0 ? { stepCount } : {}),
+              ...(ttftSource !== undefined ? { ttftSource } : {}),
+            };
+          })();
           yield* Effect.all(
             [
               emitProviderEvent({
@@ -9824,6 +10202,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     status: input.status,
                     completedAt: input.completedAt,
                   }),
+                  ...(terminalTiming === undefined ? {} : { timing: terminalTiming }),
                   turnTokenUsage: normalizeClaudeTurnTokenUsage(
                     input.result,
                     input.context.subagentsByTaskId.size > 0 ||
@@ -9832,6 +10211,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     input.context.steeredSegmentUsage,
                     {
                       rootModels: input.context.rootModels,
+                      toolUses: input.context.telemetry.toolUses,
                       ...(input.result === undefined
                         ? {}
                         : {
@@ -11041,10 +11421,59 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
           yield* trackClaudeGoal({ nativeThreadId: liveQuery.nativeThreadId, context, message });
 
+          if (message.type === "system" && message.subtype === "thinking_tokens") {
+            const estimatedThinking =
+              typeof message.estimated_tokens === "number" &&
+              Number.isFinite(message.estimated_tokens) &&
+              message.estimated_tokens >= 0
+                ? Math.round(message.estimated_tokens)
+                : undefined;
+            if (estimatedThinking !== undefined && estimatedThinking > 0) {
+              const nowMs = yield* Clock.currentTimeMillis;
+              const telemetry = context.telemetry;
+              if (telemetry.liveTelemetryStartedAtMs === null) {
+                telemetry.liveTelemetryStartedAtMs = nowMs;
+              }
+              if (nowMs - telemetry.lastLiveEmitMs >= 1_000) {
+                telemetry.lastLiveEmitMs = nowMs;
+                const liveTelemetry: ProviderTurnLiveTelemetry = {
+                  streamingStartedAtMs: telemetry.liveTelemetryStartedAtMs,
+                  liveReasoningTokens: estimatedThinking,
+                  basis: "provider_tokens",
+                };
+                yield* emitProviderEvent({
+                  type: "provider_turn.updated",
+                  driver: CLAUDE_PROVIDER,
+                  threadId: context.input.threadId,
+                  providerTurn: {
+                    ...providerTurnPayload({ context, status: "running", completedAt: null }),
+                    liveTelemetry,
+                  },
+                });
+              }
+            }
+            return;
+          }
+
           if (message.type === "stream_event" && !message.parent_tool_use_id) {
             const event = message.event;
             const reasoning = context.reasoning;
+            const telemetry = context.telemetry;
             if (event.type === "message_start") {
+              const nowMs = yield* Clock.currentTimeMillis;
+              telemetry.stepCount += 1;
+              if (telemetry.stepDecodeStartedAtMs === null) {
+                telemetry.stepDecodeStartedAtMs = nowMs;
+              }
+              if (
+                telemetry.firstStepTtftMs === undefined &&
+                typeof message.ttft_ms === "number" &&
+                Number.isFinite(message.ttft_ms) &&
+                message.ttft_ms >= 0
+              ) {
+                telemetry.firstStepTtftMs = Math.round(message.ttft_ms);
+                telemetry.nativeTtftSeen = true;
+              }
               reasoning.messageId = event.message.id;
               reasoning.streamBlocks.clear();
               context.assistant.streamBlocks.clear();
@@ -11053,17 +11482,38 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 usage === undefined ? null : { messageId: event.message.id, usage };
               if (usage !== undefined) yield* emitContextUsage(context, usage, true);
             } else if (event.type === "message_delta") {
+              const nowMs = yield* Clock.currentTimeMillis;
+              if (telemetry.stepDecodeStartedAtMs !== null) {
+                telemetry.decodeDurationMs += Math.max(0, nowMs - telemetry.stepDecodeStartedAtMs);
+                telemetry.stepDecodeStartedAtMs = null;
+              }
               const usage: typeof event.usage | undefined = event.usage;
               const stream = context.streamUsage;
               if (stream?.usage && usage !== undefined) {
                 stream.usage = mergeClaudeStreamUsage(stream.usage, usage);
                 yield* emitContextUsage(context, stream.usage);
               }
+            } else if (event.type === "message_stop") {
+              if (telemetry.stepDecodeStartedAtMs !== null) {
+                const nowMs = yield* Clock.currentTimeMillis;
+                telemetry.decodeDurationMs += Math.max(0, nowMs - telemetry.stepDecodeStartedAtMs);
+                telemetry.stepDecodeStartedAtMs = null;
+              }
             } else if (
               event.type === "content_block_start" &&
               event.content_block.type === "thinking" &&
               reasoning.messageId !== null
             ) {
+              const nowMs = yield* Clock.currentTimeMillis;
+              if (telemetry.adapterTtftMs === undefined) {
+                telemetry.adapterTtftMs = Math.max(
+                  0,
+                  Math.round(nowMs - telemetry.turnStartedAtMs),
+                );
+              }
+              if (telemetry.liveTelemetryStartedAtMs === null) {
+                telemetry.liveTelemetryStartedAtMs = nowMs;
+              }
               const index = reasoning.nextBlockIndex.get(reasoning.messageId) ?? 0;
               reasoning.nextBlockIndex.set(reasoning.messageId, index + 1);
               const itemId = `${reasoning.messageId}:thinking:${index}`;
@@ -11091,6 +11541,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               event.content_block.type === "text" &&
               reasoning.messageId !== null
             ) {
+              const nowMs = yield* Clock.currentTimeMillis;
+              if (telemetry.adapterTtftMs === undefined) {
+                telemetry.adapterTtftMs = Math.max(
+                  0,
+                  Math.round(nowMs - telemetry.turnStartedAtMs),
+                );
+              }
+              if (telemetry.liveTelemetryStartedAtMs === null) {
+                telemetry.liveTelemetryStartedAtMs = nowMs;
+              }
               const assistant = context.assistant;
               const index = assistant.nextBlockIndex.get(reasoning.messageId) ?? 0;
               assistant.nextBlockIndex.set(reasoning.messageId, index + 1);
@@ -12206,6 +12666,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                 });
               }
               context.steeredSegmentUsage.push(message.usage);
+              if (Number.isFinite(message.duration_ms) && message.duration_ms >= 0) {
+                context.telemetry.steeredDurationMs += message.duration_ms;
+              }
+              if (Number.isFinite(message.num_turns) && message.num_turns > 0) {
+                context.telemetry.steeredSteps += message.num_turns;
+              }
               context.steeredLedgerUsage = addClaudeLedgerUsage(
                 context.steeredLedgerUsage,
                 resultLedgerUsage.get(message),
@@ -13456,6 +13922,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                       reportedContextWindows.set(model, window);
                       resultsReportingNewContextWindow.add(message);
                     }
+                    for (const [model, maxOutput] of claudeReportedMaxOutputTokens(
+                      message.modelUsage,
+                    )) {
+                      reportedMaxOutputTokens.set(model, maxOutput);
+                    }
                   }
                   const handled = handleSdkMessage({ query: querySession, message });
                   const reportedCwd = turnInput.runtimePolicy.cwd;
@@ -13711,6 +14182,23 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               steersClosed: false,
               steeredLedgerUsage: { inputTokens: 0, outputTokens: 0 },
               rootModels: new Set(),
+              telemetry: {
+                turnStartedAtMs: DateTime.toEpochMillis(startedAt),
+                firstStepTtftMs: undefined,
+                nativeTtftSeen: false,
+                adapterTtftMs: undefined,
+                stepDecodeStartedAtMs: null,
+                decodeDurationMs: 0,
+                toolActiveCount: 0,
+                toolSpanStartedAtMs: null,
+                toolDurationMs: 0,
+                toolUses: 0,
+                stepCount: 0,
+                steeredDurationMs: 0,
+                steeredSteps: 0,
+                liveTelemetryStartedAtMs: null,
+                lastLiveEmitMs: 0,
+              },
               subagentsByTaskId: new Map(),
               subagentsByToolUseId: new Map(),
               promptUuid,
@@ -15056,6 +15544,27 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                     }),
                 ),
               ),
+          ),
+          getContextBreakdown: Effect.fn("ClaudeAdapterV2.getContextBreakdown")(
+            function* (breakdownInput) {
+              const liveQuery = yield* Ref.get(queryContext);
+              const nativeThreadId =
+                breakdownInput.providerThread.nativeThreadRef?.nativeId ?? null;
+              if (
+                liveQuery === null ||
+                liveQuery.stopping ||
+                liveQuery.query.getContextUsage === undefined ||
+                (nativeThreadId !== null && liveQuery.nativeThreadId !== nativeThreadId)
+              ) {
+                return null;
+              }
+              const sdkUsage = yield* liveQuery.query
+                .getContextUsage()
+                .pipe(Effect.orElseSucceed(() => null));
+              if (sdkUsage === null) return null;
+              const now = yield* DateTime.now;
+              return mapClaudeContextUsageToBreakdown(sdkUsage, DateTime.formatIso(now));
+            },
           ),
         };
 

@@ -25,6 +25,8 @@ import {
   type ProviderInstanceId,
   type MessageId,
   type OrchestrationV2ProviderTurnTokenUsage,
+  type TurnTimingMetrics,
+  type TurnTokenUsage,
 } from "@t3tools/contracts";
 import { PiSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
@@ -393,6 +395,39 @@ interface ActivePiTurn {
   stopTreeRefs?: PiTurnTreeRefs | null;
   /** The provider/model Pi reported on its latest assistant message. */
   reportedModel?: string;
+  readonly telemetry: {
+    readonly turnStartedAtMs: number;
+    ttftMs: number | undefined;
+    stepDecodeStartedAtMs: number | null;
+    lastOutputActivityAtMs: number | null;
+    decodeDurationMs: number;
+    readonly activeToolCallIds: Set<string>;
+    readonly countedToolCallIds: Set<string>;
+    toolSpanStartedAtMs: number | null;
+    toolDurationMs: number;
+    hasSubagents: boolean;
+    stepCount: number;
+    hasStepUsage: boolean;
+    inputTokens: number;
+    cachedInputTokens: number;
+    cacheCreationTokens: number;
+    outputTokens: number;
+    reasoningTokens: number;
+    costUsd: number;
+    hasCost: boolean;
+    otherInputTokens: number;
+    otherOutputTokens: number;
+    readonly models: Set<string>;
+    lastStepUsage:
+      | {
+          readonly inputTokens: number;
+          readonly cachedInputTokens: number;
+          readonly cacheCreationTokens: number;
+          readonly outputTokens: number;
+          readonly reasoningOutputTokens?: number;
+        }
+      | undefined;
+  };
 }
 
 interface PiTurnTreeRefs {
@@ -998,10 +1033,44 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           ),
       );
 
+      const extractPiUsageSample = (usage: unknown) => {
+        const uncachedInput = nonNegativeInteger(usage, "input");
+        const cacheRead = nonNegativeInteger(usage, "cacheRead");
+        const cacheWrite = nonNegativeInteger(usage, "cacheWrite");
+        const output = nonNegativeInteger(usage, "output");
+        const rawReasoning =
+          nonNegativeInteger(usage, "reasoning") ?? nonNegativeInteger(usage, "reasoningTokens");
+        const costTotal = recordNumber(recordField(usage, "cost"), "total");
+        if (
+          uncachedInput === undefined &&
+          cacheRead === undefined &&
+          cacheWrite === undefined &&
+          output === undefined &&
+          costTotal === undefined
+        ) {
+          return undefined;
+        }
+        const inputTokens = (uncachedInput ?? 0) + (cacheRead ?? 0) + (cacheWrite ?? 0);
+        const outputTokens = output ?? 0;
+        const reasoningTokens =
+          rawReasoning === undefined ? undefined : Math.min(rawReasoning, outputTokens);
+        return {
+          inputTokens,
+          cachedInputTokens: cacheRead ?? 0,
+          cacheCreationTokens: cacheWrite ?? 0,
+          outputTokens,
+          ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
+          ...(costTotal !== undefined && Number.isFinite(costTotal) && costTotal >= 0
+            ? { costUsd: costTotal }
+            : {}),
+        };
+      };
+
       const tokenUsageFromStats = (
         stats: unknown,
         fallbackUsedTokens: number | null,
         updatedAt: DateTime.Utc,
+        lastStepUsage?: ActivePiTurn["telemetry"]["lastStepUsage"],
       ): OrchestrationV2ProviderTurnTokenUsage | undefined => {
         const contextUsage = recordField(stats, "contextUsage");
         const maxTokens = nonNegativeInteger(contextUsage, "contextWindow");
@@ -1010,23 +1079,35 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         if (usedTokens === undefined || maxTokens === undefined || maxTokens === 0)
           return undefined;
 
-        const totals = recordField(stats, "tokens");
-        const inputTokens = nonNegativeInteger(totals, "input");
-        const cachedInputTokens = nonNegativeInteger(totals, "cacheRead");
-        const outputTokens = nonNegativeInteger(totals, "output");
         return {
           usedTokens,
           maxTokens,
-          ...(inputTokens === undefined ? {} : { inputTokens }),
-          ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
-          ...(outputTokens === undefined ? {} : { outputTokens }),
+          ...(lastStepUsage === undefined
+            ? {}
+            : {
+                inputTokens: lastStepUsage.inputTokens,
+                cachedInputTokens: lastStepUsage.cachedInputTokens,
+                ...(lastStepUsage.cacheCreationTokens > 0
+                  ? { cacheCreationTokens: lastStepUsage.cacheCreationTokens }
+                  : {}),
+                outputTokens: lastStepUsage.outputTokens,
+                ...(lastStepUsage.reasoningOutputTokens === undefined
+                  ? {}
+                  : { reasoningOutputTokens: lastStepUsage.reasoningOutputTokens }),
+              }),
           updatedAt: DateTime.formatIso(updatedAt),
         };
       };
 
-      const readTokenUsage = (fallbackUsedTokens: number | null, updatedAt: DateTime.Utc) =>
+      const readTokenUsage = (
+        fallbackUsedTokens: number | null,
+        updatedAt: DateTime.Utc,
+        lastStepUsage?: ActivePiTurn["telemetry"]["lastStepUsage"],
+      ) =>
         request({ type: "get_session_stats" }, 2_000).pipe(
-          Effect.map((stats) => tokenUsageFromStats(stats, fallbackUsedTokens, updatedAt)),
+          Effect.map((stats) =>
+            tokenUsageFromStats(stats, fallbackUsedTokens, updatedAt, lastStepUsage),
+          ),
           Effect.orElseSucceed(() => undefined),
         );
 
@@ -1047,9 +1128,7 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             return;
           }
           turn.lastLiveUsedTokens = usedTokens;
-          const inputTokens = nonNegativeInteger(usage, "input");
-          const cachedInputTokens = nonNegativeInteger(usage, "cacheRead");
-          const outputTokens = nonNegativeInteger(usage, "output");
+          const sample = extractPiUsageSample(usage);
           const updatedAt = yield* DateTime.now;
           yield* emit({
             type: "provider_turn.updated",
@@ -1060,9 +1139,19 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               tokenUsage: {
                 usedTokens,
                 maxTokens: contextWindow,
-                ...(inputTokens === undefined ? {} : { inputTokens }),
-                ...(cachedInputTokens === undefined ? {} : { cachedInputTokens }),
-                ...(outputTokens === undefined ? {} : { outputTokens }),
+                ...(sample === undefined
+                  ? {}
+                  : {
+                      inputTokens: sample.inputTokens,
+                      cachedInputTokens: sample.cachedInputTokens,
+                      ...(sample.cacheCreationTokens > 0
+                        ? { cacheCreationTokens: sample.cacheCreationTokens }
+                        : {}),
+                      outputTokens: sample.outputTokens,
+                      ...(sample.reasoningTokens === undefined
+                        ? {}
+                        : { reasoningOutputTokens: sample.reasoningTokens }),
+                    }),
                 updatedAt: DateTime.formatIso(updatedAt),
               },
             },
@@ -2056,6 +2145,21 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         state.activeTurn = null;
         const interrupted = turn.interrupted || turn.nativeAborted;
         const completedAt = yield* DateTime.now;
+        const completedMs = DateTime.toEpochMillis(completedAt);
+        const telemetry = turn.telemetry;
+        if (telemetry.stepDecodeStartedAtMs !== null) {
+          const effectiveEnd = telemetry.lastOutputActivityAtMs ?? completedMs;
+          if (effectiveEnd >= telemetry.stepDecodeStartedAtMs) {
+            telemetry.decodeDurationMs += effectiveEnd - telemetry.stepDecodeStartedAtMs;
+          }
+          telemetry.stepDecodeStartedAtMs = null;
+          telemetry.lastOutputActivityAtMs = null;
+        }
+        if (telemetry.toolSpanStartedAtMs !== null) {
+          telemetry.toolDurationMs += Math.max(0, completedMs - telemetry.toolSpanStartedAtMs);
+          telemetry.toolSpanStartedAtMs = null;
+          telemetry.activeToolCallIds.clear();
+        }
         yield* completeOpenStreamItems(turn);
         if (turn.activeCompaction !== null) {
           const status = interrupted ? "cancelled" : turn.failure === null ? "completed" : "failed";
@@ -2079,9 +2183,91 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
         const treeRefs =
           turn.stopTreeRefs !== undefined ? turn.stopTreeRefs : yield* captureTurnTreeRefs();
         const tokenUsage = readUsage
-          ? yield* readTokenUsage(turn.latestCompactionAfterTokens, completedAt)
+          ? yield* readTokenUsage(
+              turn.latestCompactionAfterTokens,
+              completedAt,
+              telemetry.lastStepUsage,
+            )
           : undefined;
         const failure = interrupted ? null : (turn.rejectedPromptFailure ?? turn.failure);
+        const terminalStatus = interrupted
+          ? "interrupted"
+          : failure !== null
+            ? "failed"
+            : "completed";
+        const models = [...telemetry.models];
+        const toolUses = telemetry.countedToolCallIds.size;
+        const otherUsage =
+          telemetry.otherInputTokens > 0 || telemetry.otherOutputTokens > 0
+            ? {
+                inputTokens: telemetry.otherInputTokens,
+                outputTokens: telemetry.otherOutputTokens,
+              }
+            : undefined;
+        const cost =
+          telemetry.hasCost && telemetry.costUsd > 0
+            ? {
+                amount: telemetry.costUsd,
+                currency: "USD",
+                source: "provider_reported" as const,
+              }
+            : undefined;
+        const turnTokenUsage: TurnTokenUsage | undefined = telemetry.hasStepUsage
+          ? {
+              usageScope: "main_agent",
+              usageStatus: terminalStatus === "completed" ? "complete" : "partial",
+              hasSubagents: telemetry.hasSubagents,
+              inputTokens: telemetry.inputTokens,
+              outputTokens: telemetry.outputTokens,
+              ...(telemetry.cachedInputTokens > 0
+                ? { cachedInputTokens: telemetry.cachedInputTokens }
+                : {}),
+              ...(telemetry.cacheCreationTokens > 0
+                ? { cacheCreationTokens: telemetry.cacheCreationTokens }
+                : {}),
+              ...(telemetry.reasoningTokens > 0
+                ? { reasoningTokens: telemetry.reasoningTokens }
+                : {}),
+              ...(models.length > 0 ? { models } : {}),
+              ...(toolUses > 0 ? { toolUses } : {}),
+              ...(otherUsage !== undefined ? { otherUsage } : {}),
+              ...(cost !== undefined ? { cost } : {}),
+            }
+          : cost !== undefined || otherUsage !== undefined || toolUses > 0
+            ? {
+                usageScope: "main_agent",
+                usageStatus: "unavailable",
+                hasSubagents: telemetry.hasSubagents,
+                ...(models.length > 0 ? { models } : {}),
+                ...(toolUses > 0 ? { toolUses } : {}),
+                ...(otherUsage !== undefined ? { otherUsage } : {}),
+                ...(cost !== undefined ? { cost } : {}),
+              }
+            : undefined;
+        const wallDurationMs = Math.max(0, Math.round(completedMs - telemetry.turnStartedAtMs));
+        const timing: TurnTimingMetrics | undefined =
+          wallDurationMs > 0 ||
+          telemetry.ttftMs !== undefined ||
+          telemetry.decodeDurationMs > 0 ||
+          telemetry.toolDurationMs > 0 ||
+          telemetry.stepCount > 0
+            ? {
+                wallDurationMs,
+                ...(telemetry.ttftMs !== undefined
+                  ? { ttftMs: telemetry.ttftMs, ttftSource: "adapter_clock" as const }
+                  : {}),
+                ...(telemetry.decodeDurationMs > 0
+                  ? {
+                      decodeDurationMs: Math.round(telemetry.decodeDurationMs),
+                      decodeSource: "adapter_clock" as const,
+                    }
+                  : {}),
+                ...(telemetry.toolDurationMs > 0
+                  ? { toolDurationMs: Math.round(telemetry.toolDurationMs) }
+                  : {}),
+                ...(telemetry.stepCount > 0 ? { stepCount: telemetry.stepCount } : {}),
+              }
+            : undefined;
         yield* emit({
           type: "provider_turn.updated",
           driver: PI_PROVIDER,
@@ -2094,9 +2280,11 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             ...(state.providerThread.nativeThreadRef === null
               ? {}
               : { nativeThreadRef: state.providerThread.nativeThreadRef }),
-            status: interrupted ? "interrupted" : failure !== null ? "failed" : "completed",
+            status: terminalStatus,
             completedAt,
             ...(tokenUsage === undefined ? {} : { tokenUsage }),
+            ...(turnTokenUsage === undefined ? {} : { turnTokenUsage }),
+            ...(timing === undefined ? {} : { timing }),
             ...(turn.reportedModel === undefined ? {} : { model: turn.reportedModel }),
           },
         });
@@ -2343,12 +2531,24 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               return;
             }
             if (deltaType === "text_delta" || deltaType === "thinking_delta") {
+              const deltaText = recordString(delta, "delta") ?? "";
+              if (deltaText.length > 0) {
+                const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+                const telemetry = turn.telemetry;
+                if (telemetry.ttftMs === undefined && nowMs >= telemetry.turnStartedAtMs) {
+                  telemetry.ttftMs = Math.round(nowMs - telemetry.turnStartedAtMs);
+                }
+                if (telemetry.stepDecodeStartedAtMs === null) {
+                  telemetry.stepDecodeStartedAtMs = nowMs;
+                }
+                telemetry.lastOutputActivityAtMs = nowMs;
+              }
               const item = yield* streamItemFor(
                 turn,
                 deltaType === "text_delta" ? "assistant_message" : "reasoning",
                 contentIndex,
               );
-              item.text += recordString(delta, "delta") ?? "";
+              item.text += deltaText;
               yield* scheduleStreamFlush(turn, item);
               return;
             }
@@ -2371,13 +2571,56 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             if (turn === null) return;
             const message = event["message"];
             if (recordString(message, "role") !== "assistant") return;
+            const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+            const telemetry = turn.telemetry;
+            if (telemetry.stepDecodeStartedAtMs !== null) {
+              const effectiveEnd = telemetry.lastOutputActivityAtMs ?? nowMs;
+              if (effectiveEnd >= telemetry.stepDecodeStartedAtMs) {
+                telemetry.decodeDurationMs += effectiveEnd - telemetry.stepDecodeStartedAtMs;
+              }
+              telemetry.stepDecodeStartedAtMs = null;
+              telemetry.lastOutputActivityAtMs = null;
+            }
             yield* completeOpenStreamItems(turn);
             const reportedProvider = recordString(message, "provider");
             const reportedModelId = recordString(message, "model");
             if (reportedProvider && reportedModelId) {
-              turn.reportedModel = `${reportedProvider}/${reportedModelId}`;
+              const qualified = `${reportedProvider}/${reportedModelId}`;
+              turn.reportedModel = qualified;
+              telemetry.models.add(qualified);
+            } else if (reportedModelId) {
+              telemetry.models.add(reportedModelId);
             }
-            if (recordString(message, "stopReason") === "error" && turn.failure === null) {
+            const stopReason = recordString(message, "stopReason");
+            const sample = extractPiUsageSample(recordField(message, "usage"));
+            if (
+              sample !== undefined &&
+              !(stopReason === "error" && sample.inputTokens === 0 && sample.outputTokens === 0)
+            ) {
+              telemetry.stepCount += 1;
+              telemetry.hasStepUsage = true;
+              telemetry.inputTokens += sample.inputTokens;
+              telemetry.cachedInputTokens += sample.cachedInputTokens;
+              telemetry.cacheCreationTokens += sample.cacheCreationTokens;
+              telemetry.outputTokens += sample.outputTokens;
+              if (sample.reasoningTokens !== undefined) {
+                telemetry.reasoningTokens += sample.reasoningTokens;
+              }
+              if (sample.costUsd !== undefined) {
+                telemetry.costUsd += sample.costUsd;
+                telemetry.hasCost = true;
+              }
+              telemetry.lastStepUsage = {
+                inputTokens: sample.inputTokens,
+                cachedInputTokens: sample.cachedInputTokens,
+                cacheCreationTokens: sample.cacheCreationTokens,
+                outputTokens: sample.outputTokens,
+                ...(sample.reasoningTokens === undefined
+                  ? {}
+                  : { reasoningOutputTokens: sample.reasoningTokens }),
+              };
+            }
+            if (stopReason === "error" && turn.failure === null) {
               turn.failure = makeProviderFailure({
                 message: recordString(message, "errorMessage") ?? "Pi reported a model error.",
                 class: "provider_error",
@@ -2388,6 +2631,19 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
           case "tool_execution_start":
             if (turn !== null) {
               turn.sawAgentActivity = true;
+              const toolCallId = recordString(event, "toolCallId");
+              const toolName = recordString(event, "toolName");
+              if (toolName === "subagent") {
+                turn.telemetry.hasSubagents = true;
+              }
+              if (toolCallId !== undefined) {
+                const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+                turn.telemetry.countedToolCallIds.add(toolCallId);
+                turn.telemetry.activeToolCallIds.add(toolCallId);
+                if (turn.telemetry.toolSpanStartedAtMs === null) {
+                  turn.telemetry.toolSpanStartedAtMs = nowMs;
+                }
+              }
               yield* emitToolItem(turn, event, "start");
             }
             return;
@@ -2395,7 +2651,24 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             if (turn !== null) yield* emitToolItem(turn, event, "update");
             return;
           case "tool_execution_end":
-            if (turn !== null) yield* emitToolItem(turn, event, "end");
+            if (turn !== null) {
+              const toolCallId = recordString(event, "toolCallId");
+              if (toolCallId !== undefined) {
+                turn.telemetry.activeToolCallIds.delete(toolCallId);
+                if (
+                  turn.telemetry.activeToolCallIds.size === 0 &&
+                  turn.telemetry.toolSpanStartedAtMs !== null
+                ) {
+                  const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+                  turn.telemetry.toolDurationMs += Math.max(
+                    0,
+                    nowMs - turn.telemetry.toolSpanStartedAtMs,
+                  );
+                  turn.telemetry.toolSpanStartedAtMs = null;
+                }
+              }
+              yield* emitToolItem(turn, event, "end");
+            }
             return;
           case "compaction_start": {
             if (turn === null) return;
@@ -2453,6 +2726,15 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
             const summary = recordString(result, "summary");
             const beforeTokenCount = nonNegativeInteger(result, "tokensBefore");
             const afterTokenCount = nonNegativeInteger(result, "estimatedTokensAfter");
+            const compactionUsage = extractPiUsageSample(recordField(result, "usage"));
+            if (compactionUsage !== undefined) {
+              turn.telemetry.otherInputTokens += compactionUsage.inputTokens;
+              turn.telemetry.otherOutputTokens += compactionUsage.outputTokens;
+              if (compactionUsage.costUsd !== undefined) {
+                turn.telemetry.costUsd += compactionUsage.costUsd;
+                turn.telemetry.hasCost = true;
+              }
+            }
             yield* emitCompaction(turn, compaction, "completed", {
               ...(summary === undefined ? {} : { summary }),
               ...(beforeTokenCount === undefined ? {} : { beforeTokenCount }),
@@ -3492,6 +3774,31 @@ export const makePiAdapterV2 = Effect.fn("makePiAdapterV2")(function* (
               failure: null,
               rejectedPromptFailure: null,
               unreadSteers: [],
+              telemetry: {
+                turnStartedAtMs: DateTime.toEpochMillis(startedAt),
+                ttftMs: undefined,
+                stepDecodeStartedAtMs: null,
+                lastOutputActivityAtMs: null,
+                decodeDurationMs: 0,
+                activeToolCallIds: new Set(),
+                countedToolCallIds: new Set(),
+                toolSpanStartedAtMs: null,
+                toolDurationMs: 0,
+                hasSubagents: false,
+                stepCount: 0,
+                hasStepUsage: false,
+                inputTokens: 0,
+                cachedInputTokens: 0,
+                cacheCreationTokens: 0,
+                outputTokens: 0,
+                reasoningTokens: 0,
+                costUsd: 0,
+                hasCost: false,
+                otherInputTokens: 0,
+                otherOutputTokens: 0,
+                models: new Set(),
+                lastStepUsage: undefined,
+              },
             };
             // Lock only install/send/start events; correlated setup must leave the pump free for dialogs.
             while (true) {

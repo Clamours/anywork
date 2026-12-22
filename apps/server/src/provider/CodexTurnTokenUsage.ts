@@ -1,4 +1,4 @@
-import type { TurnTokenUsage } from "@t3tools/contracts";
+import type { InferenceSpeedTier, TurnTokenUsage } from "@t3tools/contracts";
 import type * as EffectCodexSchema from "effect-codex-app-server/schema";
 
 type CodexCumulativeTokenUsage = {
@@ -139,17 +139,26 @@ export function completeCodexTurnTokenUsage(
   turnId: string,
   completed: boolean,
   model?: string,
+  extra?: {
+    readonly speedTier?: InferenceSpeedTier;
+    readonly toolUses?: number;
+  },
 ): TurnTokenUsage {
   const usage = state.byTurnId.get(turnId);
   state.byTurnId.delete(turnId);
   if (state.activeTurnId === turnId) state.activeTurnId = undefined;
   const models = model === undefined ? {} : { models: [model] };
+  const extraFields = {
+    ...(extra?.speedTier !== undefined ? { speedTier: extra.speedTier } : {}),
+    ...(extra?.toolUses !== undefined && extra.toolUses > 0 ? { toolUses: extra.toolUses } : {}),
+  };
   if (!usage?.observed) {
     return {
       usageStatus: "unavailable",
       usageScope: "main_agent",
       hasSubagents: usage?.hasSubagents ?? false,
       ...models,
+      ...extraFields,
     };
   }
 
@@ -159,12 +168,13 @@ export function completeCodexTurnTokenUsage(
     usageScope: "main_agent",
     inputTokens: usage.inputTokens,
     cachedInputTokens: Math.min(usage.inputTokens, usage.cachedInputTokens),
-    ...(usage.cacheCreationTokens !== undefined
+    ...(usage.cacheCreationTokens !== undefined && usage.cacheCreationTokens > 0
       ? { cacheCreationTokens: Math.min(usage.inputTokens, usage.cacheCreationTokens) }
       : {}),
     outputTokens: usage.outputTokens,
     reasoningTokens: Math.min(usage.outputTokens, usage.reasoningTokens),
     hasSubagents: usage.hasSubagents,
     ...models,
+    ...extraFields,
   };
 }

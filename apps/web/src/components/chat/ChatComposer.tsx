@@ -293,6 +293,8 @@ import {
   usePreparingComposerImages,
   useSubmitAfterPreparingImages,
 } from "./preparingComposerImages";
+import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
+import type { ThreadSessionTotals } from "@t3tools/client-runtime/state/thread-telemetry";
 import { ComposerControlsBar } from "./ComposerControlsBar";
 import { composerCommandKeyHandler } from "./composerCommandKey";
 import { usePromptSuggestion } from "./usePromptSuggestion";
@@ -381,6 +383,9 @@ export interface ChatComposerProps {
   >;
 
   activeThreadId: ThreadId | null;
+  activeProviderThreadId?: import("@t3tools/contracts").ProviderThreadId | null;
+  contextWindow?: ContextWindowSnapshot | null;
+  sessionTotals?: ThreadSessionTotals | null;
   activeThread: Thread | undefined;
   activeThreadRuns: ReadonlyArray<OrchestrationV2Run>;
   promptHistoryEntries: ReadonlyArray<TimelineEntry>;
@@ -2673,6 +2678,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       onModelPickerOpenChange={setIsComposerModelPickerOpen}
       modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
       getModelDisabledReason={getModelDisabledReason}
+      activeThreadId={activeThreadId}
+      activeProviderThreadId={props.activeProviderThreadId ?? null}
+      contextWindow={props.contextWindow ?? null}
+      sessionTotals={props.sessionTotals ?? null}
+      canCompactContext={
+        canOperateThread &&
+        !compactThreadUnavailable &&
+        !compactDisabled &&
+        !isSendBusy &&
+        activeThreadId !== null
+      }
+      onCompactContext={compactThreadContextStable}
     />
   );
   // An open question owns the space above the composer. Only a machine problem,

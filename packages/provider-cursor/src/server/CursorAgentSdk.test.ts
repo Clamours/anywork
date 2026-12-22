@@ -509,4 +509,59 @@ describe("CursorAgentSdkRunner", () => {
       assert.equal(yield* plain.steer!("later"), "revert_to_followup");
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it("extracts checkpoint context breakdown categories and tree fallbacks", () => {
+    const withCategories = CursorAgentSdk.extractCursorContextUsage(
+      {
+        tokenDetails: {
+          usedTokens: 14_000,
+          maxTokens: 200_000,
+          breakdown: {
+            categories: [
+              { id: "system_prompt", label: "System", estimatedTokens: 4_000 },
+              { id: "mcp_tools", label: "MCP", estimatedTokens: 2_500 },
+              { id: "context_files", label: "Files", estimatedTokens: 7_500 },
+            ],
+          },
+        },
+      },
+      "2026-12-22T00:00:00.000Z",
+    );
+    assert.deepStrictEqual(withCategories, {
+      usedTokens: 14_000,
+      maxTokens: 200_000,
+      contextBreakdown: {
+        source: "provider_estimated",
+        totalTokens: 14_000,
+        maxTokens: 200_000,
+        freeTokens: 186_000,
+        entries: [
+          { category: "system_prompt", label: "System", tokens: 4_000 },
+          { category: "mcp_tools", label: "MCP", tokens: 2_500 },
+          { category: "context_files", label: "Files", tokens: 7_500 },
+        ],
+        capturedAt: "2026-12-22T00:00:00.000Z",
+      },
+    });
+
+    const withTree = CursorAgentSdk.extractCursorContextUsage(
+      {
+        tokenDetails: {
+          usedTokens: 9_000,
+          maxTokens: 100_000,
+          promptContextUsageTree: {
+            children: [{ id: "user_messages", label: "Prompts", tokens: 9_000 }],
+          },
+        },
+      },
+      "2026-12-22T00:00:00.000Z",
+    );
+    assert.deepStrictEqual(withTree?.contextBreakdown?.entries, [
+      { category: "user_messages", label: "Prompts", tokens: 9_000 },
+    ]);
+    assert.strictEqual(
+      CursorAgentSdk.extractCursorContextUsage({ tokenDetails: { usedTokens: 0, maxTokens: 0 } }),
+      undefined,
+    );
+  });
 });

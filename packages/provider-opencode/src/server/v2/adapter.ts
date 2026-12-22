@@ -43,6 +43,8 @@ import {
   type ProviderInstanceId,
   type RunId,
   type RuntimeRequestId,
+  type TurnCostSummary,
+  type TurnTimingMetrics,
 } from "@t3tools/contracts";
 import type * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -251,6 +253,22 @@ interface ActiveTurn {
     cacheWrite: number;
     output: number;
     reasoning: number;
+    costUsd: number;
+    hasCost: boolean;
+    otherInput: number;
+    otherOutput: number;
+    toolUses: number;
+  };
+  readonly timing: {
+    firstStepStartedAt: number | undefined;
+    firstStepTtftMs: number | undefined;
+    activeStepDispatchAt: number | null;
+    activeStepFirstTokenAt: number | null;
+    activeStepStreamedAt: number | null;
+    decodeDurationMs: number;
+    llmDurationMs: number;
+    toolDurationMs: number;
+    lastEventCreatedAt: number | undefined;
   };
   // Steps OpenCode started; a step that ends without tokens leaves the total partial.
   startedSteps: number;
@@ -797,21 +815,90 @@ const skillMentions = (text: string) => [
   ...new Set([...text.matchAll(SKILL_MENTION_PATTERN)].flatMap((match) => match[2] ?? [])),
 ];
 
+const buildOpenCode2StepTokenUsage = (
+  step: Tokens,
+  maxTokens: number | undefined,
+  maxOutputTokens: number | undefined,
+  updatedAt: string,
+) => {
+  const inputTokens = step.input + step.cache.read + step.cache.write;
+  const outputTokens = step.output + step.reasoning;
+  return {
+    usedTokens: inputTokens + outputTokens,
+    maxTokens: maxTokens ?? null,
+    ...(maxOutputTokens !== undefined && maxOutputTokens > 0 ? { maxOutputTokens } : {}),
+    inputTokens,
+    cachedInputTokens: step.cache.read,
+    ...(step.cache.write > 0 ? { cacheCreationTokens: step.cache.write } : {}),
+    outputTokens,
+    reasoningOutputTokens: step.reasoning,
+    updatedAt,
+  };
+};
+
+const turnTimingMetrics = (
+  turn: ActiveTurn,
+  completedAt: DateTime.Utc,
+): TurnTimingMetrics | undefined => {
+  const timing = turn.timing;
+  const completedMs = DateTime.toEpochMillis(completedAt);
+  const startedMs =
+    timing.firstStepStartedAt ?? DateTime.toEpochMillis(turn.providerTurn.startedAt ?? completedAt);
+  const endMs = timing.lastEventCreatedAt ?? completedMs;
+  const wallDurationMs = Math.max(0, Math.round(endMs - startedMs));
+  const decodeDurationMs = Math.round(timing.decodeDurationMs);
+  const llmDurationMs = Math.round(timing.llmDurationMs);
+  const toolDurationMs = Math.round(timing.toolDurationMs);
+  if (
+    wallDurationMs === 0 &&
+    timing.firstStepTtftMs === undefined &&
+    decodeDurationMs === 0 &&
+    llmDurationMs === 0
+  ) {
+    return undefined;
+  }
+  return {
+    ...(wallDurationMs > 0 ? { wallDurationMs } : {}),
+    ...(timing.firstStepTtftMs !== undefined
+      ? { ttftMs: timing.firstStepTtftMs, ttftSource: "provider_native" as const }
+      : {}),
+    ...(decodeDurationMs > 0 ? { decodeDurationMs, decodeSource: "provider_native" as const } : {}),
+    ...(llmDurationMs > 0 ? { llmDurationMs } : {}),
+    ...(toolDurationMs > 0 ? { toolDurationMs } : {}),
+    ...(turn.steps > 0 ? { stepCount: turn.steps } : {}),
+  };
+};
+
 const turnTokenUsage = (turn: ActiveTurn, status: OrchestrationV2ProviderTurn["status"]) => {
   // A step whose start was missed, in a reconnect gap or as an unreadable event, ran on an unreported model.
   const models =
     turn.models.size === 0 || turn.missedEvents || turn.steps > turn.startedSteps
       ? {}
       : { models: [...turn.models] };
+  const cost: TurnCostSummary | undefined =
+    turn.usage.hasCost && turn.usage.costUsd > 0
+      ? { amount: turn.usage.costUsd, currency: "USD", source: "provider_reported" }
+      : undefined;
+  const otherUsage =
+    turn.usage.otherInput > 0 || turn.usage.otherOutput > 0
+      ? { inputTokens: turn.usage.otherInput, outputTokens: turn.usage.otherOutput }
+      : undefined;
+  const extraFields = {
+    ...(cost !== undefined ? { cost } : {}),
+    ...(otherUsage !== undefined ? { otherUsage } : {}),
+    ...(turn.usage.toolUses > 0 ? { toolUses: turn.usage.toolUses } : {}),
+  };
   return turn.steps === 0
     ? {
         usageScope: "main_agent" as const,
         usageStatus: "unavailable" as const,
         hasSubagents: turn.usedSubagents,
         ...models,
+        ...extraFields,
       }
     : {
         ...models,
+        ...extraFields,
         usageScope: "main_agent" as const,
         usageStatus:
           status === "completed" && !turn.missedEvents && turn.steps >= turn.startedSteps
@@ -873,10 +960,13 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
     const sessionScope = yield* Effect.scope;
     // Project config changes model limits; key by directory because this runtime serves all instance threads.
     const contextWindows = new Map<string, Map<string, number>>();
+    const outputLimits = new Map<string, Map<string, number>>();
     const modelVariants = new Map<string, Map<string, ReadonlySet<string>>>();
     const directoryOf = (cwd: string | null | undefined) => cwd ?? host.paths.cwd;
     const windowOf = (cwd: string | null | undefined, model: string) =>
       contextWindows.get(directoryOf(cwd))?.get(model);
+    const outputLimitOf = (cwd: string | null | undefined, model: string) =>
+      outputLimits.get(directoryOf(cwd))?.get(model);
     const listedModelRef = (selection: ModelSelection, cwd: string | null | undefined) =>
       modelRef(selection, modelVariants.get(directoryOf(cwd))?.get(selection.model));
     const now = yield* DateTime.now;
@@ -1667,7 +1757,29 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       startedAt: new Map(),
       ordinals: new Map(),
       nextOrdinal: providerTurn.ordinal * 100 + 1,
-      usage: { input: 0, cached: 0, cacheWrite: 0, output: 0, reasoning: 0 },
+      usage: {
+        input: 0,
+        cached: 0,
+        cacheWrite: 0,
+        output: 0,
+        reasoning: 0,
+        costUsd: 0,
+        hasCost: false,
+        otherInput: 0,
+        otherOutput: 0,
+        toolUses: 0,
+      },
+      timing: {
+        firstStepStartedAt: undefined,
+        firstStepTtftMs: undefined,
+        activeStepDispatchAt: null,
+        activeStepFirstTokenAt: null,
+        activeStepStreamedAt: null,
+        decodeDurationMs: 0,
+        llmDurationMs: 0,
+        toolDurationMs: 0,
+        lastEventCreatedAt: undefined,
+      },
       startedSteps: 0,
       missedEvents: false,
       steps: 0,
@@ -2404,25 +2516,27 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         terminal.status === "failed" ? terminal.failure : undefined,
       );
       const window = windowOf(turn.input.runtimePolicy.cwd, turn.input.modelSelection.model);
+      const outputLimit = outputLimitOf(
+        turn.input.runtimePolicy.cwd,
+        turn.input.modelSelection.model,
+      );
       const lastStep = turn.lastStep;
+      const timing = turnTimingMetrics(turn, completedAt);
       yield* emitProviderTurn(state, turn, {
         ...turn.providerTurn,
         status: terminal.status,
         completedAt,
+        ...(timing === undefined ? {} : { timing }),
         turnTokenUsage: turnTokenUsage(turn, terminal.status),
         ...(lastStep === undefined
           ? {}
           : {
-              tokenUsage: {
-                usedTokens:
-                  lastStep.input + lastStep.cache.read + lastStep.cache.write + lastStep.output,
-                maxTokens: window ?? null,
-                inputTokens: lastStep.input + lastStep.cache.read + lastStep.cache.write,
-                cachedInputTokens: lastStep.cache.read,
-                outputTokens: lastStep.output,
-                reasoningOutputTokens: lastStep.reasoning,
-                updatedAt: DateTime.formatIso(completedAt),
-              },
+              tokenUsage: buildOpenCode2StepTokenUsage(
+                lastStep,
+                window,
+                outputLimit,
+                DateTime.formatIso(completedAt),
+              ),
             }),
       });
       // Subagent turns are runless; their calls own settlement.
@@ -2865,6 +2979,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           if (event.data.name === "question") return;
           if (event.data.name === "subagent") return yield* startCall(state, turn, event.data.id);
           turn.tools.set(event.data.id, { name: event.data.name, input: {} });
+          turn.usage.toolUses += 1;
           turn.startedAt.set(event.data.id, yield* DateTime.now);
           return yield* emitTool(state, turn, event.data.id, "running");
         case "session.tool.called": {
@@ -2981,16 +3096,80 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
             startedAt: yield* DateTime.now,
           };
           return yield* emitCompaction(state, turn, "running");
-        case "session.compaction.ended":
+        case "session.compaction.ended": {
+          if (event.data.tokens !== undefined) {
+            const tokens = event.data.tokens;
+            turn.usage.otherInput += tokens.input + tokens.cache.read + tokens.cache.write;
+            turn.usage.otherOutput += tokens.output + tokens.reasoning;
+          }
+          if (
+            typeof event.data.cost === "number" &&
+            Number.isFinite(event.data.cost) &&
+            event.data.cost >= 0
+          ) {
+            turn.usage.costUsd += event.data.cost;
+            turn.usage.hasCost = true;
+          }
           return yield* emitCompaction(state, turn, "completed", event.data.text);
+        }
         case "session.compaction.failed":
           return yield* emitCompaction(state, turn, "failed");
         case "session.step.started":
           turn.startedSteps += 1;
           turn.models.add(`${event.data.model.providerID}/${event.data.model.id}`);
+          turn.timing.activeStepDispatchAt = event.data.started;
+          turn.timing.activeStepFirstTokenAt = event.created;
+          turn.timing.activeStepStreamedAt = null;
+          if (turn.timing.firstStepStartedAt === undefined) {
+            turn.timing.firstStepStartedAt = event.data.started;
+          }
+          if (turn.timing.firstStepTtftMs === undefined && event.created >= event.data.started) {
+            turn.timing.firstStepTtftMs = Math.round(event.created - event.data.started);
+          }
+          return;
+        case "session.step.streamed":
+          turn.timing.activeStepStreamedAt = event.created;
+          if (
+            turn.timing.activeStepFirstTokenAt !== null &&
+            event.created >= turn.timing.activeStepFirstTokenAt
+          ) {
+            turn.timing.decodeDurationMs += event.created - turn.timing.activeStepFirstTokenAt;
+          }
+          if (
+            turn.timing.activeStepDispatchAt !== null &&
+            event.created >= turn.timing.activeStepDispatchAt
+          ) {
+            turn.timing.llmDurationMs += event.created - turn.timing.activeStepDispatchAt;
+          }
+          turn.timing.lastEventCreatedAt = event.created;
           return;
         case "session.step.ended":
         case "session.step.failed": {
+          if (
+            turn.timing.activeStepStreamedAt !== null &&
+            event.created >= turn.timing.activeStepStreamedAt
+          ) {
+            turn.timing.toolDurationMs += event.created - turn.timing.activeStepStreamedAt;
+          } else if (
+            turn.timing.activeStepDispatchAt !== null &&
+            event.created >= turn.timing.activeStepDispatchAt
+          ) {
+            turn.timing.llmDurationMs += event.created - turn.timing.activeStepDispatchAt;
+          }
+          turn.timing.activeStepDispatchAt = null;
+          turn.timing.activeStepFirstTokenAt = null;
+          turn.timing.activeStepStreamedAt = null;
+          turn.timing.lastEventCreatedAt = event.created;
+
+          if (
+            event.type === "session.step.ended" &&
+            typeof event.data.cost === "number" &&
+            Number.isFinite(event.data.cost) &&
+            event.data.cost >= 0
+          ) {
+            turn.usage.costUsd += event.data.cost;
+            turn.usage.hasCost = true;
+          }
           const tokens = event.data.tokens;
           if (tokens === undefined) return;
           turn.steps += 1;
@@ -3000,6 +3179,21 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           turn.usage.cacheWrite += tokens.cache.write;
           turn.usage.output += tokens.output + tokens.reasoning;
           turn.usage.reasoning += tokens.reasoning;
+          const now = yield* DateTime.now;
+          const window = windowOf(turn.input.runtimePolicy.cwd, turn.input.modelSelection.model);
+          const outputLimit = outputLimitOf(
+            turn.input.runtimePolicy.cwd,
+            turn.input.modelSelection.model,
+          );
+          yield* emitProviderTurn(state, turn, {
+            ...turn.providerTurn,
+            tokenUsage: buildOpenCode2StepTokenUsage(
+              tokens,
+              window,
+              outputLimit,
+              DateTime.formatIso(now),
+            ),
+          });
           return;
         }
         case "session.retry.scheduled":
@@ -4042,6 +4236,8 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       Effect.suspend(() => {
         const windows = contextWindows.get(directory) ?? new Map<string, number>();
         contextWindows.set(directory, windows);
+        const outputs = outputLimits.get(directory) ?? new Map<string, number>();
+        outputLimits.set(directory, outputs);
         const variants = modelVariants.get(directory) ?? new Map<string, ReadonlySet<string>>();
         modelVariants.set(directory, variants);
         return client.model.list({ location: { directory } }).pipe(
@@ -4051,6 +4247,9 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
               for (const model of models.data) {
                 const slug = `${model.providerID}/${model.id}`;
                 windows.set(slug, model.limit.input ?? model.limit.context);
+                if (typeof model.limit.output === "number" && model.limit.output > 0) {
+                  outputs.set(slug, model.limit.output);
+                }
                 variants.set(slug, new Set(model.variants.map((variant) => variant.id)));
               }
             }),

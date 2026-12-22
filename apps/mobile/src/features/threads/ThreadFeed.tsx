@@ -1,3 +1,11 @@
+import type { TurnTelemetrySummary } from "@t3tools/client-runtime/state/thread-telemetry";
+import type { ProviderTurnLiveTelemetry } from "@t3tools/contracts";
+import type { TurnTelemetryDisplayMode } from "@t3tools/contracts/settings";
+import {
+  MobileLiveTurnSpeedBadge,
+  MobileTurnTelemetryPill,
+  TurnTelemetrySheet,
+} from "./TurnTelemetryRow";
 import { CollapsibleUserMessageBody } from "./CollapsibleUserMessageBody";
 import { msg, T, useGT, useLocale, useMessages } from "gt-react-native";
 import { m } from "../../i18n/messages";
@@ -377,6 +385,9 @@ export interface ThreadFeedHistoryControls {
 
 export interface ThreadFeedProps {
   readonly toolCallVisibility?: ToolCallVisibility;
+  readonly turnTelemetryDisplay?: TurnTelemetryDisplayMode;
+  readonly turnTelemetryByRunId?: ReadonlyMap<RunId, TurnTelemetrySummary>;
+  readonly activeTurnLiveTelemetry?: ProviderTurnLiveTelemetry | null;
   readonly worktreeSetup?: WorktreeSetupCardProps | null;
   readonly preparingWorktree?: boolean;
   readonly queuedMessages: ReadonlyArray<QueuedThreadMessage>;
@@ -2035,6 +2046,10 @@ function renderFeedEntry(
     readonly workGroupScrollPositions: Map<string, ThreadWorkGroupScrollPosition>;
     readonly terminalAssistantMessageIds: ReadonlySet<string>;
     readonly unsettledTurnId: RunId | null;
+    readonly turnTelemetryDisplay: TurnTelemetryDisplayMode;
+    readonly turnTelemetryByRunId: ReadonlyMap<RunId, TurnTelemetrySummary> | undefined;
+    readonly activeTurnLiveTelemetry: ProviderTurnLiveTelemetry | null;
+    readonly onInspectTelemetry: (telemetry: TurnTelemetrySummary) => void;
     readonly compactionLabelsByEntryId: ReadonlyMap<string, { title: string; compacting: string }>;
     readonly failedRunIds: ReadonlySet<RunId>;
     readonly onCopyWorkRow: (rowId: string, value: string) => void;
@@ -2766,7 +2781,7 @@ function renderFeedEntry(
           />
         ) : null}
         {showAssistantMeta ? (
-          <View className="mt-1 flex-row items-center gap-1">
+          <View className="mt-1 flex-row flex-wrap items-center gap-1">
             {renderedText.trim().length > 0 ? (
               <CopyTextButton
                 accessibilityLabel={m(msg("Copy message"))}
@@ -2789,7 +2804,19 @@ function renderFeedEntry(
             <Text className="font-t3-medium text-xs tabular-nums text-foreground-secondary">
               {timestampLabel}
             </Text>
+            {message.runId && props.turnTelemetryByRunId?.get(message.runId) ? (
+              <MobileTurnTelemetryPill
+                telemetry={props.turnTelemetryByRunId.get(message.runId)!}
+                displayMode={props.turnTelemetryDisplay}
+                onInspect={props.onInspectTelemetry}
+              />
+            ) : null}
           </View>
+        ) : assistantTurnStillInProgress && props.turnTelemetryDisplay !== "off" ? (
+          <MobileLiveTurnSpeedBadge
+            text={renderedText}
+            liveTelemetry={props.activeTurnLiveTelemetry}
+          />
         ) : null}
       </Animated.View>
     );
@@ -4200,9 +4227,15 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
   const [setupDetailsThreadId, setSetupDetailsThreadId] = useState<string | null>(null);
   const setupDetailsOpen = setupDetailsThreadId === props.threadId && !!props.worktreeSetup;
   const openSetupDetails = () => setSetupDetailsThreadId(props.threadId);
+  const [inspectedTelemetry, setInspectedTelemetry] = useState<TurnTelemetrySummary | null>(null);
+  const turnTelemetryDisplay = props.turnTelemetryDisplay ?? "hover";
+  const activeTurnLiveTelemetry = props.activeTurnLiveTelemetry ?? null;
   const listAppearanceData = {
     gt,
     setupDetailsOpen,
+    turnTelemetryDisplay,
+    turnTelemetryByRunId: props.turnTelemetryByRunId,
+    activeTurnLiveTelemetry,
     disclosureLayout,
     reduceMotion,
     onCiteAssistantText: props.onCiteAssistantText,
@@ -4715,6 +4748,10 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
             workGroupScrollPositions,
             terminalAssistantMessageIds,
             unsettledTurnId,
+            turnTelemetryDisplay,
+            turnTelemetryByRunId: props.turnTelemetryByRunId,
+            activeTurnLiveTelemetry,
+            onInspectTelemetry: setInspectedTelemetry,
             compactionLabelsByEntryId,
             failedRunIds,
             onCopyWorkRow,
@@ -4918,6 +4955,12 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
           <WorktreeSetupDetails
             {...props.worktreeSetup}
             onClose={() => setSetupDetailsThreadId(null)}
+          />
+        ) : null}
+        {inspectedTelemetry !== null ? (
+          <TurnTelemetrySheet
+            telemetry={inspectedTelemetry}
+            onClose={() => setInspectedTelemetry(null)}
           />
         ) : null}
         <FilePreviewModal source={expandedFile} onRequestClose={closeFilePreview} />

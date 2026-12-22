@@ -10,12 +10,17 @@ import type {
   SteerAckOutcome,
 } from "@cursor/sdk";
 import {
+  type ContextBreakdown,
+  type ContextBreakdownCategory,
+  type ContextBreakdownEntry,
   NonNegativeInt,
   type OrchestrationV2ProviderSession,
   ProviderDriverKind,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -131,18 +136,129 @@ export interface CursorAgentSdkRun {
   readonly cancel: Effect.Effect<void, CursorAgentSdkRunnerError>;
   /** Absent on test doubles that never steer. The live runner always sets it. */
   readonly steer?: (text: string) => Effect.Effect<SteerAckOutcome, CursorAgentSdkRunnerError>;
+  /** Wall-clock epoch ms when the first output/thinking delta arrived from the SDK, before buffering. */
+  readonly firstOutputDeltaAtMs?: () => number | undefined;
 }
 
 export interface CursorContextUsage {
   readonly usedTokens: number;
   readonly maxTokens: number;
+  readonly contextBreakdown?: ContextBreakdown;
 }
+
+const CursorBreakdownCategorySchema = Schema.Struct({
+  id: Schema.optionalKey(Schema.String),
+  label: Schema.optionalKey(Schema.String),
+  estimatedTokens: Schema.optionalKey(NonNegativeInt),
+  tokens: Schema.optionalKey(NonNegativeInt),
+});
 
 // The SDK types a checkpoint as `unknown`; Cursor keeps the conversation's context fill on it.
 const CursorCheckpoint = Schema.Struct({
-  tokenDetails: Schema.Struct({ usedTokens: NonNegativeInt, maxTokens: NonNegativeInt }),
+  tokenDetails: Schema.Struct({
+    usedTokens: NonNegativeInt,
+    maxTokens: NonNegativeInt,
+    breakdown: Schema.optionalKey(
+      Schema.Struct({
+        categories: Schema.optionalKey(Schema.Array(CursorBreakdownCategorySchema)),
+      }),
+    ),
+    promptContextUsageTree: Schema.optionalKey(Schema.Unknown),
+  }),
 });
 const decodeCursorCheckpoint = Schema.decodeUnknownOption(CursorCheckpoint);
+
+function mapCursorBreakdownCategory(rawId: string | undefined): ContextBreakdownCategory {
+  const normalized = (rawId ?? "").trim().toLowerCase();
+  if (normalized.includes("system") && normalized.includes("tool")) return "system_tools";
+  if (normalized.includes("system") || normalized.includes("instruction")) return "system_prompt";
+  if (normalized.includes("mcp")) return "mcp_tools";
+  if (normalized.includes("tool_result") || normalized.includes("tool-result")) {
+    return "tool_results";
+  }
+  if (normalized.includes("tool_call") || normalized.includes("tool-call")) return "tool_calls";
+  if (normalized.includes("tool")) return "system_tools";
+  if (normalized.includes("skill")) return "skills";
+  if (normalized.includes("memory") || normalized.includes("rule")) return "memory";
+  if (normalized.includes("agent") || normalized.includes("subagent")) return "agents";
+  if (normalized.includes("file") || normalized.includes("codebase")) return "context_files";
+  if (normalized.includes("user")) return "user_messages";
+  if (normalized.includes("assistant") || normalized.includes("model")) return "assistant_messages";
+  if (normalized.includes("attach") || normalized.includes("image")) return "attachments";
+  if (normalized.includes("compact") || normalized.includes("buffer")) return "autocompact_buffer";
+  return "other";
+}
+
+function cursorTreeBreakdownEntries(tree: unknown): ReadonlyArray<ContextBreakdownEntry> {
+  if (typeof tree !== "object" || tree === null) return [];
+  const rawNodes = Array.isArray(tree)
+    ? tree
+    : "children" in tree && Array.isArray(tree.children)
+      ? tree.children
+      : [tree];
+  const entries: Array<ContextBreakdownEntry> = [];
+  for (const node of rawNodes) {
+    if (typeof node !== "object" || node === null) continue;
+    const rec = node as Record<string, unknown>;
+    const tokens =
+      typeof rec.estimatedTokens === "number" && Number.isFinite(rec.estimatedTokens)
+        ? Math.max(0, Math.round(rec.estimatedTokens))
+        : typeof rec.tokens === "number" && Number.isFinite(rec.tokens)
+          ? Math.max(0, Math.round(rec.tokens))
+          : undefined;
+    if (tokens === undefined || tokens <= 0) continue;
+    const id =
+      typeof rec.id === "string" ? rec.id : typeof rec.name === "string" ? rec.name : undefined;
+    const rawLabel =
+      typeof rec.label === "string" ? rec.label : typeof rec.name === "string" ? rec.name : id;
+    const label = rawLabel?.trim().slice(0, 120);
+    entries.push({
+      category: mapCursorBreakdownCategory(id ?? label),
+      ...(label ? { label } : {}),
+      tokens,
+    });
+  }
+  return entries;
+}
+
+export function extractCursorContextUsage(
+  checkpoint: unknown,
+  capturedAt: string = DateTime.formatIso(DateTime.nowUnsafe()),
+): CursorContextUsage | undefined {
+  const details = Option.getOrUndefined(decodeCursorCheckpoint(checkpoint))?.tokenDetails;
+  // An unset protobuf message reads as zeros.
+  if (details === undefined || details.maxTokens === 0) return undefined;
+
+  const entries: Array<ContextBreakdownEntry> = [];
+  for (const category of details.breakdown?.categories ?? []) {
+    const tokens = category.estimatedTokens ?? category.tokens;
+    if (tokens === undefined || tokens <= 0) continue;
+    const label = (category.label ?? category.id)?.trim().slice(0, 120);
+    entries.push({
+      category: mapCursorBreakdownCategory(category.id ?? category.label),
+      ...(label ? { label } : {}),
+      tokens,
+    });
+  }
+  const resolvedEntries =
+    entries.length > 0 ? entries : cursorTreeBreakdownEntries(details.promptContextUsageTree);
+  const contextBreakdown: ContextBreakdown | undefined =
+    resolvedEntries.length > 0
+      ? {
+          source: "provider_estimated",
+          totalTokens: details.usedTokens,
+          maxTokens: details.maxTokens,
+          freeTokens: Math.max(0, details.maxTokens - details.usedTokens),
+          entries: resolvedEntries,
+          capturedAt,
+        }
+      : undefined;
+  return {
+    usedTokens: details.usedTokens,
+    maxTokens: details.maxTokens,
+    ...(contextBreakdown === undefined ? {} : { contextBreakdown }),
+  };
+}
 
 export interface CursorAgentSdkSession {
   readonly agentId: string;
@@ -656,7 +772,9 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
             listenForBackgroundShells(agent.agentId, shellListener);
           }
 
+          const clock = yield* Clock.Clock;
           let callbacksReady = false;
+          let firstOutputDeltaAtMs: number | undefined;
           const pendingUpdates: Array<InteractionUpdate> = [];
           let callbackFailure: { readonly cause: unknown } | undefined;
           let callbackChain = Promise.resolve();
@@ -692,6 +810,13 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
                 const options: SendOptions = {
                   ...sendInput.options,
                   onDelta: async ({ update }) => {
+                    if (
+                      firstOutputDeltaAtMs === undefined &&
+                      (update.type === "text-delta" || update.type === "thinking-delta") &&
+                      update.text.length > 0
+                    ) {
+                      firstOutputDeltaAtMs = clock.currentTimeMillisUnsafe();
+                    }
                     if (!callbacksReady) {
                       pendingUpdates.push(update);
                       return;
@@ -787,6 +912,7 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
           return {
             runId: run.id,
             agentId: run.agentId,
+            firstOutputDeltaAtMs: () => firstOutputDeltaAtMs,
             wait: Effect.tryPromise({
               try: async () => {
                 const result = await run.wait();
@@ -903,11 +1029,11 @@ export const makeCursorAgentSdkRunner = Effect.fn("makeCursorAgentSdkRunner")(fu
           try: async () => (await storeView()).checkpointStore.loadLatest(agent.agentId),
           catch: (cause) => runnerError(cause, "agent.checkpoint.load"),
         }).pipe(
-          Effect.map((checkpoint) => {
-            const usage = Option.getOrUndefined(decodeCursorCheckpoint(checkpoint))?.tokenDetails;
-            // An unset protobuf message reads as zeros.
-            return usage === undefined || usage.maxTokens === 0 ? undefined : usage;
-          }),
+          Effect.flatMap((checkpoint) =>
+            DateTime.now.pipe(
+              Effect.map((now) => extractCursorContextUsage(checkpoint, DateTime.formatIso(now))),
+            ),
+          ),
         ),
         runCheckpointed: (runId) =>
           Effect.tryPromise({

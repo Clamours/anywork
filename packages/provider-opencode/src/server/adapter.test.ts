@@ -968,6 +968,11 @@ describe("OpenCodeAdapterV2", () => {
                 cacheCreationTokens: 8,
                 outputTokens: 14,
                 reasoningTokens: 4,
+                cost: {
+                  amount: 0.02,
+                  currency: "USD",
+                  source: "provider_reported",
+                },
                 hasSubagents: false,
               },
         );

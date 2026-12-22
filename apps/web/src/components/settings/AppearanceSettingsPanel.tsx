@@ -7,6 +7,7 @@ import {
   type ChatWidth,
   type EffortDisplay,
   type EnvironmentIdentificationMode,
+  type TurnTelemetryDisplayMode,
   MAX_APPEARANCE_CONTRAST,
   MAX_GLASS_OPACITY,
   MAX_PANEL_ANIMATION_DURATION_MS,
@@ -71,6 +72,12 @@ const CHAT_WIDTH_LABELS: Record<ChatWidth, string> = {
 const EFFORT_DISPLAY_LABELS: Record<EffortDisplay, string> = {
   label: msg("Word", { $context: "show effort as a word" }),
   bars: msg("Bars", { $context: "show effort as bars" }),
+};
+
+const TURN_TELEMETRY_LABELS: Record<TurnTelemetryDisplayMode, string> = {
+  hover: msg("On hover"),
+  always: msg("Always show"),
+  off: msg("Hidden"),
 };
 
 export function AppearanceSettingsPanel() {
@@ -317,6 +324,51 @@ export function AppearanceSettingsPanel() {
                 <SelectPopup align="end" alignItemWithTrigger={false}>
                   <SelectItem value="label">{gt("Word (default)")}</SelectItem>
                   <SelectItem value="bars">{m(EFFORT_DISPLAY_LABELS.bars)}</SelectItem>
+                </SelectPopup>
+              </Select>
+            </div>
+          }
+        />
+        <SettingsRow
+          {...searchableSetting("turn-telemetry-display")}
+          description={gt(
+            "Show per-response output speed (tok/s), time to first token, token breakdown, and estimated cost.",
+          )}
+          resetAction={
+            settings.turnTelemetryDisplay !== DEFAULT_UNIFIED_SETTINGS.turnTelemetryDisplay ? (
+              <SettingResetButton
+                ariaLabel={gt("Reset response stats display to default")}
+                onClick={() =>
+                  updateSettings({
+                    turnTelemetryDisplay: DEFAULT_UNIFIED_SETTINGS.turnTelemetryDisplay,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <div className="w-full sm:w-40">
+              <Select
+                value={settings.turnTelemetryDisplay}
+                onValueChange={(value) => {
+                  if (value === "hover" || value === "always" || value === "off") {
+                    updateSettings({ turnTelemetryDisplay: value });
+                  }
+                }}
+              >
+                <SelectTrigger
+                  size="sm"
+                  className="w-full min-w-0"
+                  aria-label={gt("Response stats")}
+                >
+                  <SelectValue>
+                    {m(TURN_TELEMETRY_LABELS[settings.turnTelemetryDisplay])}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  <SelectItem value="hover">{gt("On hover (default)")}</SelectItem>
+                  <SelectItem value="always">{m(TURN_TELEMETRY_LABELS.always)}</SelectItem>
+                  <SelectItem value="off">{m(TURN_TELEMETRY_LABELS.off)}</SelectItem>
                 </SelectPopup>
               </Select>
             </div>

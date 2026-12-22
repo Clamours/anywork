@@ -364,9 +364,14 @@ import { hasAvailableCompactionProvider } from "./chat/compaction.logic";
 import {
   deriveLatestContextWindowSnapshot,
   hasDismissedResumeCompaction,
+  keptProviderTurns,
   latestProviderTurnTokenUsage,
   shouldOfferResumeCompaction,
 } from "@t3tools/client-runtime/state/context-window";
+import {
+  deriveThreadSessionTotals,
+  deriveTurnTelemetryByRunId,
+} from "@t3tools/client-runtime/state/thread-telemetry";
 import {
   MOBILE_COMPOSER_VIEW_TRANSITION_NAME,
   MOBILE_DRAFT_HEADLINE_VIEW_TRANSITION_NAME,
@@ -580,11 +585,22 @@ export default function ChatView(props: ChatViewProps) {
   const activeProviderThread = serverProjection?.providerThreads.find(
     (thread) => thread.id === serverProjection.thread.activeProviderThreadId,
   );
+  const activeKeptProviderTurns = serverProjection ? keptProviderTurns(serverProjection) : [];
   const activeThreadLiveTokenUsage = latestProviderTurnTokenUsage(
-    serverProjection?.providerTurns ?? [],
+    activeKeptProviderTurns,
     serverProjection,
     activeProviderThread,
   );
+  const activeSessionTotals = serverProjection
+    ? deriveThreadSessionTotals(serverProjection, activeProviderThread?.id ?? null)
+    : null;
+  const turnTelemetryByRunId = serverProjection
+    ? deriveTurnTelemetryByRunId(serverProjection)
+    : undefined;
+  const activeTurnLiveTelemetry =
+    activeKeptProviderTurns.findLast(
+      (turn) => turn.status === "running" && turn.liveTelemetry !== undefined,
+    )?.liveTelemetry ?? null;
   const serverVisibleTurnItems = useQuietThreadVisibleTurnItems(routeThreadDetailRef);
   const serverThreadHistory = useThreadHistory(routeThreadDetailRef);
   const threadHistoryControls = (() => {
@@ -3520,6 +3536,9 @@ export default function ChatView(props: ChatViewProps) {
               routeThreadRef={routeThreadRef}
               draftId={draftId}
               activeThreadId={activeThreadId}
+              activeProviderThreadId={activeProviderThread?.id ?? null}
+              contextWindow={activeContextWindow}
+              sessionTotals={activeSessionTotals}
               activeThread={activeThread}
               activeThreadRuns={serverProjection?.runs ?? EMPTY_RUNS}
               promptHistoryEntries={timelineEntries}
@@ -3909,6 +3928,8 @@ export default function ChatView(props: ChatViewProps) {
                   footer={timelineFooter}
                   listRef={legendListRef}
                   runs={serverProjection?.runs ?? []}
+                  {...(turnTelemetryByRunId === undefined ? {} : { turnTelemetryByRunId })}
+                  activeTurnLiveTelemetry={activeTurnLiveTelemetry}
                   latestRun={activeActivityRun}
                   announcedRun={announcedRun(activeActivityRun, serverProjection?.runs ?? [])}
                   detailBehindShell={isDetailBehindShell(
@@ -4149,7 +4170,6 @@ export default function ChatView(props: ChatViewProps) {
                       providerInstanceId: activeProviderInstanceId,
                       providers: providerStatuses,
                       sources: serverConfig?.usageLimitSources ?? EMPTY_USAGE_LIMIT_SOURCES,
-                      contextWindow: activeContextWindow,
                     }}
                   />
                 ) : null}

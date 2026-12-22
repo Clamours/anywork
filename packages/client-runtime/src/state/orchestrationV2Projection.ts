@@ -390,22 +390,31 @@ export function applyOrchestrationV2ProjectionEvent(
             : base.thread,
         providerThreads: upsertEntity(base.providerThreads, event.payload),
       };
-    case "provider-turn.updated":
+    case "provider-turn.updated": {
+      const existing = base.providerTurns.find((turn) => turn.id === event.payload.id);
+      const tokenUsage = event.payload.tokenUsage ?? existing?.tokenUsage;
+      const turnTokenUsage = event.payload.turnTokenUsage ?? existing?.turnTokenUsage;
+      const timing = event.payload.timing ?? existing?.timing;
+      const isTerminal =
+        event.payload.status === "completed" ||
+        event.payload.status === "interrupted" ||
+        event.payload.status === "failed" ||
+        event.payload.status === "cancelled";
+      const liveTelemetry = isTerminal
+        ? undefined
+        : (event.payload.liveTelemetry ?? existing?.liveTelemetry);
+      const { liveTelemetry: _droppedLiveTelemetry, ...payloadWithoutLive } = event.payload;
       return {
         ...base,
         providerTurns: upsertEntity(base.providerTurns, {
-          ...event.payload,
-          ...((event.payload.tokenUsage ??
-            base.providerTurns.find((turn) => turn.id === event.payload.id)?.tokenUsage) ===
-          undefined
-            ? {}
-            : {
-                tokenUsage:
-                  event.payload.tokenUsage ??
-                  base.providerTurns.find((turn) => turn.id === event.payload.id)?.tokenUsage,
-              }),
+          ...payloadWithoutLive,
+          ...(tokenUsage === undefined ? {} : { tokenUsage }),
+          ...(turnTokenUsage === undefined ? {} : { turnTokenUsage }),
+          ...(timing === undefined ? {} : { timing }),
+          ...(liveTelemetry === undefined ? {} : { liveTelemetry }),
         }),
       };
+    }
     case "runtime-request.updated":
       return { ...base, runtimeRequests: upsertEntity(base.runtimeRequests, event.payload) };
     case "message.updated":

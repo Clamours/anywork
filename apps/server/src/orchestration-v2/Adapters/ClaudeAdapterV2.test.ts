@@ -11073,6 +11073,14 @@ describe("ClaudeAdapterV2 background wake turns", () => {
             cachedInputTokens: 0,
             cacheCreationTokens: 0,
             otherUsage: { inputTokens: 0, outputTokens: 0 },
+            modelBreakdown: [
+              {
+                model: "gateway-model",
+                inputTokens: 1,
+                outputTokens: 1,
+                costUsd: 0,
+              },
+            ],
           });
         }
       }).pipe(

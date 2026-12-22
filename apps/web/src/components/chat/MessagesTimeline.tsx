@@ -17,12 +17,14 @@ import {
   type MessageId,
   type OrchestrationV2ThreadContentChangeEntry,
   type OrchestrationV2TurnItem,
+  type ProviderTurnLiveTelemetry,
   type RunAttemptId,
   type ServerProviderSkill,
   type RunId,
   ThreadId,
   type ThreadOfficeDocument,
 } from "@t3tools/contracts";
+import type { TurnTelemetrySummary } from "@t3tools/client-runtime/state/thread-telemetry";
 import { parseScopedThreadKey } from "@t3tools/client-runtime/environment";
 import { resolveWorkGroupScrollAnchor } from "@t3tools/client-runtime/work-log/scroll-anchor";
 import type { WorkflowOpening } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -322,6 +324,8 @@ interface MessagesTimelineProps {
   workspaceRoot: string | undefined;
   skills?: ReadonlyArray<ServerProviderSkill>;
   runs: ReadonlyArray<HandoffTimelineRun>;
+  turnTelemetryByRunId?: ReadonlyMap<RunId, TurnTelemetrySummary>;
+  activeTurnLiveTelemetry?: ProviderTurnLiveTelemetry | null;
   anchorMessageId: MessageId | null;
   onAnchorReady: (messageId: MessageId, anchorIndex: number) => void;
   onAnchorSizeChanged: (messageId: MessageId, size: number) => void;
@@ -431,6 +435,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   workspaceRoot,
   skills = EMPTY_TIMELINE_SKILLS,
   runs: runsProp,
+  turnTelemetryByRunId,
+  activeTurnLiveTelemetry = null,
   anchorMessageId,
   onAnchorReady,
   onAnchorSizeChanged,
@@ -1205,6 +1211,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     workGroupViewState,
+    ...(turnTelemetryByRunId === undefined ? {} : { turnTelemetryByRunId }),
+    activeTurnLiveTelemetry,
   };
   const compactionAwaitingRow =
     isCompacting &&

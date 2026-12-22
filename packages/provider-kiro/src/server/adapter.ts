@@ -1,6 +1,10 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSelfInvocation, type SelfInvocation } from "@t3tools/shared/nodeRuntime";
 import {
+  type ContextBreakdown,
+  type ContextBreakdownCategory,
+  type ContextBreakdownEntry,
+  type ContextBreakdownItem,
   type ModelSelection,
   ProviderDriverKind,
   type OrchestrationV2ProviderCapabilities,
@@ -8,6 +12,7 @@ import {
 import { KiroSettings } from "../settings.ts";
 import { getModelSelectionStringOptionValue } from "@t3tools/shared/model";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -26,6 +31,7 @@ import {
   type AcpAdapterV2Flavor,
   type AcpAdapterV2RuntimeInput,
   type AcpAdapterV2SubagentUpdate,
+  type AcpTurnTelemetryUpdate,
 } from "@t3tools/provider-acp/server/adapter";
 import type { AcpToolCallState } from "@t3tools/provider-acp/server/runtimeModel";
 import { makeAcpNativeLoggerFactory } from "@t3tools/provider-acp/server/nativeLogging";
@@ -521,6 +527,202 @@ function extractKiroSubagentUpdate(tool: AcpToolCallState): AcpAdapterV2Subagent
   };
 }
 
+function kiroRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function kiroFiniteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+function kiroNonNegativeInt(value: unknown): number | undefined {
+  const num = kiroFiniteNumber(value);
+  return num !== undefined && num >= 0 ? Math.round(num) : undefined;
+}
+
+function kiroBreakdownItems(raw: unknown): ReadonlyArray<ContextBreakdownItem> | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const items: Array<ContextBreakdownItem> = [];
+  for (const entry of raw.slice(0, 50)) {
+    const record = kiroRecord(entry);
+    if (record === undefined) continue;
+    const rawName =
+      typeof record.name === "string"
+        ? record.name
+        : typeof record.path === "string"
+          ? record.path
+          : undefined;
+    const name = rawName?.trim().slice(0, 200);
+    if (!name) continue;
+    const tokens = kiroNonNegativeInt(record.tokens);
+    const percent = kiroFiniteNumber(record.percent);
+    items.push({
+      name,
+      ...(tokens !== undefined ? { tokens } : {}),
+      ...(percent !== undefined && percent >= 0 ? { percent } : {}),
+    });
+  }
+  return items.length > 0 ? items : undefined;
+}
+
+/**
+ * Extracts Kiro's native `_meta.kiro` context usage breakdown and turn completion telemetry
+ * (elapsed wall duration, request step count, Kiro credits, and tool uses). Kiro does not emit
+ * per-turn API token counts, so token counts and decode TPS are intentionally omitted.
+ */
+export function extractKiroSessionUpdateTelemetry(
+  notification: EffectAcpSchema.SessionNotification,
+  capturedAt: string = DateTime.formatIso(DateTime.nowUnsafe()),
+): AcpTurnTelemetryUpdate | undefined {
+  const { update } = notification;
+  if (update.sessionUpdate !== "session_info_update") return undefined;
+  const kiro = kiroRecord(update._meta?.kiro);
+  if (kiro === undefined) return undefined;
+
+  if (kiro.kind === "context_usage") {
+    const rawPct = kiroFiniteNumber(kiro.usagePercentage ?? kiro.contextUsagePercentage);
+    const usagePercentage = rawPct !== undefined ? Math.max(0, Math.min(100, rawPct)) : undefined;
+    const entries: Array<ContextBreakdownEntry> = [];
+    let totalTokens = 0;
+
+    const addBucket = (
+      category: ContextBreakdownCategory,
+      label: string,
+      rawBucket: unknown,
+    ): void => {
+      if (rawBucket === undefined || rawBucket === null) return;
+      const numeric = kiroFiniteNumber(rawBucket);
+      if (numeric !== undefined) {
+        if (numeric > 0) {
+          entries.push({ category, label, percent: Math.max(0, Math.min(100, numeric)) });
+        }
+        return;
+      }
+      const bucket = kiroRecord(rawBucket);
+      if (bucket === undefined) return;
+      const tokens = kiroNonNegativeInt(bucket.tokens);
+      const percent = kiroFiniteNumber(bucket.percent);
+      const items = kiroBreakdownItems(bucket.items);
+      if (tokens !== undefined) {
+        totalTokens += tokens;
+      }
+      if ((tokens === undefined || tokens === 0) && (percent === undefined || percent <= 0)) {
+        return;
+      }
+      entries.push({
+        category,
+        label,
+        ...(tokens !== undefined ? { tokens } : {}),
+        ...(percent !== undefined && percent >= 0 ? { percent } : {}),
+        ...(items !== undefined ? { itemCount: items.length, items } : {}),
+      });
+    };
+
+    const rawBreakdown = kiroRecord(kiro.breakdown);
+    if (rawBreakdown !== undefined) {
+      addBucket(
+        "context_files",
+        "Context files",
+        rawBreakdown.contextFiles ?? rawBreakdown.context_files,
+      );
+      const tools = kiroRecord(rawBreakdown.tools);
+      if (tools !== undefined) {
+        addBucket("mcp_tools", "MCP tools", tools.mcp);
+        addBucket("system_tools", "Built-in tools", tools.builtin);
+      }
+      addBucket("memory", "Memory", rawBreakdown.memory);
+      addBucket(
+        "assistant_messages",
+        "Assistant messages",
+        rawBreakdown.kiroResponses ?? rawBreakdown.kiro_responses,
+      );
+      addBucket(
+        "user_messages",
+        "User prompts",
+        rawBreakdown.yourPrompts ?? rawBreakdown.your_prompts,
+      );
+      addBucket(
+        "attachments",
+        "Session files",
+        rawBreakdown.sessionFiles ?? rawBreakdown.session_files,
+      );
+    }
+
+    if (usagePercentage === undefined && entries.length === 0) return undefined;
+    const contextBreakdown: ContextBreakdown | undefined =
+      entries.length > 0
+        ? {
+            source: "provider_estimated",
+            ...(totalTokens > 0 ? { totalTokens } : {}),
+            entries,
+            capturedAt,
+          }
+        : undefined;
+    return {
+      contextUsage: {
+        usedTokens: totalTokens,
+        ...(usagePercentage !== undefined ? { usagePercentage } : {}),
+        ...(contextBreakdown !== undefined ? { contextBreakdown } : {}),
+      },
+    };
+  }
+
+  if (kiro.kind === "turn_completion") {
+    const elapsedMs = kiroNonNegativeInt(kiro.elapsedTime ?? kiro.elapsedTimeMs);
+    const requestIds = Array.isArray(kiro.requestIds) ? kiro.requestIds : undefined;
+    const stepCount =
+      requestIds !== undefined && requestIds.length > 0 ? requestIds.length : undefined;
+    let credits = 0;
+    let sawCredits = false;
+    let toolUses = 0;
+    if (Array.isArray(kiro.promptTurnSummaries)) {
+      for (const rawSummary of kiro.promptTurnSummaries) {
+        const summary = kiroRecord(rawSummary);
+        if (summary === undefined) continue;
+        const usage = kiroFiniteNumber(summary.usage);
+        if (usage !== undefined && usage >= 0) {
+          credits += usage;
+          sawCredits = true;
+        }
+        if (Array.isArray(summary.usedTools)) {
+          toolUses += summary.usedTools.length;
+        }
+      }
+    }
+    const timing =
+      elapsedMs !== undefined || stepCount !== undefined
+        ? {
+            ...(elapsedMs !== undefined ? { wallDurationMs: elapsedMs } : {}),
+            ...(stepCount !== undefined ? { stepCount } : {}),
+          }
+        : undefined;
+    const turnUsage =
+      (sawCredits && credits > 0) || toolUses > 0
+        ? {
+            ...(sawCredits && credits > 0
+              ? {
+                  cost: {
+                    amount: credits,
+                    currency: "credits",
+                    source: "provider_reported" as const,
+                  },
+                }
+              : {}),
+            ...(toolUses > 0 ? { toolUses } : {}),
+          }
+        : undefined;
+    if (timing === undefined && turnUsage === undefined) return undefined;
+    return {
+      ...(timing !== undefined ? { timing } : {}),
+      ...(turnUsage !== undefined ? { turnUsage } : {}),
+    };
+  }
+
+  return undefined;
+}
+
 /**
  * Kiro's prompt errors carry a message meant for the user (live 2.27: -32000
  * "The model 'x' is not available. Please select a different model and try
@@ -561,6 +763,7 @@ function makeKiroAcpAdapterFlavor(options: KiroAdapterV2Options): AcpAdapterV2Fl
     ignoreSessionUpdate: makeKiroCloudConfigFilter(),
     normalizeSessionUpdate: (notification) =>
       stripSteeringNote(normalizeKiroSessionUpdate(notification)),
+    onSessionUpdateTelemetry: (notification) => extractKiroSessionUpdateTelemetry(notification),
     extractSubagentUpdate: extractKiroSubagentUpdate,
     // See applyKiroModelSelection: `model` arrives after session/new.
     modelOptionArrivesLate: true,

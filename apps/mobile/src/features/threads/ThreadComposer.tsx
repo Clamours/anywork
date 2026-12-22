@@ -59,6 +59,8 @@ import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
+import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
+import { ComposerContextRing } from "./ComposerContextRing";
 import { ComposerAttachmentButton } from "./ComposerAttachmentButton";
 import {
   ComposerAttachmentStrip,
@@ -145,6 +147,8 @@ export interface ThreadComposerProps {
   readonly selectedThread: EnvironmentThreadShell;
   readonly reportedModelSelection?: ModelSelection | null;
   readonly hasCompactableConversation: boolean;
+  readonly contextWindow?: ContextWindowSnapshot | null;
+  readonly onOpenContextUsage?: () => void;
   /** Set while the next send compacts the thread first. */
   readonly compactBeforeSend?: {
     readonly tokens: number;
@@ -1028,6 +1032,16 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
                   entering={compactEditor.toolbarControlsEntering}
                 >
                   {compactControl}
+                  {props.contextWindow && props.onOpenContextUsage ? (
+                    <ComposerContextRing
+                      contextWindow={props.contextWindow}
+                      disabled={isSubmissionLocked}
+                      onPress={() => {
+                        Keyboard.dismiss();
+                        props.onOpenContextUsage?.();
+                      }}
+                    />
+                  ) : null}
                   {modelControl}
                 </Animated.View>
                 <ComposerDictationStartAction

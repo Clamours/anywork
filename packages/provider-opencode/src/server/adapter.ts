@@ -36,6 +36,8 @@ import {
   type ProviderSessionId,
   type RuntimeRequestId,
   type ThreadId,
+  type TurnCostSummary,
+  type TurnTimingMetrics,
   settingsSecretLiteral,
 } from "@t3tools/contracts";
 import { OpenCodeSettings } from "../settings.ts";
@@ -217,7 +219,7 @@ type TerminalTurnStatus = Extract<
 
 type OpenCodeStepUsage = Pick<
   Extract<OpenCodePart, { readonly type: "step-finish" }>,
-  "id" | "tokens"
+  "id" | "tokens" | "cost"
 >;
 
 interface OpenCodeTurnTokenUsageAccumulator {
@@ -225,11 +227,20 @@ interface OpenCodeTurnTokenUsageAccumulator {
   readonly promptMessageIds: Set<string>;
   readonly assistantOwnershipByMessageId: Map<string, "owned" | "other" | "unknown">;
   readonly unresolvedStepsByMessageId: Map<string, Map<string, OpenCodeStepUsage>>;
+  readonly models: Set<string>;
   inputTokens: number;
   cachedInputTokens: number;
   cacheCreationTokens: number;
   outputTokens: number;
   reasoningTokens: number;
+  costUsd: number;
+  hasCost: boolean;
+  toolUses: number;
+  firstAssistantCreatedAt: number | undefined;
+  firstPartStartAt: number | undefined;
+  lastPartEndAt: number | undefined;
+  toolDurationMs: number;
+  readonly countedToolPartIds: Set<string>;
   hasSubagents: boolean;
   complete: boolean;
   lastStep: OpenCodeStepUsage | null;
@@ -241,11 +252,20 @@ function makeOpenCodeTurnTokenUsageAccumulator(): OpenCodeTurnTokenUsageAccumula
     promptMessageIds: new Set(),
     assistantOwnershipByMessageId: new Map(),
     unresolvedStepsByMessageId: new Map(),
+    models: new Set(),
     inputTokens: 0,
     cachedInputTokens: 0,
     cacheCreationTokens: 0,
     outputTokens: 0,
     reasoningTokens: 0,
+    costUsd: 0,
+    hasCost: false,
+    toolUses: 0,
+    firstAssistantCreatedAt: undefined,
+    firstPartStartAt: undefined,
+    lastPartEndAt: undefined,
+    toolDurationMs: 0,
+    countedToolPartIds: new Set(),
     hasSubagents: false,
     complete: true,
     lastStep: null,
@@ -263,6 +283,10 @@ function accumulateOpenCodeStepUsage(
   accumulator.cacheCreationTokens += part.tokens.cache.write;
   accumulator.outputTokens += part.tokens.output + part.tokens.reasoning;
   accumulator.reasoningTokens += part.tokens.reasoning;
+  if (typeof part.cost === "number" && Number.isFinite(part.cost) && part.cost >= 0) {
+    accumulator.costUsd += part.cost;
+    accumulator.hasCost = true;
+  }
   accumulator.lastStep = part;
 }
 
@@ -275,13 +299,16 @@ function openCodeContextUsage(
   if (lastStep === null) return {};
   const { tokens } = lastStep;
   const inputTokens = tokens.input + tokens.cache.read + tokens.cache.write;
+  const outputTokens = tokens.output + tokens.reasoning;
   return {
     tokenUsage: {
+      // Reasoning tokens are not retained in the conversation context window.
       usedTokens: inputTokens + tokens.output,
       maxTokens: contextWindow ?? null,
       inputTokens,
       cachedInputTokens: tokens.cache.read,
-      outputTokens: tokens.output,
+      ...(tokens.cache.write > 0 ? { cacheCreationTokens: tokens.cache.write } : {}),
+      outputTokens,
       reasoningOutputTokens: tokens.reasoning,
       updatedAt: DateTime.formatIso(completedAt),
     },
@@ -1257,20 +1284,70 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           return ordinal;
         };
 
-        const emitProviderTurn = (
+        const emitProviderTurn = Effect.fnUntraced(function* (
           state: OpenCodeThreadState,
           turn: ActiveOpenCodeTurn,
           status: OrchestrationV2ProviderTurn["status"],
           completedAt: DateTime.Utc | null,
-        ) => {
+          liveTokenUsage?: OrchestrationV2ProviderTurn["tokenUsage"],
+        ) {
+          const cost: TurnCostSummary | undefined =
+            turn.usage.hasCost && turn.usage.costUsd > 0
+              ? { amount: turn.usage.costUsd, currency: "USD", source: "provider_reported" }
+              : undefined;
+          const timing: TurnTimingMetrics | undefined =
+            completedAt === null
+              ? undefined
+              : (() => {
+                  const startMs =
+                    turn.usage.firstAssistantCreatedAt ?? DateTime.toEpochMillis(turn.startedAt);
+                  const endMs = DateTime.toEpochMillis(completedAt);
+                  const wallDurationMs = Math.max(0, Math.round(endMs - startMs));
+                  const ttftMs =
+                    turn.usage.firstAssistantCreatedAt !== undefined &&
+                    turn.usage.firstPartStartAt !== undefined &&
+                    turn.usage.firstPartStartAt >= turn.usage.firstAssistantCreatedAt
+                      ? Math.round(turn.usage.firstPartStartAt - turn.usage.firstAssistantCreatedAt)
+                      : undefined;
+                  const toolDurationMs = Math.round(turn.usage.toolDurationMs);
+                  const llmDurationMs =
+                    wallDurationMs > 0 && wallDurationMs > toolDurationMs
+                      ? wallDurationMs - toolDurationMs
+                      : undefined;
+                  if (wallDurationMs === 0 && ttftMs === undefined) return undefined;
+                  return {
+                    ...(wallDurationMs > 0 ? { wallDurationMs } : {}),
+                    ...(ttftMs !== undefined
+                      ? { ttftMs, ttftSource: "provider_native" as const }
+                      : {}),
+                    ...(llmDurationMs !== undefined && llmDurationMs > 0 ? { llmDurationMs } : {}),
+                    ...(toolDurationMs > 0 ? { toolDurationMs } : {}),
+                    ...(turn.usage.partIds.size > 0 ? { stepCount: turn.usage.partIds.size } : {}),
+                  };
+                })();
+          const { tokenUsage: previousTokenUsage, ...baseProviderTurn } = turn.providerTurn;
+          const settledContextUsage =
+            completedAt === null
+              ? undefined
+              : openCodeContextUsage(
+                  turn.usage.lastStep,
+                  variantCache.get(turn.modelSelection.model.trim())?.contextWindow,
+                  completedAt,
+                ).tokenUsage;
+          const nextTokenUsage =
+            completedAt !== null
+              ? settledContextUsage
+              : (liveTokenUsage ?? (turn.usage.lastStep === null ? undefined : previousTokenUsage));
           const providerTurn: OrchestrationV2ProviderTurn = {
-            ...turn.providerTurn,
+            ...baseProviderTurn,
             nativeTurnRef:
               turn.nativeUserMessageId === null
                 ? turn.providerTurn.nativeTurnRef
                 : providerRef(turn.nativeUserMessageId, "weak"),
             status,
             completedAt,
+            ...(nextTokenUsage === undefined ? {} : { tokenUsage: nextTokenUsage }),
+            ...(timing === undefined ? {} : { timing }),
             ...(completedAt === null
               ? {}
               : {
@@ -1280,6 +1357,9 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                           usageScope: "main_agent" as const,
                           usageStatus: "unavailable" as const,
                           hasSubagents: turn.usage.hasSubagents,
+                          ...(turn.usage.models.size > 0 ? { models: [...turn.usage.models] } : {}),
+                          ...(turn.usage.toolUses > 0 ? { toolUses: turn.usage.toolUses } : {}),
+                          ...(cost !== undefined ? { cost } : {}),
                         }
                       : {
                           usageScope: "main_agent" as const,
@@ -1295,23 +1375,25 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
                           outputTokens: turn.usage.outputTokens,
                           reasoningTokens: turn.usage.reasoningTokens,
                           hasSubagents: turn.usage.hasSubagents,
+                          ...(turn.usage.models.size > 0 ? { models: [...turn.usage.models] } : {}),
+                          ...(turn.usage.toolUses > 0 ? { toolUses: turn.usage.toolUses } : {}),
+                          ...(cost !== undefined ? { cost } : {}),
                         },
-                  ...openCodeContextUsage(
-                    turn.usage.lastStep,
-                    variantCache.get(turn.modelSelection.model.trim())?.contextWindow,
-                    completedAt,
-                  ),
                 }),
           };
+          if (nextTokenUsage === undefined) {
+            delete (turn.providerTurn as { tokenUsage?: OrchestrationV2ProviderTurn["tokenUsage"] })
+              .tokenUsage;
+          }
           Object.assign(turn.providerTurn, providerTurn);
           state.providerTurns.set(String(providerTurn.id), providerTurn);
-          return emitProviderEvent({
+          return yield* emitProviderEvent({
             type: "provider_turn.updated",
             driver: OPENCODE_PROVIDER,
             threadId: turn.threadId,
             providerTurn,
           });
-        };
+        });
 
         const emitTextPart = Effect.fnUntraced(function* (
           state: OpenCodeThreadState,
@@ -2682,9 +2764,29 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
             usage.assistantOwnershipByMessageId.set(message.id, ownership);
             if (ownership !== "unknown") {
               if (ownership === "owned") {
+                if (message.providerID && message.modelID) {
+                  usage.models.add(`${message.providerID}/${message.modelID}`);
+                }
+                if (
+                  usage.firstAssistantCreatedAt === undefined &&
+                  typeof message.time?.created === "number" &&
+                  Number.isFinite(message.time.created)
+                ) {
+                  usage.firstAssistantCreatedAt = message.time.created;
+                }
                 for (const step of usage.unresolvedStepsByMessageId.get(message.id)?.values() ??
                   []) {
                   accumulateOpenCodeStepUsage(usage, step);
+                }
+                if (usage.partIds.size === 0 && message.tokens !== undefined) {
+                  const t = message.tokens;
+                  if (t.input + t.output + t.reasoning + t.cache.read + t.cache.write > 0) {
+                    accumulateOpenCodeStepUsage(usage, {
+                      id: `msg:${message.id}`,
+                      tokens: t,
+                      cost: message.cost ?? 0,
+                    });
+                  }
                 }
               }
               usage.unresolvedStepsByMessageId.delete(message.id);
@@ -2728,22 +2830,53 @@ export const makeOpenCodeAdapterV2 = Effect.fn("makeOpenCodeAdapterV2")(function
           if (part.type === "step-finish") {
             const usage = turn.usage;
             const ownership = usage.assistantOwnershipByMessageId.get(part.messageID);
-            if (ownership === "owned") accumulateOpenCodeStepUsage(usage, part);
-            else if (
+            if (ownership === "owned") {
+              accumulateOpenCodeStepUsage(usage, part);
+              const now = yield* DateTime.now;
+              const liveContext = openCodeContextUsage(
+                usage.lastStep,
+                variantCache.get(turn.modelSelection.model.trim())?.contextWindow,
+                now,
+              );
+              if (liveContext.tokenUsage !== undefined) {
+                yield* emitProviderTurn(state, turn, "running", null, liveContext.tokenUsage);
+              }
+            } else if (
               ownership === "unknown" ||
               (ownership === undefined && !state.messageRoles.has(part.messageID))
             ) {
               const steps =
                 usage.unresolvedStepsByMessageId.get(part.messageID) ??
                 new Map<string, OpenCodeStepUsage>();
-              steps.set(part.id, { id: part.id, tokens: part.tokens });
+              steps.set(part.id, { id: part.id, tokens: part.tokens, cost: part.cost });
               usage.unresolvedStepsByMessageId.set(part.messageID, steps);
             }
             return;
           }
           if (part.type === "tool") {
+            if (!turn.toolNamesByCallId.has(part.callID)) {
+              turn.usage.toolUses += 1;
+            }
             turn.toolNamesByCallId.set(part.callID, part.tool);
+            if (
+              (part.state.status === "completed" || part.state.status === "error") &&
+              !turn.usage.countedToolPartIds.has(part.id) &&
+              typeof part.state.time.start === "number" &&
+              typeof part.state.time.end === "number" &&
+              part.state.time.end >= part.state.time.start
+            ) {
+              turn.usage.countedToolPartIds.add(part.id);
+              turn.usage.toolDurationMs += part.state.time.end - part.state.time.start;
+            }
           } else {
+            if (
+              (part.type === "text" || part.type === "reasoning") &&
+              turn.usage.firstPartStartAt === undefined &&
+              typeof part.time?.start === "number" &&
+              Number.isFinite(part.time.start)
+            ) {
+              turn.usage.firstPartStartAt = part.time.start;
+            }
             turn.parts.set(part.id, part);
             const ids = turn.partIdsByMessage.get(part.messageID) ?? new Set<string>();
             ids.add(part.id);

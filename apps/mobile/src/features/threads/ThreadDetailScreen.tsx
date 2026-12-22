@@ -35,9 +35,16 @@ import {
   deriveContentSideInsets,
   type NativeLayoutMetrics,
 } from "../../lib/reserved-regions";
+import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
+import type {
+  ThreadSessionTotals,
+  TurnTelemetrySummary,
+} from "@t3tools/client-runtime/state/thread-telemetry";
 import type {
   EnvironmentId,
   MessageId,
+  ProviderThreadId,
+  ProviderTurnLiveTelemetry,
   RuntimeRequestId,
   ScopedThreadRef,
   ServerConfig as T3ServerConfig,
@@ -179,6 +186,7 @@ import { ManagedRuntimeModeNotice } from "./ManagedRuntimeModeNotice";
 import { FreshSessionNotice } from "./FreshSessionNotice";
 import { ComposerFeedback } from "./ComposerFeedback";
 import { ComposerUsageLimits } from "./ComposerUsageLimits";
+import { ContextUsageSheet } from "./ContextUsageSheet";
 import { PendingUserInputCard } from "./PendingUserInputCard";
 import { ProviderSubagentBar } from "./ProviderSubagentBar";
 import { ThreadCreationFailedCard } from "./ThreadCreationFailedCard";
@@ -251,6 +259,11 @@ export interface ThreadDetailScreenProps {
   readonly providerSubagentStatus?: ProviderSubagentStatus | null;
   readonly extensionStatuses?: NonNullable<OrchestrationV2ProviderSession["extensionStatuses"]>;
   readonly isCompacting: boolean;
+  readonly activeProviderThreadId?: ProviderThreadId | null;
+  readonly contextWindow?: ContextWindowSnapshot | null;
+  readonly sessionTotals?: ThreadSessionTotals | null;
+  readonly turnTelemetryByRunId?: ReadonlyMap<RunId, TurnTelemetrySummary>;
+  readonly activeTurnLiveTelemetry?: ProviderTurnLiveTelemetry | null;
   /** Set while the next send compacts the thread first. */
   readonly compactBeforeSend?: ThreadComposerProps["compactBeforeSend"];
   readonly creationState:
@@ -487,6 +500,10 @@ function ThreadDetailBody(
   const toolCallVisibility = AsyncResult.isSuccess(preferences)
     ? (preferences.value.toolCallVisibility ?? "showAll")
     : "showAll";
+  const turnTelemetryDisplay = AsyncResult.isSuccess(preferences)
+    ? (preferences.value.turnTelemetryDisplay ?? "hover")
+    : "hover";
+  const [contextUsageOpen, setContextUsageOpen] = useState(false);
   const queuedCount = useThreadQueuedCount(props.selectedThreadDetailRef);
   const turnSubagents = useThreadTurnSubagents(props.selectedThreadDetailRef);
   const agentsSegment = resolveSubagentPillSegment(turnSubagents, messages);
@@ -1383,6 +1400,9 @@ function ThreadDetailBody(
               <ColumnWidth width={columnWidth}>
                 <ThreadFeed
                   toolCallVisibility={toolCallVisibility}
+                  turnTelemetryDisplay={turnTelemetryDisplay}
+                  turnTelemetryByRunId={props.turnTelemetryByRunId}
+                  activeTurnLiveTelemetry={props.activeTurnLiveTelemetry ?? null}
                   environmentId={props.environmentId}
                   threadId={props.selectedThread.id}
                   detailRef={props.selectedThreadDetailRef}
@@ -1780,6 +1800,10 @@ function ThreadDetailBody(
                         environmentLabel={props.environmentLabel}
                         selectedThread={props.selectedThread}
                         compactBeforeSend={props.compactBeforeSend ?? null}
+                        contextWindow={props.contextWindow ?? null}
+                        onOpenContextUsage={
+                          props.contextWindow ? () => setContextUsageOpen(true) : undefined
+                        }
                         hasCompactableConversation={
                           hasCompactableConversation && !props.isCompacting
                         }
@@ -1856,6 +1880,25 @@ function ThreadDetailBody(
             </Animated.View>
           </ComposerPopoverHost>
         </KeyboardStickyView>
+      ) : null}
+      {contextUsageOpen && props.contextWindow ? (
+        <ContextUsageSheet
+          environmentId={props.environmentId}
+          threadId={props.selectedThreadDetailRef ? props.selectedThread.id : null}
+          providerThreadId={props.activeProviderThreadId ?? null}
+          usage={props.contextWindow}
+          sessionTotals={props.sessionTotals ?? null}
+          canCompact={
+            props.canOperateThread &&
+            hasCompactableConversation &&
+            !props.isCompacting &&
+            !props.activeThreadBusy
+          }
+          onCompactContext={() => {
+            void props.onSendCommand("/compact");
+          }}
+          onClose={() => setContextUsageOpen(false)}
+        />
       ) : null}
     </View>
   );

@@ -39,6 +39,8 @@ import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../times
 import { readThreadTurnItems } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
+import { LiveTurnSpeedBadge, TurnTelemetryStrip } from "./TurnTelemetryStrip";
+import { useClientSettings } from "../../hooks/useSettings";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -298,13 +300,23 @@ function AssistantMessageMeta({
 }) {
   const ctx = use(TimelineRowCtx);
   const m = useMessages();
+  const turnTelemetryDisplay = useClientSettings((settings) => settings.turnTelemetryDisplay);
+  const runId = projectedItem?.item.runId ?? message.runId ?? null;
+  const turnTelemetry =
+    !message.streaming && runId !== null ? (ctx.turnTelemetryByRunId?.get(runId) ?? null) : null;
+  const showTurnTelemetry = turnTelemetryDisplay !== "off" && turnTelemetry !== null;
+  const showLiveSpeed = message.streaming && turnTelemetryDisplay !== "off";
 
-  const showMetaRow = alwaysVisible || (!message.streaming && ctx.onAddToMainChat !== undefined);
+  const showMetaRow =
+    alwaysVisible ||
+    showLiveSpeed ||
+    (turnTelemetryDisplay === "always" && showTurnTelemetry) ||
+    (!message.streaming && ctx.onAddToMainChat !== undefined);
 
   return (
     <div
       className={cn(
-        "flex items-center gap-2 text-xs tabular-nums transition-opacity duration-200",
+        "flex flex-wrap items-center gap-2 text-xs tabular-nums transition-opacity duration-200",
         showMetaRow
           ? "opacity-100"
           : "opacity-0 pointer-coarse:opacity-100 focus-within:opacity-100 group-hover/assistant:opacity-100",
@@ -342,6 +354,13 @@ function AssistantMessageMeta({
           </TooltipPopup>
         </Tooltip>
       )}
+      {showTurnTelemetry ? <TurnTelemetryStrip telemetry={turnTelemetry} /> : null}
+      {showLiveSpeed ? (
+        <LiveTurnSpeedBadge
+          text={message.text}
+          liveTelemetry={ctx.activeTurnLiveTelemetry ?? null}
+        />
+      ) : null}
     </div>
   );
 }

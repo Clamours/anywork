@@ -214,12 +214,106 @@ describe("billable native turn usage", () => {
   );
 
   it("measures Claude ledger growth only from a known, nondecreasing baseline", () => {
-    const ledger = (output: number) =>
-      claudeModelLedger({ "claude-sonnet-4-6": { inputTokens: 100, outputTokens: output } });
-    expect(claudeLedgerDelta(ledger(10), ledger(25))).toEqual({ inputTokens: 0, outputTokens: 15 });
+    const ledger = (output: number, costUSD?: number) =>
+      claudeModelLedger({
+        "claude-sonnet-4-6": {
+          inputTokens: 100,
+          outputTokens: output,
+          ...(costUSD !== undefined ? { costUSD } : {}),
+        },
+      });
+    expect(claudeLedgerDelta(ledger(10, 0.02), ledger(25, 0.05))).toEqual({
+      inputTokens: 0,
+      outputTokens: 15,
+      costUsd: expect.closeTo(0.03, 6),
+      modelBreakdown: [
+        {
+          model: "claude-sonnet-4-6",
+          inputTokens: 0,
+          outputTokens: 15,
+          costUsd: expect.closeTo(0.03, 6),
+        },
+      ],
+    });
     expect(claudeLedgerDelta(ledger(25), ledger(10))).toBeUndefined();
     expect(claudeLedgerDelta(undefined, ledger(10))).toBeUndefined();
     expect(claudeModelLedger({})).toBeUndefined();
+  });
+
+  it("propagates Claude cost, 5m/1h cache writes, speed tier, and tool uses", () => {
+    const prev = claudeModelLedger({
+      "claude-opus-4-6": {
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheReadInputTokens: 0,
+        cacheCreationInputTokens: 0,
+        costUSD: 0,
+      },
+    });
+    const next = claudeModelLedger({
+      "claude-opus-4-6": {
+        inputTokens: 100,
+        outputTokens: 50,
+        cacheReadInputTokens: 200,
+        cacheCreationInputTokens: 300,
+        cacheCreationEphemeral5mInputTokens: 100,
+        cacheCreationEphemeral1hInputTokens: 200,
+        thinkingTokens: 20,
+        costUSD: 0.042,
+      },
+    });
+    const delta = claudeLedgerDelta(prev, next);
+    expect(
+      normalizeClaudeTurnTokenUsage(
+        {
+          subtype: "success",
+          fast_mode_state: "on",
+          usage: {
+            input_tokens: 100,
+            cache_read_input_tokens: 200,
+            cache_creation_input_tokens: 300,
+            cache_creation: {
+              ephemeral_5m_input_tokens: 100,
+              ephemeral_1h_input_tokens: 200,
+            },
+            output_tokens: 50,
+          },
+        },
+        false,
+        "completed",
+        [],
+        { ledger: delta, toolUses: 3 },
+      ),
+    ).toMatchObject({
+      usageStatus: "complete",
+      inputTokens: 600,
+      cachedInputTokens: 200,
+      cacheCreationTokens: 300,
+      cacheCreation5mTokens: 100,
+      cacheCreation1hTokens: 200,
+      outputTokens: 50,
+      reasoningTokens: 20,
+      speedTier: "fast",
+      toolUses: 3,
+      cost: { amount: 0.042, currency: "USD", source: "provider_reported" },
+    });
+  });
+
+  it("propagates Codex speed tier and tool uses", () => {
+    const state = makeCodexTurnTokenUsageState();
+    state.activeTurnId = "turn";
+    accumulateCodexTurnTokenUsage(state, "turn", update(breakdown(100, 40, 30)));
+    expect(
+      completeCodexTurnTokenUsage(state, "turn", true, "gpt-5.4", {
+        speedTier: "fast",
+        toolUses: 2,
+      }),
+    ).toMatchObject({
+      usageStatus: "complete",
+      models: ["gpt-5.4"],
+      speedTier: "fast",
+      toolUses: 2,
+    });
   });
 
   it("adds Claude steering segments to the final measured result once", () => {

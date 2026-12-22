@@ -1,10 +1,12 @@
 import type { ToolCallDiffTarget } from "../../diffPanelStore";
 import type {
   ProviderApprovalDecision,
+  ProviderTurnLiveTelemetry,
   ResponseContextRecord,
   RuntimeRequestId,
   WorktreeSetupSnapshot,
 } from "@t3tools/contracts";
+import type { TurnTelemetrySummary } from "@t3tools/client-runtime/state/thread-telemetry";
 import {
   type EnvironmentId,
   type MessageId,
@@ -108,6 +110,8 @@ export interface TimelineRowSharedState {
   onWorktreeSetupWorkLocally: (() => void) | null;
   onOpenWorktreeSetupTerminal: ((terminalId: string) => void) | null;
   workGroupViewState: WorkGroupViewState;
+  turnTelemetryByRunId?: ReadonlyMap<RunId, TurnTelemetrySummary>;
+  activeTurnLiveTelemetry?: ProviderTurnLiveTelemetry | null;
 }
 
 export interface TimelineRowActivityState {

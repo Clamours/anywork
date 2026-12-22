@@ -2,6 +2,7 @@
 
 import {
   type ChatAttachment,
+  type InferenceSpeedTier,
   type ModelSelection,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ExecutionNode,
@@ -26,12 +27,16 @@ import {
   type ProviderDriverKind,
   type ProviderRequestKind,
   type ProviderThreadId,
+  type ProviderTurnLiveTelemetry,
   type ProviderUserInputAnswers,
   type RuntimeMode,
   type RuntimeRequestId,
   type ThreadTokenUsageSnapshot,
   type ThreadId,
   isRuntimeModeAbove,
+  type TurnCostSummary,
+  type TurnModelUsageEntry,
+  type TurnTimingMetrics,
   type TurnTokenUsage,
 } from "@t3tools/contracts";
 import { AgentScope, AgentScopeThreadId } from "@t3tools/shared/AgentScope";
@@ -244,8 +249,36 @@ export interface AcpAdapterV2UserInputRequest {
   readonly questions: ReadonlyArray<OrchestrationV2UserInputQuestion>;
 }
 
+export interface AcpTurnUsagePatch {
+  readonly usageStatus?: "complete" | "partial" | "unavailable";
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly cachedInputTokens?: number;
+  readonly cacheCreationTokens?: number;
+  readonly reasoningTokens?: number;
+  readonly cost?: TurnCostSummary;
+  readonly speedTier?: InferenceSpeedTier;
+  readonly toolUses?: number;
+  readonly models?: ReadonlyArray<string>;
+  readonly modelBreakdown?: ReadonlyArray<TurnModelUsageEntry>;
+  readonly otherUsage?: { readonly inputTokens: number; readonly outputTokens: number };
+}
+
+export interface AcpTurnTelemetryUpdate {
+  readonly contextUsage?: Partial<ThreadTokenUsageSnapshot>;
+  readonly turnUsage?: AcpTurnUsagePatch;
+  readonly timing?: Partial<TurnTimingMetrics>;
+  readonly liveTelemetry?: ProviderTurnLiveTelemetry;
+  /** When true, do not count this update as first output token for TTFT or decode timing. */
+  readonly ignoreForTtft?: boolean;
+}
+
 export interface AcpAdapterV2ExtensionContext {
   readonly runtime: AcpSessionRuntime.AcpSessionRuntime["Service"];
+  readonly reportTurnTelemetry: (input: {
+    readonly sessionId: string;
+    readonly update: AcpTurnTelemetryUpdate;
+  }) => Effect.Effect<void>;
   readonly reportProviderRetry: (input: {
     readonly sessionId: string;
     readonly failure: OrchestrationV2ProviderFailure;
@@ -669,6 +702,22 @@ export interface AcpAdapterV2Flavor {
   readonly reportsPerTurnPromptUsage?: boolean;
   /** Antigravity 1.5+ usage: inputTokens leaves out cachedReadTokens, while outputTokens already includes thoughtTokens. */
   readonly geminiPromptUsage?: boolean;
+  /** Optional flavor telemetry extractor invoked for every raw `session/update` notification. */
+  readonly onSessionUpdateTelemetry?: (
+    notification: EffectAcpSchema.SessionNotification,
+    context: {
+      readonly sessionId: string;
+      readonly modelContextWindow: number | undefined;
+    },
+  ) => AcpTurnTelemetryUpdate | undefined;
+  /** Optional flavor telemetry extractor invoked when `session/prompt` returns. */
+  readonly onPromptResponseTelemetry?: (
+    response: EffectAcpSchema.PromptResponse,
+    context: {
+      readonly sessionId: string;
+      readonly modelContextWindow: number | undefined;
+    },
+  ) => AcpTurnTelemetryUpdate | undefined;
   /**
    * Fails a dispatched prompt after this long with no update for its session while no
    * agent request, tool or subagent is open, and replaces the agent before the next turn.
@@ -1706,6 +1755,23 @@ interface ActiveAcpTurn {
   /** Completed when an update after dispatch matches `cancelAfterPromptStarts.isStart`. */
   readonly promptStarted: Deferred.Deferred<void, never>;
   promptUsage: EffectAcpSchema.Usage | undefined;
+  readonly telemetry: {
+    readonly turnStartedAtMs: number;
+    ttftMs: number | undefined;
+    stepDecodeStartedAtMs: number | null;
+    lastOutputActivityAtMs: number | null;
+    decodeDurationMs: number;
+    readonly activeToolCallIds: Set<string>;
+    readonly countedToolCallIds: Set<string>;
+    toolSpanStartedAtMs: number | null;
+    toolDurationMs: number;
+    readonly startingSessionCost:
+      | { readonly amount: number; readonly currency: string }
+      | undefined;
+    overrideTiming: Partial<TurnTimingMetrics>;
+    overrideTurnUsage: AcpTurnUsagePatch;
+    lastLiveEmitMs: number;
+  };
   backgroundFinalizeGeneration: number;
   /** `replyEndsWithUsageUpdate`: output arrived and its closing `usage_update` has not. */
   replyOpen: boolean;
@@ -5548,6 +5614,133 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             : makeProviderFailure({ message, code: stopReason, class: "provider_error" });
         };
 
+        const mergeAcpContextUsage = (
+          previous: ThreadTokenUsageSnapshot | null | undefined,
+          patch: Partial<ThreadTokenUsageSnapshot>,
+        ): ThreadTokenUsageSnapshot => ({
+          ...(previous ?? { usedTokens: 0 }),
+          ...patch,
+          usedTokens: patch.usedTokens ?? previous?.usedTokens ?? 0,
+        });
+
+        const applyAcpTurnTelemetryUpdate = Effect.fnUntraced(function* (
+          sessionId: string,
+          update: AcpTurnTelemetryUpdate,
+        ) {
+          const context = yield* Ref.get(activeTurn);
+          const matchingTurn =
+            context !== null && !context.finalized && context.nativeThreadId === sessionId
+              ? context
+              : null;
+
+          if (update.contextUsage !== undefined) {
+            const merged = yield* Ref.modify(contextUsageBySessionId, (current) => {
+              const next = mergeAcpContextUsage(current.get(sessionId), update.contextUsage!);
+              return [next, new Map(current).set(sessionId, next)] as const;
+            });
+            if (matchingTurn !== null) {
+              matchingTurn.contextUsage = merged;
+            }
+            const knownProviderThread = (yield* Ref.get(providerThreadByNativeSessionId)).get(
+              sessionId,
+            );
+            if (knownProviderThread !== undefined) {
+              const now = yield* DateTime.now;
+              const providerThread: OrchestrationV2ProviderThread = {
+                ...knownProviderThread,
+                contextUsage: merged,
+                updatedAt: now,
+              };
+              yield* Ref.update(providerThreadByNativeSessionId, (current) =>
+                new Map(current).set(sessionId, providerThread),
+              );
+              yield* emitProviderEvent({
+                type: "provider_thread.updated",
+                driver,
+                providerThread,
+              });
+            }
+            if (matchingTurn !== null) {
+              const now = yield* DateTime.now;
+              yield* emitProviderEvent({
+                type: "provider_turn.updated",
+                driver,
+                threadId: matchingTurn.input.threadId,
+                providerTurn: {
+                  ...providerTurnPayload(matchingTurn, "running", null),
+                  tokenUsage: {
+                    ...merged,
+                    updatedAt: DateTime.formatIso(now),
+                  },
+                },
+              });
+            }
+          }
+
+          if (matchingTurn !== null && update.turnUsage !== undefined) {
+            matchingTurn.telemetry.overrideTurnUsage = {
+              ...matchingTurn.telemetry.overrideTurnUsage,
+              ...update.turnUsage,
+            };
+          }
+
+          if (matchingTurn !== null && update.timing !== undefined) {
+            const prev = matchingTurn.telemetry.overrideTiming;
+            matchingTurn.telemetry.overrideTiming = {
+              ...prev,
+              ...update.timing,
+              ...(prev.ttftMs !== undefined && update.timing.ttftMs !== undefined
+                ? { ttftMs: prev.ttftMs }
+                : {}),
+              ...(update.timing.decodeDurationMs !== undefined
+                ? {
+                    decodeDurationMs: (prev.decodeDurationMs ?? 0) + update.timing.decodeDurationMs,
+                  }
+                : {}),
+            };
+          }
+
+          if (matchingTurn !== null && update.liveTelemetry !== undefined) {
+            const nowMs = yield* Clock.currentTimeMillis;
+            if (nowMs - matchingTurn.telemetry.lastLiveEmitMs >= 1_000) {
+              matchingTurn.telemetry.lastLiveEmitMs = nowMs;
+              yield* emitProviderEvent({
+                type: "provider_turn.updated",
+                driver,
+                threadId: matchingTurn.input.threadId,
+                providerTurn: {
+                  ...providerTurnPayload(matchingTurn, "running", null),
+                  liveTelemetry: update.liveTelemetry,
+                },
+              });
+            }
+          }
+        });
+
+        const recordAcpOutputActivity = (context: ActiveAcpTurn, nowMs: number): void => {
+          const telemetry = context.telemetry;
+          const startBase = context.promptSentAt ?? telemetry.turnStartedAtMs;
+          if (telemetry.ttftMs === undefined && nowMs >= startBase) {
+            telemetry.ttftMs = Math.round(nowMs - startBase);
+          }
+          if (telemetry.stepDecodeStartedAtMs === null) {
+            telemetry.stepDecodeStartedAtMs = nowMs;
+          }
+          telemetry.lastOutputActivityAtMs = nowMs;
+        };
+
+        const flushAcpStepDecode = (context: ActiveAcpTurn, endMs: number): void => {
+          const telemetry = context.telemetry;
+          if (telemetry.stepDecodeStartedAtMs !== null) {
+            const effectiveEnd = telemetry.lastOutputActivityAtMs ?? endMs;
+            if (effectiveEnd >= telemetry.stepDecodeStartedAtMs) {
+              telemetry.decodeDurationMs += effectiveEnd - telemetry.stepDecodeStartedAtMs;
+            }
+            telemetry.stepDecodeStartedAtMs = null;
+            telemetry.lastOutputActivityAtMs = null;
+          }
+        };
+
         const settleIdleWork = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
         ): Effect.fn.Return<void> {
@@ -5560,6 +5753,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           )
             return;
           const work = agentWork;
+          if (flavor.reportsPerTurnPromptUsage === true && work.usage != null) {
+            context.promptUsage = addAcpUsage(context.promptUsage, work.usage);
+          }
           // Native close sends cancelled idle before acknowledging the user's Stop.
           if (work.stopReason === "cancelled" && pendingStopCloseTurn === context) {
             context.interrupted = true;
@@ -5642,6 +5838,20 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         ) {
           const context = yield* Ref.get(activeTurn);
           const update = notification.update;
+          const activeSetupForWindow = yield* Ref.get(activeSessionSetup);
+          const modelContextWindow =
+            flavor.getModelContextWindow !== undefined &&
+            activeSetupForWindow !== null &&
+            context !== null
+              ? flavor.getModelContextWindow(context.input.modelSelection, activeSetupForWindow)
+              : undefined;
+          const flavorTelemetry = flavor.onSessionUpdateTelemetry?.(notification, {
+            sessionId: notification.sessionId,
+            modelContextWindow,
+          });
+          if (flavorTelemetry !== undefined) {
+            yield* applyAcpTurnTelemetryUpdate(notification.sessionId, flavorTelemetry);
+          }
           if (
             followsAgentWorkState &&
             flavor.extractSubagentSessionEvent !== undefined &&
@@ -6083,6 +6293,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             case "agent_message_chunk": {
               const text = acpContentBlockDisplayText(update.content);
               if (text !== undefined) {
+                if (text.length > 0 && flavorTelemetry?.ignoreForTtft !== true) {
+                  recordAcpOutputActivity(context, yield* Clock.currentTimeMillis);
+                }
                 const startsNewAssistantSegment = context.assistant.current === null;
                 if (context.pendingInjectedReport.size > 0) {
                   const reportedTaskIds = [...context.pendingInjectedReport];
@@ -6102,6 +6315,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             case "agent_thought_chunk": {
               const text = acpContentBlockDisplayText(update.content);
               if (text !== undefined) {
+                if (text.length > 0 && flavorTelemetry?.ignoreForTtft !== true) {
+                  recordAcpOutputActivity(context, yield* Clock.currentTimeMillis);
+                }
                 yield* appendText(context, "reasoning", text, update.messageId);
               }
               break;
@@ -6250,6 +6466,30 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               const parsed = parseSessionUpdateEvent(notification);
               for (const event of parsed.events) {
                 if (event._tag === "ToolCallUpdated") {
+                  const nowMs = yield* Clock.currentTimeMillis;
+                  const telemetry = context.telemetry;
+                  const tcStatus = event.toolCall.status;
+                  if (tcStatus === "pending" || tcStatus === "inProgress") {
+                    flushAcpStepDecode(context, nowMs);
+                    telemetry.countedToolCallIds.add(event.toolCall.toolCallId);
+                    if (telemetry.activeToolCallIds.size === 0) {
+                      telemetry.toolSpanStartedAtMs = nowMs;
+                    }
+                    telemetry.activeToolCallIds.add(event.toolCall.toolCallId);
+                  } else if (tcStatus === "completed" || tcStatus === "failed") {
+                    telemetry.countedToolCallIds.add(event.toolCall.toolCallId);
+                    telemetry.activeToolCallIds.delete(event.toolCall.toolCallId);
+                    if (
+                      telemetry.activeToolCallIds.size === 0 &&
+                      telemetry.toolSpanStartedAtMs !== null
+                    ) {
+                      telemetry.toolDurationMs += Math.max(
+                        0,
+                        nowMs - telemetry.toolSpanStartedAtMs,
+                      );
+                      telemetry.toolSpanStartedAtMs = null;
+                    }
+                  }
                   yield* emitTool(context, event.toolCall, undefined, event.rawPayload);
                 } else if (event._tag === "PlanUpdated") {
                   yield* emitPlan(context, event.payload, update.sessionUpdate !== "plan");
@@ -7579,6 +7819,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (flavor.registerExtensions !== undefined) {
             yield* flavor.registerExtensions({
               runtime: targetRuntime,
+              reportTurnTelemetry: (notice) =>
+                runRuntimeCallbackAtGeneration(
+                  handlerGeneration,
+                  applyAcpTurnTelemetryUpdate(notice.sessionId, notice.update),
+                ).pipe(Effect.asVoid),
               reportProviderRetry: (notice) =>
                 runRuntimeCallbackAtGeneration(handlerGeneration, reportProviderRetry(notice)).pipe(
                   Effect.asVoid,
@@ -8400,32 +8645,179 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           context: ActiveAcpTurn,
           status: OrchestrationV2ProviderTurn["status"],
           completedAt: DateTime.Utc | null,
-        ): OrchestrationV2ProviderTurn => ({
-          id: context.providerTurnId,
-          providerThreadId: context.input.providerThread.id,
-          nodeId: context.input.rootNodeId,
-          runAttemptId: context.input.attemptId,
-          nativeTurnRef:
-            context.nativePromptId === undefined
-              ? { driver, nativeId: context.nativeTurnId, strength: "weak" }
-              : { driver, nativeId: context.nativePromptId, strength: "strong" },
-          ordinal: context.input.providerTurnOrdinal,
-          status,
-          startedAt: context.startedAt,
-          completedAt,
-          ...(status === "running" || status === "pending"
-            ? {}
-            : {
-                // The prompt tap only captures usage for flavors that declared
-                // per-turn counters, so undeclared agents stay unavailable here.
-                turnTokenUsage: acpPerTurnPromptUsage(
-                  context.promptUsage,
-                  context.subagents.size > 0,
-                  status,
-                  flavor.geminiPromptUsage,
-                ),
-              }),
-        });
+        ): OrchestrationV2ProviderTurn => {
+          const isTerminal = status !== "running" && status !== "pending";
+          const telemetry = context.telemetry;
+          const baseUsage = isTerminal
+            ? acpPerTurnPromptUsage(
+                context.promptUsage,
+                context.subagents.size > 0,
+                status,
+                flavor.geminiPromptUsage,
+              )
+            : undefined;
+          const overrideUsage = telemetry.overrideTurnUsage;
+          const usageUpdateCost: TurnCostSummary | undefined = (() => {
+            const current = context.contextUsage?.cost;
+            if (current === undefined || current.amount <= 0) return undefined;
+            const starting = telemetry.startingSessionCost;
+            if (starting !== undefined && starting.currency === current.currency) {
+              const delta = current.amount - starting.amount;
+              return delta > 0
+                ? { amount: delta, currency: current.currency, source: "provider_reported" }
+                : undefined;
+            }
+            return {
+              amount: current.amount,
+              currency: current.currency,
+              source: "provider_reported",
+            };
+          })();
+          const toolUses =
+            overrideUsage.toolUses ??
+            (telemetry.countedToolCallIds.size > 0 ? telemetry.countedToolCallIds.size : undefined);
+          const mergedTurnTokenUsage: TurnTokenUsage | undefined =
+            baseUsage === undefined
+              ? undefined
+              : (() => {
+                  const hasOverrideTokens =
+                    overrideUsage.inputTokens !== undefined &&
+                    overrideUsage.outputTokens !== undefined;
+                  const cost = overrideUsage.cost ?? usageUpdateCost;
+                  const extras = {
+                    ...(overrideUsage.models !== undefined ? { models: overrideUsage.models } : {}),
+                    ...(overrideUsage.modelBreakdown !== undefined
+                      ? { modelBreakdown: overrideUsage.modelBreakdown }
+                      : {}),
+                    ...(overrideUsage.speedTier !== undefined
+                      ? { speedTier: overrideUsage.speedTier }
+                      : {}),
+                    ...(overrideUsage.otherUsage !== undefined
+                      ? { otherUsage: overrideUsage.otherUsage }
+                      : {}),
+                    ...(toolUses !== undefined && toolUses > 0 ? { toolUses } : {}),
+                    ...(cost !== undefined ? { cost } : {}),
+                  };
+                  if (hasOverrideTokens) {
+                    return {
+                      usageScope: "main_agent" as const,
+                      usageStatus:
+                        overrideUsage.usageStatus === "partial" || status !== "completed"
+                          ? ("partial" as const)
+                          : ("complete" as const),
+                      hasSubagents: context.subagents.size > 0,
+                      inputTokens: overrideUsage.inputTokens!,
+                      outputTokens: overrideUsage.outputTokens!,
+                      ...(overrideUsage.cachedInputTokens !== undefined
+                        ? { cachedInputTokens: overrideUsage.cachedInputTokens }
+                        : {}),
+                      ...(overrideUsage.cacheCreationTokens !== undefined
+                        ? { cacheCreationTokens: overrideUsage.cacheCreationTokens }
+                        : {}),
+                      ...(overrideUsage.reasoningTokens !== undefined
+                        ? { reasoningTokens: overrideUsage.reasoningTokens }
+                        : {}),
+                      ...extras,
+                    };
+                  }
+                  return {
+                    ...baseUsage,
+                    ...extras,
+                  };
+                })();
+          const timing: TurnTimingMetrics | undefined =
+            isTerminal && completedAt !== null
+              ? (() => {
+                  const completedMs = DateTime.toEpochMillis(completedAt);
+                  flushAcpStepDecode(context, completedMs);
+                  if (telemetry.toolSpanStartedAtMs !== null) {
+                    telemetry.toolDurationMs += Math.max(
+                      0,
+                      completedMs - telemetry.toolSpanStartedAtMs,
+                    );
+                    telemetry.toolSpanStartedAtMs = null;
+                    telemetry.activeToolCallIds.clear();
+                  }
+                  const override = telemetry.overrideTiming;
+                  const startBase = context.promptSentAt ?? telemetry.turnStartedAtMs;
+                  const wallDurationMs =
+                    override.wallDurationMs ?? Math.max(0, Math.round(completedMs - startBase));
+                  const ttftMs = override.ttftMs ?? telemetry.ttftMs;
+                  const decodeDurationMs =
+                    override.decodeDurationMs ??
+                    (telemetry.decodeDurationMs > 0
+                      ? Math.round(telemetry.decodeDurationMs)
+                      : undefined);
+                  const llmDurationMs = override.llmDurationMs;
+                  const toolDurationMs =
+                    override.toolDurationMs ??
+                    (telemetry.toolDurationMs > 0
+                      ? Math.round(telemetry.toolDurationMs)
+                      : undefined);
+                  const stepCount = override.stepCount;
+                  if (
+                    wallDurationMs === 0 &&
+                    ttftMs === undefined &&
+                    decodeDurationMs === undefined &&
+                    llmDurationMs === undefined
+                  ) {
+                    return undefined;
+                  }
+                  const ttftSource =
+                    override.ttftSource ??
+                    (override.ttftMs !== undefined
+                      ? ("provider_native" as const)
+                      : telemetry.ttftMs !== undefined
+                        ? ("adapter_clock" as const)
+                        : undefined);
+                  const decodeSource =
+                    override.decodeSource ??
+                    (override.decodeDurationMs !== undefined
+                      ? ("provider_native" as const)
+                      : telemetry.decodeDurationMs > 0
+                        ? ("adapter_clock" as const)
+                        : undefined);
+                  return {
+                    ...(wallDurationMs > 0 ? { wallDurationMs } : {}),
+                    ...(ttftMs !== undefined ? { ttftMs } : {}),
+                    ...(decodeDurationMs !== undefined && decodeDurationMs > 0
+                      ? { decodeDurationMs }
+                      : {}),
+                    ...(llmDurationMs !== undefined && llmDurationMs > 0 ? { llmDurationMs } : {}),
+                    ...(toolDurationMs !== undefined && toolDurationMs > 0
+                      ? { toolDurationMs }
+                      : {}),
+                    ...(stepCount !== undefined && stepCount > 0 ? { stepCount } : {}),
+                    ...(ttftSource !== undefined ? { ttftSource } : {}),
+                    ...(decodeSource !== undefined ? { decodeSource } : {}),
+                  };
+                })()
+              : undefined;
+          return {
+            id: context.providerTurnId,
+            providerThreadId: context.input.providerThread.id,
+            nodeId: context.input.rootNodeId,
+            runAttemptId: context.input.attemptId,
+            nativeTurnRef:
+              context.nativePromptId === undefined
+                ? { driver, nativeId: context.nativeTurnId, strength: "weak" }
+                : { driver, nativeId: context.nativePromptId, strength: "strong" },
+            ordinal: context.input.providerTurnOrdinal,
+            status,
+            startedAt: context.startedAt,
+            completedAt,
+            ...(isTerminal && context.contextUsage !== null && completedAt !== null
+              ? {
+                  tokenUsage: {
+                    ...context.contextUsage,
+                    updatedAt: DateTime.formatIso(completedAt),
+                  },
+                }
+              : {}),
+            ...(timing === undefined ? {} : { timing }),
+            ...(mergedTurnTokenUsage === undefined ? {} : { turnTokenUsage: mergedTurnTokenUsage }),
+          };
+        };
 
         const terminalizeOpenRunOwnedItems = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
@@ -9057,13 +9449,27 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             // Stop sees the native return. Capture usage only before finalize: a late
             // response must not flip a settled turn.
             Effect.tap((result) =>
-              Effect.suspend(() => {
+              Effect.gen(function* () {
                 if (flavor.reportsPerTurnPromptUsage === true && !context.finalized) {
                   context.promptUsage = addAcpUsage(context.promptUsage, result.usage);
                 }
-                return superseded()
-                  ? Effect.void
-                  : Deferred.succeed(context.promptWireSettled, undefined).pipe(Effect.asVoid);
+                if (flavor.onPromptResponseTelemetry !== undefined && !context.finalized) {
+                  const activeSetup = yield* Ref.get(activeSessionSetup);
+                  const modelContextWindow =
+                    flavor.getModelContextWindow !== undefined && activeSetup !== null
+                      ? flavor.getModelContextWindow(context.input.modelSelection, activeSetup)
+                      : undefined;
+                  const telemetryUpdate = flavor.onPromptResponseTelemetry(result, {
+                    sessionId: context.nativeThreadId,
+                    modelContextWindow,
+                  });
+                  if (telemetryUpdate !== undefined) {
+                    yield* applyAcpTurnTelemetryUpdate(context.nativeThreadId, telemetryUpdate);
+                  }
+                }
+                if (!superseded()) {
+                  yield* Deferred.succeed(context.promptWireSettled, undefined).pipe(Effect.asVoid);
+                }
               }),
             ),
             Effect.tap(() => options.testHooks?.afterPromptWireSettled?.() ?? Effect.void),
@@ -9397,6 +9803,23 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               promptSentAt: null,
               promptStarted,
               promptUsage: undefined,
+              telemetry: {
+                turnStartedAtMs: DateTime.toEpochMillis(startedAt),
+                ttftMs: undefined,
+                stepDecodeStartedAtMs: null,
+                lastOutputActivityAtMs: null,
+                decodeDurationMs: 0,
+                activeToolCallIds: new Set(),
+                countedToolCallIds: new Set(),
+                toolSpanStartedAtMs: null,
+                toolDurationMs: 0,
+                startingSessionCost: (yield* Ref.get(contextUsageBySessionId)).get(
+                  requestedSessionId,
+                )?.cost,
+                overrideTiming: {},
+                overrideTurnUsage: {},
+                lastLiveEmitMs: 0,
+              },
               backgroundFinalizeGeneration: 0,
               replyOpen: false,
               nativePromptId: undefined,
@@ -10677,6 +11100,20 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     }),
                 ),
               ),
+          ),
+          getContextBreakdown: Effect.fn("AcpAdapterV2.getContextBreakdown")(
+            function* (breakdownInput) {
+              const nativeId = breakdownInput.providerThread.nativeThreadRef?.nativeId ?? null;
+              const liveUsage =
+                nativeId !== null
+                  ? (yield* Ref.get(contextUsageBySessionId)).get(nativeId)
+                  : undefined;
+              return (
+                liveUsage?.contextBreakdown ??
+                breakdownInput.providerThread.contextUsage?.contextBreakdown ??
+                null
+              );
+            },
           ),
         };
         return sessionRuntime;

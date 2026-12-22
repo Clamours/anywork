@@ -451,6 +451,10 @@
       "types": "./src/state/contextWindow.ts",
       "default": "./src/state/contextWindow.ts"
     },
+    "./state/thread-telemetry": {
+      "types": "./src/state/threadTelemetry.ts",
+      "default": "./src/state/threadTelemetry.ts"
+    },
     "./state/thread-subagents": {
       "types": "./src/state/threadSubagents.ts",
       "default": "./src/state/threadSubagents.ts"

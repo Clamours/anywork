@@ -877,17 +877,51 @@ function attributePendingBackgroundTasks(
   };
 }
 
+const TERMINAL_PROVIDER_TURN_STATUSES = new Set([
+  "completed",
+  "interrupted",
+  "failed",
+  "cancelled",
+]);
+
 function upsertProviderTurn(
   turns: ReadonlyArray<OrchestrationV2ProviderTurn>,
   next: OrchestrationV2ProviderTurn,
 ): Array<OrchestrationV2ProviderTurn> {
   const current = turns.find((turn) => turn.id === next.id);
+  const tokenUsage = next.tokenUsage ?? current?.tokenUsage;
+  const turnTokenUsage = next.turnTokenUsage ?? current?.turnTokenUsage;
+  const timing = next.timing ?? current?.timing;
+  const liveTelemetry = TERMINAL_PROVIDER_TURN_STATUSES.has(next.status)
+    ? undefined
+    : (next.liveTelemetry ?? current?.liveTelemetry);
+  const { liveTelemetry: _droppedLiveTelemetry, ...baseNext } = next;
   return upsertById(turns, {
-    ...next,
-    ...((next.tokenUsage ?? current?.tokenUsage) === undefined
-      ? {}
-      : { tokenUsage: next.tokenUsage ?? current?.tokenUsage }),
+    ...baseNext,
+    ...(tokenUsage === undefined ? {} : { tokenUsage }),
+    ...(turnTokenUsage === undefined ? {} : { turnTokenUsage }),
+    ...(timing === undefined ? {} : { timing }),
+    ...(liveTelemetry === undefined ? {} : { liveTelemetry }),
   });
+}
+
+function keepNewerProviderThreadContextUsage(
+  next: OrchestrationV2ProviderThread,
+  current: OrchestrationV2ProviderThread | undefined,
+  runId: RunId | null,
+): OrchestrationV2ProviderThread {
+  if (
+    runId === null ||
+    current?.contextUsage == null ||
+    DateTime.toEpochMillis(next.updatedAt) >= DateTime.toEpochMillis(current.updatedAt)
+  ) {
+    return next;
+  }
+  return {
+    ...next,
+    contextUsage: current.contextUsage,
+    updatedAt: current.updatedAt,
+  };
 }
 
 function preserveRunRecordedFields(
@@ -2713,9 +2747,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
               break;
             }
             case "provider-thread.updated": {
-              const existingRows = (event.payload.pendingBackgroundTasks ?? []).some(
-                (task) => task.runId === undefined,
-              )
+              const needsExisting =
+                event.runId !== null ||
+                (event.payload.pendingBackgroundTasks ?? []).some(
+                  (task) => task.runId === undefined,
+                );
+              const existingRows = needsExisting
                 ? yield* sql<PayloadRow>`
                     SELECT payload_json
                     FROM orchestration_v2_projection_provider_threads
@@ -2724,15 +2761,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
                   `
                 : [];
               const existing = existingRows[0];
-              const payloadJson = yield* encodeProviderThreadPayload(
-                attributePendingBackgroundTasks(
-                  event.payload,
-                  existing === undefined
-                    ? undefined
-                    : yield* decodeProviderThreadPayload(existing.payload_json),
-                  event.runId,
-                ),
+              const decodedExisting =
+                existing === undefined
+                  ? undefined
+                  : yield* decodeProviderThreadPayload(existing.payload_json);
+              const mergedThread = keepNewerProviderThreadContextUsage(
+                attributePendingBackgroundTasks(event.payload, decodedExisting, event.runId),
+                decodedExisting,
+                event.runId ?? null,
               );
+              const payloadJson = yield* encodeProviderThreadPayload(mergedThread);
               const payload = parseEncodedPayload(payloadJson);
               yield* sql`
               INSERT INTO orchestration_v2_projection_provider_threads (
@@ -2810,7 +2848,10 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, SqlClient.SqlClient> =
             }
             case "provider-turn.updated": {
               const existingRows =
-                event.payload.tokenUsage === undefined
+                event.payload.tokenUsage === undefined ||
+                event.payload.turnTokenUsage === undefined ||
+                event.payload.timing === undefined ||
+                event.payload.liveTelemetry === undefined
                   ? yield* sql<PayloadRow>`
                     SELECT payload_json
                     FROM orchestration_v2_projection_provider_turns

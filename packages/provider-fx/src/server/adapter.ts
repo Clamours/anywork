@@ -228,6 +228,18 @@ function makeFxAcpAdapterFlavor(options: FxAdapterV2Options): AcpAdapterV2Flavor
     },
     ownedModelOptionIds: [FX_MODE_CONFIG_ID],
     lockSessionModeToPolicy: true,
+    reportsPerTurnPromptUsage: true,
+    onSessionUpdateTelemetry: (notification) => {
+      const update = notification.update;
+      if (
+        update.sessionUpdate === "agent_message_chunk" &&
+        update.content.type === "text" &&
+        update.content.text.trimStart().toLowerCase().startsWith("skill discovery warning:")
+      ) {
+        return { ignoreForTtft: true };
+      }
+      return undefined;
+    },
     sessionModeForPolicy: fxSessionModeForPolicy,
     permissionDisposition: fxPermissionDisposition,
     extractSubagentUpdate: extractFxSubagentUpdate,

@@ -45,6 +45,11 @@ const SETTINGS_SEARCH_TERMS = {
     msg("work log", { $context: "settings search keyword" }),
     msg("zen", { $context: "settings search keyword" }),
     msg("final answers only", { $context: "settings search keyword" }),
+    msg("response stats", { $context: "settings search keyword" }),
+    msg("token speed", { $context: "settings search keyword" }),
+    msg("tokens per second", { $context: "settings search keyword" }),
+    msg("ttft", { $context: "settings search keyword" }),
+    msg("cost", { $context: "settings search keyword" }),
   ],
   SettingsNavigation: [
     msg("tabs", { $context: "settings search keyword" }),

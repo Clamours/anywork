@@ -243,12 +243,49 @@ const CompatDisableProviderRpc = Rpc.make(AGENT_METHODS.providers_disable, {
   error: AcpSchema.Error,
 });
 
+const CompatPromptResponseLenientUsage = Schema.Struct({
+  inputTokens: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  outputTokens: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  totalTokens: Schema.optionalKey(
+    Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  ),
+  thoughtTokens: Schema.optionalKey(
+    Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  ),
+  reasoningTokens: Schema.optionalKey(
+    Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  ),
+  cachedReadTokens: Schema.optionalKey(
+    Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  ),
+  cacheReadTokens: Schema.optionalKey(
+    Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  ),
+  cachedWriteTokens: Schema.optionalKey(
+    Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  ),
+  cacheWriteTokens: Schema.optionalKey(
+    Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  ),
+});
+
+const CompatPromptResponseLenient = Schema.Struct({
+  stopReason: AcpSchemaV1.StopReason,
+  usage: Schema.optionalKey(Schema.NullOr(CompatPromptResponseLenientUsage)),
+  _meta: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.Json))),
+});
+
 const CompatPromptRpc = Rpc.make(AGENT_METHODS.session_prompt, {
   payload: Schema.Union([AcpSchema.PromptRequest, AcpSchemaV1.PromptRequest]),
   success: Schema.Union([
     AcpSchemaV1.PromptResponse,
-    // fx sends empty usage on cancellation; retain its stop reason when usage is invalid.
-    Schema.Struct({ stopReason: AcpSchemaV1.StopReason }),
+    // fx omits totalTokens and uses reasoningTokens/cacheReadTokens/cacheWriteTokens aliases.
+    CompatPromptResponseLenient,
+    // fx sends empty usage on cancellation; retain its stop reason and _meta when usage is invalid.
+    Schema.Struct({
+      stopReason: AcpSchemaV1.StopReason,
+      _meta: Schema.optionalKey(Schema.NullOr(Schema.Record(Schema.String, Schema.Json))),
+    }),
     AcpSchema.PromptResponse,
   ]),
   error: AcpSchema.Error,

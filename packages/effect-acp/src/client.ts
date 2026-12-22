@@ -1275,7 +1275,44 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
           ? callRpc(
               AGENT_METHODS.session_prompt,
               rpc[AGENT_METHODS.session_prompt](payload as AcpSchemaV1.PromptRequest),
-            ).pipe(Effect.map((response) => response as AcpSchema.PromptResponse))
+            ).pipe(
+              Effect.map((rawResponse) => {
+                const response = rawResponse as {
+                  readonly stopReason: AcpSchema.StopReason;
+                  readonly usage?: {
+                    readonly inputTokens: number;
+                    readonly outputTokens: number;
+                    readonly totalTokens?: number | null;
+                    readonly thoughtTokens?: number | null;
+                    readonly reasoningTokens?: number | null;
+                    readonly cachedReadTokens?: number | null;
+                    readonly cacheReadTokens?: number | null;
+                    readonly cachedWriteTokens?: number | null;
+                    readonly cacheWriteTokens?: number | null;
+                  } | null;
+                  readonly _meta?: AcpSchema.PromptResponse["_meta"];
+                };
+                if (response.usage == null) {
+                  return response as AcpSchema.PromptResponse;
+                }
+                const u = response.usage;
+                const thoughtTokens = u.thoughtTokens ?? u.reasoningTokens ?? undefined;
+                const cachedReadTokens = u.cachedReadTokens ?? u.cacheReadTokens ?? undefined;
+                const cachedWriteTokens = u.cachedWriteTokens ?? u.cacheWriteTokens ?? undefined;
+                return {
+                  stopReason: response.stopReason,
+                  ...(response._meta !== undefined ? { _meta: response._meta } : {}),
+                  usage: {
+                    inputTokens: u.inputTokens,
+                    outputTokens: u.outputTokens,
+                    totalTokens: u.totalTokens ?? u.inputTokens + u.outputTokens,
+                    ...(thoughtTokens !== undefined ? { thoughtTokens } : {}),
+                    ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
+                    ...(cachedWriteTokens !== undefined ? { cachedWriteTokens } : {}),
+                  },
+                } satisfies AcpSchema.PromptResponse;
+              }),
+            )
           : Effect.gen(function* () {
               const existing = promptCompletions.get(payload.sessionId);
               if (existing !== undefined) {
