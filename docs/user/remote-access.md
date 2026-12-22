@@ -7,7 +7,7 @@ machine. That machine must stay running and reachable while you work.
 
 T3 Connect makes an environment available to your other devices without setting
 up router forwarding. In the desktop app on the host, open **Settings →
-Sharing & access**, sign in, and enable **T3 Connect** for that environment.
+Environments**, sign in, and enable **T3 Connect** for that environment.
 
 For a command-line host, run:
 
@@ -41,7 +41,7 @@ disconnect an otherwise healthy conversation.
 
 By default, any device signed in to your T3 Connect account can open a linked
 machine. To require approval instead, turn on **Require approval for new
-devices** with the T3 Connect settings in **Settings → Sharing & access** on the
+devices** with the T3 Connect settings in **Settings → Environments** on the
 host, or when you first set up T3 Connect. Then someone who takes over your T3
 Connect account cannot reach the machine from a new device without your
 approval. Review the devices that are already approved, described below.
@@ -79,7 +79,7 @@ examples.
 
 Use direct pairing when the other device can reach the host's network address.
 
-On a desktop host, the local server listens on loopback only. Use **AnyWork Connect** (which upgrades to direct LAN peer-to-peer on desktop and mobile), **Tailscale HTTPS** under **Settings → Sharing & access**, or **SSH** to reach it from other devices.
+On a desktop host, the local server listens on loopback only. Use **AnyWork Connect** (which upgrades to direct LAN peer-to-peer on desktop and mobile), **Tailscale HTTPS** under **Settings → Environments**, or **SSH** to reach it from other devices.
 
 For a command-line host (or behind a self-hosted reverse proxy using `--host`), choose the local network in `t3 up`, or run:
 
@@ -113,10 +113,10 @@ Android app then trusts it.
 Pairing authorizes that device for future connections. Use a fresh one-time link
 for each new device; you do not need the original token to reconnect. A device
 stays signed in while you keep using it, until you revoke it in **Settings →
-Sharing & access** on the host. One unused for 30 days, or paired with a host
+Environments** on the host. One unused for 30 days, or paired with a host
 older than this release, has to pair again. Links
 created in Settings can only be copied from the client that created them while
-its Sharing & access page stays open. If you leave or reload that page, create
+its Environments page stays open. If you leave or reload that page, create
 another link to share.
 
 ### Reach one machine several ways
@@ -162,7 +162,7 @@ different permissions.
 ### Tailscale HTTPS
 
 Join both devices to the same tailnet. In the desktop app, enable **Tailscale
-HTTPS** in **Settings → Sharing & access**. Turn it off there to remove that route.
+HTTPS** in **Settings → Environments**. Turn it off there to remove that route.
 
 Your tailnet needs MagicDNS and HTTPS certificates enabled; see
 [Tailscale's HTTPS setup](https://tailscale.com/docs/how-to/set-up-https-certificates).
@@ -240,7 +240,7 @@ running is left alone.
 
 Each desktop app keeps one session on the host for its SSH connection and reuses
 it when it reconnects. Revoke sessions you no longer use in **Settings →
-Sharing & access** on the host, or on a headless host with `t3 auth session list` and
+Environments** on the host, or on a headless host with `t3 auth session list` and
 `t3 auth session revoke <id>`. A desktop that can still sign in over SSH pairs
 again on its next connect.
 
@@ -394,7 +394,7 @@ choose **Link**, and pick the other machine or enter its address. The list
 holds the machines this app knows and those on your T3 Connect account. If this
 app has an address for that machine and is connected to it with a session that
 manages access there, it makes the pairing code itself; otherwise paste one
-from that machine's **Settings → Sharing & access**. An address you type always
+from that machine's **Settings → Environments**. An address you type always
 needs a pasted code. From a terminal, use
 `t3 environment link <address> --pairing-code <code> --access <mode>`.
 
@@ -426,7 +426,7 @@ an address you trust: the code is sent there.
   access, the link's agents can change only threads it started, not that
   machine's own threads, projects or settings, and they skip its project setup
   scripts.
-- The link shows up in that machine's **Settings → Sharing & access** like any
+- The link shows up in that machine's **Settings → Environments** like any
   outside agent. Revoke it there to end it. **Forget** on this machine only
   removes it here.
 - A link stays valid while agents use it. One unused for 30 days expires, as
@@ -442,7 +442,7 @@ fails with that reason.
 
 ## Manage or revoke access
 
-On the host, **Settings → Sharing & access** lets authorized administrators create
+On the host, **Settings → Environments** lets authorized administrators create
 pairing links and revoke client sessions. Revoking an unused link prevents new
 pairings; revoke a device's session to remove its existing access. Command-line
 management is available through `t3 auth --help`.
@@ -511,12 +511,12 @@ page, or **Settings → T3 Connect** on mobile, and choose **Deregister**. This
 revokes its cloud access and frees its host space even when the environment is
 offline or has been wiped. When T3 Connect rejects a host's link, the host
 shows that it was removed from T3 Connect. To link it again, turn on
-**T3 Connect** in **Settings → Sharing & access** on web or desktop, or turn on
+**T3 Connect** in **Settings → Environments** on web or desktop, or turn on
 **Live Activity Updates** in **Settings → Notifications** on mobile; if it is
 already on, turn it off and on again. Either needs a client paired with
 `relay:read`, `relay:write`, and `relay:configure`. The desktop app's own session
 and the startup pairing link include all three; a pairing link created in
-**Settings → Sharing & access** needs `relay:configure` selected. You can also
+**Settings → Environments** needs `relay:configure` selected. You can also
 run `t3 connect link` on the host and then restart T3 Code there. A
 command-line host that released its tunnel when it last stopped may link itself
 again on its next start; run `t3 connect unlink` on that host to keep it off.

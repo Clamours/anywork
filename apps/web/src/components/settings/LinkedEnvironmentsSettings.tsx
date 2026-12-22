@@ -146,7 +146,7 @@ function LinkedEnvironmentRow({
   const forget = async () => {
     const confirmed = await (requestConfirmDialog(
       gt(
-        "Forget {label}? Agents here stop working there. Revoke \"AnyWork · …\" in {label}''s Sharing & access to end the session there too.",
+        "Forget {label}? Agents here stop working there. Revoke \"AnyWork · …\" under Authorized clients in {label}''s Environments settings to end the session there too.",
         { label: link.label },
       ),
       { variant: "destructive" },
@@ -332,7 +332,8 @@ function LinkEnvironmentAction({ environmentId }: { readonly environmentId: Envi
           <DialogDescription>
             <T>
               Agents here can then launch, message and wait on threads there. It appears under
-              Authorized clients in that environment's Sharing & access, where it can be revoked.
+              Authorized clients in that environment's Environments settings, where it can be
+              revoked.
             </T>
           </DialogDescription>
         </DialogHeader>
@@ -398,7 +399,7 @@ function LinkEnvironmentAction({ environmentId }: { readonly environmentId: Envi
                   onChange={(event) => setPairingCode(event.target.value)}
                   placeholder={
                     machine === null
-                      ? gt("From Sharing & access there, or t3 pair")
+                      ? gt("From Environments settings there, or t3 pair")
                       : gt("Paste the code")
                   }
                   disabled={busy}
@@ -409,7 +410,7 @@ function LinkEnvironmentAction({ environmentId }: { readonly environmentId: Envi
                 {machine !== null ? (
                   <span className="block text-xs text-muted-foreground">
                     <T>
-                      Create a link on <Var>{machine.label}</Var>: Settings → Sharing & access →
+                      Create a link on <Var>{machine.label}</Var>: Settings → Environments →
                       Authorized clients → Create link, then paste its code here.
                     </T>
                   </span>

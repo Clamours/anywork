@@ -418,17 +418,17 @@
   "9cfdd8f7736ee5cb": "O AnyWork Connect não conseguiu acessar o túnel de {host}",
   "52a056649568b2a1": "O AnyWork em {host} não aceitou este dispositivo",
   "ea145fce32f4a6dc": "O AnyWork em {host} não respondeu",
-  "5d11910833c27d35": "Em {host}, verifique Configurações > Compartilhamento e acesso ou execute `t3 connect status`.",
+  "a77be1e676b74620": "Em {host}, verifique Configurações > Ambientes ou execute `t3 connect status`.",
   "96224446b11b2b63": "Conecte este dispositivo à internet. O AnyWork se reconecta sozinho.",
   "d8fd2c33760bd4bc": "Aguarde um momento. O AnyWork tenta novamente sozinho.",
   "ebf0a97bbddd7551": "Se continuar aguardando, recarregue ou reinicie o AnyWork neste dispositivo.",
-  "570aaeb32dc600a7": "Em um dispositivo já conectado a {host}, abra Configurações > Compartilhamento e acesso e aprove o dispositivo que mostra {code}.",
-  "08a2d57d02f30799": "Em um dispositivo já conectado a {host}, abra Configurações > Compartilhamento e acesso e aprove este dispositivo.",
+  "60a22bb2951715dd": "Em um dispositivo já conectado a {host}, abra Configurações > Ambientes e aprove o dispositivo que mostra {code}.",
+  "7b48d3d63b19a3ff": "Em um dispositivo já conectado a {host}, abra Configurações > Ambientes e aprove este dispositivo.",
   "9cc57bb41f513f35": "Ou execute `t3 auth connect-device approve {code}` em {host}.",
   "98894a1d382481a5": "Atualize o AnyWork em {host}.",
   "3c35e0980e06bfa6": "Ative data e hora automáticas neste dispositivo e em {host} e tente novamente.",
   "8688975ac0a295de": "Verifique se este dispositivo está conectado à mesma conta do AnyWork Connect que o host.",
-  "1ba4d42b8448cdee": "Em {host}, abra Configurações > Compartilhamento e acesso e ative o AnyWork Connect.",
+  "419a23a623265331": "Em {host}, abra Configurações > Ambientes e ative o AnyWork Connect.",
   "854ddadce91ea01a": "Aguarde um minuto. O AnyWork tenta novamente sozinho.",
   "d0409132dc1839ae": "Aguarde alguns minutos. O AnyWork tenta novamente sozinho.",
   "6c9d04c73fe1eb63": "Se continuar falhando, copie o diagnóstico e relate o problema.",
@@ -562,7 +562,7 @@
   "e56b0fb1b1550445": "O relay rejeitou a prova de vínculo do ambiente ({reason}).",
   "ae07f5cc4c7f085d": "O relay não tem vínculo ativo para este ambiente. Se ele foi removido do AnyWork Connect, vincule-o novamente naquela máquina.",
   "7a239f1a349689f3": "O túnel do AnyWork Connect do ambiente ainda está sendo configurado.",
-  "be95b4e16cf0b5ee": "Este ambiente está vinculado apenas para publicar a atividade dos agentes, então não aceita conexões. Naquele computador, abra Configurações > Compartilhamento e acesso e ative o AnyWork Connect.",
+  "b6813843d124b9a4": "Este ambiente está vinculado apenas para publicar atividade do agente e não pode aceitar conexões. Nesse computador, abra Configurações > Ambientes e ative o AnyWork Connect.",
   "a4429a85fbe329d7": "O relay rejeitou a solicitação de conexão do ambiente ({reason}).",
   "745e4a36c4216140": "O relay rejeitou a solicitação de conexão do ambiente.",
   "c406def16dbd8691": "O relay não conseguiu acessar o endpoint do ambiente ({reason}).",
@@ -2109,7 +2109,7 @@
   "87433cf138dc3e2c": "{linked, plural, one {# máquina vinculada.} other {# máquinas vinculadas.}}",
   "d044bb95248da10c": "{linked} de {total} vinculadas. As que falharam continuam selecionadas para você tentar de novo.",
   "d2fbaffe08b6cf60": "{count, plural, one {Vincular # máquina} other {Vincular # máquinas}}",
-  "b550d04490078bda": "Os agentes daqui poderão então iniciar threads em cada máquina escolhida, enviar mensagens e aguardá-las. Cada vínculo aparece em Clientes autorizados em Compartilhamento e acesso da respectiva máquina, onde pode ser revogado.",
+  "03c1ef09291bc94b": "Os agentes aqui poderão iniciar, enviar mensagens e aguardar threads em cada máquina escolhida. Cada uma aparece em Clientes autorizados nas configurações de Ambientes dessa máquina, onde pode ser revogada.",
   "c2553b323479499a": "Este app não conhece outras máquinas. Adicione-as primeiro em Ambientes.",
   "03860d65c4052ab5": "Verificando quais máquinas já estão vinculadas…",
   "a81dc81a4cea9a24": "Vinculado a partir de {environment}",
@@ -4351,7 +4351,7 @@
   "b2a0c42daed47c36": "Vincular",
   "58b7b0e79013a091": "Vinculado",
   "481373fbd4042755": "Só uma sessão que gerencia o acesso aqui pode responder a isto.",
-  "a5df4321e1820773": "Os agentes daqui poderão então iniciar threads lá, enviar mensagens e aguardá-las. Ele aparece em Clientes autorizados em Compartilhamento e acesso daquela máquina, onde pode ser revogado.",
+  "093cec5172410945": "Os agentes aqui poderão iniciar, enviar mensagens e aguardar threads lá. Ele aparece em Clientes autorizados nas configurações de Ambientes dessa máquina, onde pode ser revogado.",
   "9cab5bd6475291cf": "Verifique este endereço",
   "03ce9bea5f88ddbd": "Este app não pode confirmar que esta é uma das suas máquinas. O código de pareamento que você colar será enviado para lá.",
   "71a4002c45077fe2": [
@@ -4372,15 +4372,15 @@
     },
     ". O agente pode usar esse vínculo como está; altere o acesso em Configurações → Ambientes."
   ],
-  "e8235ebb43ad7228": "Crie um link em uma máquina: Configurações → Compartilhamento e acesso → Clientes autorizados → Criar link e cole o código aqui.",
-  "a974e6c3c613e452": [
+  "53f39e0e2a81c211": "Crie um link em uma máquina: Configurações → Ambientes → Clientes autorizados → Criar link e cole o código aqui.",
+  "a3f7a6f1d7435e86": [
     "Crie um link em ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    ": Configurações → Compartilhamento → Clientes autorizados → Criar link e cole o código aqui."
+    ": Configurações → Ambientes → Clientes autorizados → Criar link e cole o código aqui."
   ],
   "f4df93b2da86737f": "Um agente daqui também nunca recebe lá mais do que o próprio modo dele aqui. As threads que ele inicia lá não podem alterar as threads, projetos ou configurações daquele ambiente.",
   "9aa1f2dc2d32625a": "{term, select, mr {Merge request {number}, {title}} cr {Solicitação de alteração {number}, {title}} other {Pull request {number}, {title}}}",

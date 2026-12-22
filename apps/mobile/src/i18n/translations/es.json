@@ -418,17 +418,17 @@
   "9cfdd8f7736ee5cb": "AnyWork Connect no pudo acceder al túnel de {host}",
   "52a056649568b2a1": "AnyWork en {host} no aceptó este dispositivo",
   "ea145fce32f4a6dc": "AnyWork en {host} no respondió",
-  "5d11910833c27d35": "En {host}, revisa Ajustes > Compartir y acceso o ejecuta `t3 connect status`.",
+  "a77be1e676b74620": "En {host}, revisa Ajustes > Entornos o ejecuta `t3 connect status`.",
   "96224446b11b2b63": "Conecta este dispositivo a internet. AnyWork se vuelve a conectar solo.",
   "d8fd2c33760bd4bc": "Espera un momento. AnyWork lo reintenta solo.",
   "ebf0a97bbddd7551": "Si sigue esperando, recarga o reinician AnyWork en este dispositivo.",
-  "570aaeb32dc600a7": "En un dispositivo ya conectado a {host}, abre Ajustes > Compartir y acceso y aprueba el dispositivo que muestra {code}.",
-  "08a2d57d02f30799": "En un dispositivo ya conectado a {host}, abre Ajustes > Compartir y acceso y aprueba este dispositivo.",
+  "60a22bb2951715dd": "En un dispositivo ya conectado a {host}, abre Ajustes > Entornos y aprueba el dispositivo que muestra {code}.",
+  "7b48d3d63b19a3ff": "En un dispositivo ya conectado a {host}, abre Ajustes > Entornos y aprueba este dispositivo.",
   "9cc57bb41f513f35": "O ejecuta `t3 auth connect-device approve {code}` en {host}.",
   "98894a1d382481a5": "Actualizan AnyWork en {host}.",
   "3c35e0980e06bfa6": "Activa la fecha y hora automáticas en este dispositivo y en {host}, y vuelve a intentarlo.",
   "8688975ac0a295de": "Comprueba que este dispositivo ha iniciado sesión en la misma cuenta de AnyWork Connect que el host.",
-  "1ba4d42b8448cdee": "En {host}, abre Ajustes > Compartir y acceso y activan AnyWork Connect.",
+  "419a23a623265331": "En {host}, abre Ajustes > Entornos y activa AnyWork Connect.",
   "854ddadce91ea01a": "Espera un minuto. AnyWork lo reintenta solo.",
   "d0409132dc1839ae": "Espera unos minutos. AnyWork lo reintenta solo.",
   "6c9d04c73fe1eb63": "Si sigue fallando, copia el diagnóstico e infórmalo.",
@@ -562,7 +562,7 @@
   "e56b0fb1b1550445": "El relay rechazó la prueba de vinculación del entorno ({reason}).",
   "ae07f5cc4c7f085d": "El relay no tiene ningún vínculo activo para este entorno. Si se dio de baja de AnyWork Connect, vuelve a vincularlo en esa máquina.",
   "7a239f1a349689f3": "El túnel de AnyWork Connect del entorno aún se está configurando.",
-  "be95b4e16cf0b5ee": "Este entorno solo está vinculado para publicar la actividad de los agentes, así que no puede aceptar conexiones. En ese equipo, abre Ajustes > Compartir y acceso y activan AnyWork Connect.",
+  "b6813843d124b9a4": "Este entorno está vinculado solo para publicar la actividad del agente, por lo que no puede aceptar conexiones. En ese equipo, abre Ajustes > Entornos y activa AnyWork Connect.",
   "a4429a85fbe329d7": "El relay rechazó la solicitud de conexión al entorno ({reason}).",
   "745e4a36c4216140": "El relay rechazó la solicitud de conexión al entorno.",
   "c406def16dbd8691": "El relay no pudo acceder al endpoint del entorno ({reason}).",
@@ -2109,7 +2109,7 @@
   "87433cf138dc3e2c": "{linked, plural, one {Se vinculó # máquina.} other {Se vincularon # máquinas.}}",
   "d044bb95248da10c": "Se vincularon {linked} de {total}. Las que fallaron siguen seleccionadas para que puedas reintentarlas.",
   "d2fbaffe08b6cf60": "{count, plural, one {Vincular # máquina} other {Vincular # máquinas}}",
-  "b550d04490078bda": "Así los agentes de aquí podrán iniciar hilos en cada máquina que elijas, enviarles mensajes y esperarlos. Cada vínculo aparece en Clientes autorizados, en Compartir y acceso de esa máquina, donde se puede revocar.",
+  "03c1ef09291bc94b": "Los agentes aquí podrán iniciar, enviar mensajes y esperar hilos en cada máquina que elijas. Cada una aparece en Clientes autorizados dentro de los ajustes de Entornos de esa máquina, donde puede revocarse.",
   "c2553b323479499a": "Esta app no conoce otras máquinas. Añádelas primero en Entornos.",
   "03860d65c4052ab5": "Comprobando qué máquinas ya están vinculadas…",
   "a81dc81a4cea9a24": "Vinculado desde {environment}",
@@ -4351,7 +4351,7 @@
   "b2a0c42daed47c36": "Vincular",
   "58b7b0e79013a091": "Vinculado",
   "481373fbd4042755": "Solo una sesión que gestione el acceso aquí puede responder a esto.",
-  "a5df4321e1820773": "Así los agentes de aquí podrán iniciar hilos allí, enviarles mensajes y esperarlos. Aparece en Clientes autorizados, en Compartir y acceso de esa máquina, donde se puede revocar.",
+  "093cec5172410945": "Los agentes aquí podrán iniciar, enviar mensajes y esperar hilos allí. Aparece en Clientes autorizados dentro de los ajustes de Entornos de esa máquina, donde puede revocarse.",
   "9cab5bd6475291cf": "Comprobar esta dirección",
   "03ce9bea5f88ddbd": "Esta app no puede confirmar que sea una de tus máquinas. El código de emparejamiento que pegues se envía allí.",
   "71a4002c45077fe2": [
@@ -4372,15 +4372,15 @@
     },
     ". El agente puede usar ese vínculo tal cual; cambia su acceso en Ajustes → Entornos."
   ],
-  "e8235ebb43ad7228": "Crea un enlace en una máquina: Ajustes → Compartir y acceso → Clientes autorizados → Crear enlace, y pega aquí su código.",
-  "a974e6c3c613e452": [
+  "53f39e0e2a81c211": "Crea un enlace en una máquina: Ajustes → Entornos → Clientes autorizados → Crear enlace, y pega aquí su código.",
+  "a3f7a6f1d7435e86": [
     "Crea un enlace en ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    ": Ajustes → Compartir y acceso → Clientes autorizados → Crear enlace, y pega aquí su código."
+    ": Ajustes → Entornos → Clientes autorizados → Crear enlace, y pega aquí su código."
   ],
   "f4df93b2da86737f": "Un agente de aquí tampoco tiene allí nunca más acceso que su propio modo aquí. Los hilos que inicia allí no pueden cambiar los hilos, proyectos ni ajustes propios de ese entorno.",
   "9aa1f2dc2d32625a": "{term, select, mr {Merge request {number}, {title}} cr {Solicitud de cambios {number}, {title}} other {Pull request {number}, {title}}}",

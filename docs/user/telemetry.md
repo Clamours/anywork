@@ -8,7 +8,7 @@ When **Publish agent activity** is enabled on a host, it sends project and threa
 names, activity status, and environment and thread identifiers to the relay for
 [mobile notifications and live activities](./mobile-notifications.md).
 
-To stop publishing, turn off **Publish agent activity** under **Settings > Sharing & access** on
+To stop publishing, turn off **Publish agent activity** under **Settings > Environments** on
 the host. Turning off notifications on a phone controls that phone's alerts, not the host's
 publishing setting.
 

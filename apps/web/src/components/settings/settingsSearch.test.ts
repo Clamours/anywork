@@ -32,7 +32,7 @@ const ITEMS: ReadonlyArray<SettingsSearchItem> = [
   {
     id: "network-access",
     title: "Network access",
-    to: "/settings/access",
+    to: "/settings/connections",
     searchTerms: ["remote pairing backend"],
   },
   {
@@ -57,7 +57,9 @@ describe("searchSettings", () => {
   it("matches titles, sections, and remembered setting details", () => {
     expect(searchSettings("word", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     expect(searchSettings("network", ITEMS).map((item) => item.id)).toEqual(["network-access"]);
-    expect(searchSettings("sharing", ITEMS).map((item) => item.id)).toEqual(["network-access"]);
+    expect(searchSettings("environments", ITEMS).map((item) => item.id)).toEqual([
+      "network-access",
+    ]);
     expect(searchSettings("claude", ITEMS).map((item) => item.id)).toEqual(["providers"]);
     expect(searchSettings("long lines", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     const spanish = (message: string) => (message === "Word wrap" ? "Ajuste de línea" : message);
@@ -141,7 +143,6 @@ describe("searchSettings", () => {
       "review-guide-instructions",
       "source-control-writing-style",
       "account-profile",
-      "account-environments",
       "account-mobile-clients",
       "t3-connect",
       "hold-webhooks-while-offline",
@@ -365,14 +366,18 @@ describe("movedSettingsPath", () => {
     expect(movedSettingsPath("/settings/general", "text-generation-model")).toBe(
       "/settings/threads",
     );
-    expect(movedSettingsPath("/settings/connections", "authorized-clients")).toBe(
-      "/settings/access",
+    expect(movedSettingsPath("/settings/access", "")).toBe("/settings/connections");
+    expect(movedSettingsPath("/settings/access", "authorized-clients")).toBe(
+      "/settings/connections",
+    );
+    expect(movedSettingsPath("/settings/account", "account-environments")).toBe(
+      "/settings/connections",
     );
     expect(movedSettingsPath("/settings/source-control", "worktree-branch-naming")).toBe(
       "/settings/worktrees",
     );
     expect(movedSettingsPath("/settings/appearance", "diff-color-scheme")).toBe("/settings/diffs");
-    expect(movedSettingsPath("/settings/connections", "tailscale-https")).toBe("/settings/access");
+    expect(movedSettingsPath("/settings/connections", "tailscale-https")).toBeNull();
     expect(movedSettingsPath("/settings/storage", "")).toBeNull();
     expect(movedSettingsPath("/settings/maintenance", "storage-artifacts")).toBe(
       "/settings/storage",

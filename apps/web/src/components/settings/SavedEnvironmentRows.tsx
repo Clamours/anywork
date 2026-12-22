@@ -1,5 +1,4 @@
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
-import { SessionPermissions } from "./SessionPermissions";
 import {
   ChevronRightIcon,
   ChevronsLeftRightEllipsisIcon,
@@ -14,6 +13,7 @@ import {
   connectReachabilityHelpUrl,
   resolveEnvironmentMachineKind,
 } from "@t3tools/contracts";
+import type { RelayClientEnvironmentRecord } from "@t3tools/contracts/relay";
 import {
   connectionRoutes,
   hasSavedBearerRoute,
@@ -68,11 +68,16 @@ import {
   ServerUpdateProgress,
 } from "../ServerUpdateAction";
 import { CloudEnvironmentConnectRows } from "../cloud/CloudEnvironmentConnectList";
+import type { DeregisterConnectEnvironmentTarget } from "../clerk/DeregisterConnectEnvironmentDialog";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 
 type SavedBackendListRowProps = {
   environment: EnvironmentPresentation;
   removingEnvironmentId: EnvironmentId | null;
+  selected?: boolean;
+  onSelect?: () => void;
+  isCloudRegistered?: boolean;
+  onDeregister?: (environment: DeregisterConnectEnvironmentTarget) => void;
   onSetEnabled: (environmentId: EnvironmentId, enabled: boolean) => void;
   onRemove: (environment: EnvironmentPresentation) => void;
   onAddRoute: (environment: EnvironmentPresentation) => void;
@@ -123,6 +128,10 @@ function savedBackendStatus(
 export function SavedBackendListRow({
   environment,
   removingEnvironmentId,
+  selected = false,
+  onSelect,
+  isCloudRegistered = false,
+  onDeregister,
   onSetEnabled,
   onRemove,
   onAddRoute,
@@ -130,7 +139,6 @@ export function SavedBackendListRow({
   const messages = useMessages();
   const gt = useGT();
   const [routesOpen, setRoutesOpen] = useState(false);
-  const [permissionsOpen, setPermissionsOpen] = useState(false);
   const [diagnosisOpen, setDiagnosisOpen] = useState(false);
   const environmentId = environment.environmentId;
   const unsupported = environment.connection.phase === "unsupported";
@@ -263,32 +271,36 @@ export function SavedBackendListRow({
       kind={machineKind}
       label={environment.label}
       dimmed={!enabled}
+      selected={selected}
+      {...(onSelect ? { onSelect } : {})}
       subtitle={
-        <span className="flex min-w-0 items-center gap-1">
-          <Tooltip>
-            {/* The status can change while the tooltip is open, and base-ui only
-                re-measures the popup when the trigger's payload changes. */}
-            <TooltipTrigger
-              payload={statusTooltip}
-              render={
-                <span
-                  className={cn(
-                    "min-w-0 truncate",
-                    enabled &&
-                      status.tone === "error" &&
-                      !resumingServerUpdate &&
-                      !diagnosis &&
-                      "text-destructive",
-                  )}
-                />
-              }
-            >
-              {subtitleText}
-            </TooltipTrigger>
-            <TooltipPopup side="top" className="whitespace-pre-wrap">
-              {statusTooltip}
-            </TooltipPopup>
-          </Tooltip>
+        <Tooltip>
+          {/* The status can change while the tooltip is open, and base-ui only
+              re-measures the popup when the trigger's payload changes. */}
+          <TooltipTrigger
+            payload={statusTooltip}
+            render={
+              <span
+                className={cn(
+                  "pointer-events-auto min-w-0 truncate",
+                  enabled &&
+                    status.tone === "error" &&
+                    !resumingServerUpdate &&
+                    !diagnosis &&
+                    "text-destructive",
+                )}
+              />
+            }
+          >
+            {subtitleText}
+          </TooltipTrigger>
+          <TooltipPopup side="top" className="whitespace-pre-wrap">
+            {statusTooltip}
+          </TooltipPopup>
+        </Tooltip>
+      }
+      subtitleActions={
+        <>
           <span aria-hidden className="shrink-0">
             ·
           </span>
@@ -307,26 +319,7 @@ export function SavedBackendListRow({
               )}
             />
           </button>
-          <span aria-hidden className="shrink-0">
-            ·
-          </span>
-          <button
-            type="button"
-            aria-expanded={permissionsOpen}
-            aria-controls={`remote-permissions-${environmentId}`}
-            onClick={() => setPermissionsOpen((open) => !open)}
-            className="inline-flex shrink-0 items-center gap-0.5 rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-          >
-            <T>Permissions</T>
-            <ChevronRightIcon
-              aria-hidden
-              className={cn(
-                "size-3 shrink-0 transition-transform duration-150 motion-reduce:transition-none",
-                permissionsOpen && "rotate-90",
-              )}
-            />
-          </button>
-        </span>
+        </>
       }
       below={
         <>
@@ -361,18 +354,6 @@ export function SavedBackendListRow({
               environment={environment}
               onAddRoute={() => onAddRoute(environment)}
             />
-          )}
-          {permissionsOpen && (
-            <div
-              id={`remote-permissions-${environmentId}`}
-              className="mt-2 border-t border-border/50"
-            >
-              <SessionPermissions
-                environmentId={environmentId}
-                connected={isConnected}
-                routeContext
-              />
-            </div>
           )}
         </>
       }
@@ -463,6 +444,16 @@ export function SavedBackendListRow({
           <MenuItem variant="destructive" onClick={() => onRemove(environment)}>
             {isRemoving ? gt("Removing…") : gt("Remove from this device…")}
           </MenuItem>
+          {isCloudRegistered && onDeregister ? (
+            <MenuItem
+              variant="destructive"
+              onClick={() =>
+                onDeregister({ environmentId: environment.environmentId, label: environment.label })
+              }
+            >
+              <T>Deregister from AnyWork Connect…</T>
+            </MenuItem>
+          ) : null}
         </MenuPopup>
       </Menu>
     </EnvironmentRow>
@@ -879,17 +870,23 @@ function EmptyRemoteEnvironments({ cloudEnabled = true }: { readonly cloudEnable
 export function CloudRemoteEnvironmentRows({
   primaryEnvironmentId,
   savedEnvironments,
+  hasLocalRows = false,
+  onDeregister,
 }: {
   readonly primaryEnvironmentId: EnvironmentId | null;
   readonly savedEnvironments: ReadonlyArray<EnvironmentPresentation>;
+  readonly hasLocalRows?: boolean;
+  readonly onDeregister?: (environment: RelayClientEnvironmentRecord) => void;
 }) {
   return hasCloudPublicConfig() ? (
     <CloudEnvironmentConnectRows
       primaryEnvironmentId={primaryEnvironmentId}
       savedEnvironments={savedEnvironments}
-      empty={<EmptyRemoteEnvironments />}
+      hasLocalRows={hasLocalRows}
+      empty={hasLocalRows ? null : <EmptyRemoteEnvironments />}
+      {...(onDeregister ? { onDeregister } : {})}
     />
-  ) : savedEnvironments.length === 0 ? (
+  ) : !hasLocalRows && savedEnvironments.length === 0 ? (
     <EmptyRemoteEnvironments cloudEnabled={false} />
   ) : null;
 }

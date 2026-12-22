@@ -75,7 +75,7 @@ const requestAtom = Atom.make<UseInAnotherAppRequest | null>(null).pipe(
   Atom.withLabel("mcp:use-in-another-app"),
 );
 
-/** Opens the wizard for `environmentId`, or for the one Sharing & access picks when null. */
+/** Opens the wizard for `environmentId`, or for the default environment when null. */
 export function openUseInAnotherApp(
   environmentId: EnvironmentId | null,
   options?: { readonly initialAppId?: string | undefined },
@@ -938,7 +938,7 @@ function LinkedLine({
   );
 }
 
-/** Opens Sharing & access on this environment, where its clients and AnyWork Connect tunnels live. */
+/** Opens Environments on this environment, where its clients and AnyWork Connect tunnels live. */
 function ManageAccessButton({ environment }: { readonly environment: EnvironmentPresentation }) {
   const navigate = useNavigate();
   const gt = useGT();
@@ -947,7 +947,10 @@ function ManageAccessButton({ environment }: { readonly environment: Environment
       variant="ghost"
       onClick={() => {
         close();
-        void navigate({ to: "/settings/access", search: { machine: environment.environmentId } });
+        void navigate({
+          to: "/settings/connections",
+          search: { machine: environment.environmentId },
+        });
       }}
     >
       {gt("Manage access")}

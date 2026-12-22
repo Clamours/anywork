@@ -36,7 +36,6 @@ export type SettingsPath =
   | "/settings/worktrees"
   | "/settings/account"
   | "/settings/connections"
-  | "/settings/access"
   | "/settings/secrets"
   | "/settings/storage"
   | "/settings/maintenance"
@@ -110,7 +109,6 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/worktrees": msg("Worktrees"),
   "/settings/account": msg("Account"),
   "/settings/connections": msg("Environments"),
-  "/settings/access": msg("Sharing & access"),
   "/settings/secrets": msg("Secrets"),
   "/settings/storage": msg("Storage"),
   "/settings/maintenance": msg("Maintenance"),
@@ -126,7 +124,6 @@ export const SETTINGS_NAV_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/source-control": msg("Source control & issues", {
     $context: "settings navigation item",
   }),
-  "/settings/access": msg("Sharing & access", { $context: "settings navigation item" }),
 };
 
 /** Sidebar order. A group with a hidden heading is set apart on screen by space alone. */
@@ -161,7 +158,6 @@ export const SETTINGS_NAV_GROUPS: ReadonlyArray<{
     paths: [
       ...(hasCloudPublicConfig() ? (["/settings/account"] as const) : []),
       "/settings/connections",
-      "/settings/access",
       ...(isSecretsFeatureEnabled ? (["/settings/secrets"] as const) : []),
     ],
   },
@@ -1322,14 +1318,14 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "environment-icon",
     title: msg("Environment icon"),
-    to: "/settings/access",
-    targetId: "connections-environment",
+    to: "/settings/connections",
+    targetId: "remote-environments",
     searchTerms: [msg("machine glyph sidebar mac mini studio laptop desktop server cloud vm")],
   },
   {
     id: "tailscale-https",
     title: msg("Tailscale HTTPS"),
-    to: "/settings/access",
+    to: "/settings/connections",
     targetId: "local-advanced-access",
     searchTerms: [msg("serve magicdns endpoint remote secure network")],
     desktopOnly: true,
@@ -1338,7 +1334,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "wsl-backend",
     title: msg("WSL backend"),
-    to: "/settings/access",
+    to: "/settings/connections",
     targetId: "local-advanced-access",
     searchTerms: [
       msg(
@@ -1358,13 +1354,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("anywork connect account sign in sign out profile email")],
   },
   {
-    id: "account-environments",
-    title: msg("AnyWork Connect environments"),
-    to: "/settings/account",
-    cloudOnly: true,
-    searchTerms: [msg("registered servers deregister remove tunnel anywork connect account")],
-  },
-  {
     id: "account-mobile-clients",
     title: msg("Mobile clients"),
     to: "/settings/account",
@@ -1374,7 +1363,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "t3-connect",
     title: msg("AnyWork Connect"),
-    to: "/settings/access",
+    to: "/settings/connections",
     targetId: "connections-environment",
     searchTerms: [msg("managed tunnel cloud other devices remote tunnels")],
     desktopOnly: true,
@@ -1383,7 +1372,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "connect-device-approval",
     title: msg("Require approval for new devices"),
-    to: "/settings/access",
+    to: "/settings/connections",
     targetId: "connections-environment",
     searchTerms: [
       msg("t3 connect devices approve deny trust revoke pairing code security account"),
@@ -1394,7 +1383,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "hold-webhooks-while-offline",
     title: msg("Hold webhooks while offline"),
-    to: "/settings/access",
+    to: "/settings/connections",
     targetId: "connections-environment",
     searchTerms: [msg("webhook automations offline queue mailbox t3 connect")],
     cloudOnly: true,
@@ -1403,7 +1392,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "publish-agent-activity",
     title: msg("Publish agent activity"),
-    to: "/settings/access",
+    to: "/settings/connections",
     targetId: "connections-environment",
     searchTerms: [msg("mobile push notifications live activities cloud tunnel")],
     cloudOnly: true,
@@ -1411,7 +1400,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   {
     id: "preview-tunnel",
     title: msg("Preview tunnel"),
-    to: "/settings/access",
+    to: "/settings/connections",
     targetId: "local-advanced-access",
     searchTerms: [
       msg("localhost loopback port forwarding open on this device browser tabs stream security"),
@@ -1419,11 +1408,11 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "connections-environment",
-    title: msg("This machine"),
-    to: "/settings/access",
+    title: msg("Remote access"),
+    to: "/settings/connections",
     searchTerms: [
       msg(
-        "connections server backend local remote access administrative permissions scope pairing links qr code authorized clients sessions revoke endpoint",
+        "this machine sharing connections server backend local remote access administrative permissions scope pairing links qr code authorized clients sessions revoke endpoint",
       ),
     ],
   },
@@ -1431,7 +1420,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "authorized-clients-mcp",
     targetId: "authorized-clients",
     title: msg("Use in another app (MCP)"),
-    to: "/settings/access",
+    to: "/settings/connections",
     searchTerms: [
       msg(
         "outbound mcp external app connect claude chatgpt poke grok muse instinct openclaw hermes authorized clients",
@@ -1450,7 +1439,11 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "remote-environments",
     title: msg("Environments"),
     to: "/settings/connections",
-    searchTerms: [msg("add pair backend host code ssh config agent tunnel saved t3 connect")],
+    searchTerms: [
+      msg(
+        "add pair backend host code ssh config agent tunnel saved t3 connect registered servers deregister remove",
+      ),
+    ],
   },
   {
     id: "pull-request-routing",
@@ -1507,7 +1500,6 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/worktrees": "project-defaults",
   "/settings/account": null,
   "/settings/connections": "connections",
-  "/settings/access": "connections",
   "/settings/secrets": null,
   "/settings/scheduled-tasks": null,
   "/settings/storage": null,
@@ -1520,11 +1512,13 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
 const RENAMED_SETTINGS_PATHS: Readonly<Record<string, SettingsPath>> = {
   "/settings/integrations": "/settings/browser",
   "/settings/beta": "/settings/labs",
+  "/settings/access": "/settings/connections",
 };
 const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
   "/settings/general",
   "/settings/appearance",
   "/settings/source-control",
+  "/settings/account",
   "/settings/connections",
   "/settings/storage",
   "/settings/maintenance",
@@ -1532,7 +1526,7 @@ const SPLIT_SETTINGS_PATHS: ReadonlySet<string> = new Set([
 ]);
 // Section anchors that moved but are not search results themselves.
 const MOVED_SECTION_ANCHORS: Readonly<Record<string, SettingsPath>> = {
-  "authorized-clients": "/settings/access",
+  "account-environments": "/settings/connections",
   "text-generation": "/settings/threads",
   about: "/settings/about",
   "storage-artifacts": "/settings/storage",

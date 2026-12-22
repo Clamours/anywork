@@ -160,7 +160,7 @@ export function useCloudLinkController(environmentId: EnvironmentId | null) {
             relayKeptLink
               ? m(
                   msg(
-                    "Disconnected here, but AnyWork Connect still lists it. Remove it in Account.",
+                    "Disconnected here, but AnyWork Connect still lists it. Deregister it in Environments.",
                   ),
                 )
               : undefined,

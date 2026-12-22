@@ -54,7 +54,7 @@ export const Route = createFileRoute("/customize")({
     }
     const rawTab = new URLSearchParams(location.searchStr).get("tab");
     if (rawTab === "integrations") {
-      throw redirect({ to: "/settings/access", replace: true });
+      throw redirect({ to: "/settings/connections", replace: true });
     }
   },
   component: CustomizeRouteView,

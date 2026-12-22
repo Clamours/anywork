@@ -12,7 +12,7 @@ and select **Details**. The first part marked as failed is the cause. Find its
 section below.
 
 To see the host's side, run `t3 connect status` on the host, or open
-**Settings > Sharing & access** on the host. Both check the host's T3 Connect
+**Settings > Environments** on the host. Both check the host's T3 Connect
 address from the host, and say why it fails. `t3 connect` runs the same check
 when it finishes setup. This check cannot test another device's network. For a
 problem on one device, use **Details** on that device.
@@ -82,7 +82,7 @@ Fix:
    clears within about 30 minutes.
 4. If it says the address no longer points to this machine's tunnel, the
    environment was likely removed from T3 Connect. Link it again: on a desktop
-   host, turn **T3 Connect** off and on in **Settings > Sharing & access**. On a
+   host, turn **T3 Connect** off and on in **Settings > Environments**. On a
    command-line host, run `t3 connect link`, then restart T3 Code.
 
 ## This device can't reach T3 Connect
@@ -112,7 +112,7 @@ an active link between your account and the host.
   account on this device and on the host. On the host, run `t3 connect logout`,
   then `t3 connect`.
 - **T3 Connect is off on the host, or the host only publishes agent activity.**
-  On the host, open **Settings > Sharing & access** and turn **T3 Connect** on, or
+  On the host, open **Settings > Environments** and turn **T3 Connect** on, or
   run `t3 connect`.
 - **The host was linked, but the server did not apply the link yet.** Restart
   the server on the host: quit and reopen the T3 Code desktop app, run

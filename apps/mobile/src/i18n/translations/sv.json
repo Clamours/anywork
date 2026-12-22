@@ -418,17 +418,17 @@
   "9cfdd8f7736ee5cb": "AnyWork Connect kunde inte nå tunneln för {host}",
   "52a056649568b2a1": "AnyWork på {host} godtog inte den här enheten",
   "ea145fce32f4a6dc": "AnyWork på {host} svarade inte",
-  "5d11910833c27d35": "Öppna Inställningar > Delning och åtkomst på {host} eller kör `t3 connect status`.",
+  "a77be1e676b74620": "Öppna Inställningar > Miljöer på {host} eller kör `t3 connect status`.",
   "96224446b11b2b63": "Anslut den här enheten till internet. AnyWork återansluter av sig själv.",
   "d8fd2c33760bd4bc": "Vänta en stund. AnyWork försöker igen av sig själv.",
   "ebf0a97bbddd7551": "Om den fortsätter att vänta, läs in igen eller starta om AnyWork på den här enheten.",
-  "570aaeb32dc600a7": "Öppna Inställningar > Delning och åtkomst på en enhet som redan är ansluten till {host} och godkänn enheten som visar {code}.",
-  "08a2d57d02f30799": "Öppna Inställningar > Delning och åtkomst på en enhet som redan är ansluten till {host} och godkänn den här enheten.",
+  "60a22bb2951715dd": "Öppna Inställningar > Miljöer på en enhet som redan är ansluten till {host} och godkänn enheten som visar {code}.",
+  "7b48d3d63b19a3ff": "Öppna Inställningar > Miljöer på en enhet som redan är ansluten till {host} och godkänn den här enheten.",
   "9cc57bb41f513f35": "Eller kör `t3 auth connect-device approve {code}` på {host}.",
   "98894a1d382481a5": "Uppdateran AnyWork på {host}.",
   "3c35e0980e06bfa6": "Aktivera automatiskt datum och tid på den här enheten och på {host} och försök sedan igen.",
   "8688975ac0a295de": "Kontrollera att den här enheten är inloggad på samman AnyWork Connect-konto som värden.",
-  "1ba4d42b8448cdee": "Öppna Inställningar > Delning och åtkomst på {host} och aktiveran AnyWork Connect.",
+  "419a23a623265331": "Öppna Inställningar > Miljöer på {host} och aktivera AnyWork Connect.",
   "854ddadce91ea01a": "Vänta en minut. AnyWork försöker igen av sig själv.",
   "d0409132dc1839ae": "Vänta några minuter. AnyWork försöker igen av sig själv.",
   "6c9d04c73fe1eb63": "Om det fortsätter att misslyckas, kopiera diagnostiken och rapportera det.",
@@ -562,7 +562,7 @@
   "e56b0fb1b1550445": "Reläet avvisade beviset för miljölänken ({reason}).",
   "ae07f5cc4c7f085d": "Reläet har ingen aktiv länk för den här miljön. Om den avregistrerades från AnyWork Connect, länka den igen på den datorn.",
   "7a239f1a349689f3": "Miljöns AnyWork Connect-tunnel håller fortfarande på att konfigureras.",
-  "be95b4e16cf0b5ee": "Den här miljön är bara länkad för att publicera agentaktivitet, så den kan inte ta emot anslutningar. Öppna Inställningar > Delning och åtkomst på den datorn och aktiveran AnyWork Connect.",
+  "b6813843d124b9a4": "Den här miljön är bara länkad för att publicera agentaktivitet och kan därför inte ta emot anslutningar. Öppna Inställningar > Miljöer på den datorn och aktivera AnyWork Connect.",
   "a4429a85fbe329d7": "Reläet avvisade miljöns anslutningsbegäran ({reason}).",
   "745e4a36c4216140": "Reläet avvisade miljöns anslutningsbegäran.",
   "c406def16dbd8691": "Reläet kunde inte nå miljöns slutpunkt ({reason}).",
@@ -2109,7 +2109,7 @@
   "87433cf138dc3e2c": "{linked, plural, one {Länkade # dator.} other {Länkade # datorer.}}",
   "d044bb95248da10c": "Länkade {linked} av {total}. De som misslyckades är fortfarande markerade så att du kan försöka igen.",
   "d2fbaffe08b6cf60": "{count, plural, one {Länka # dator} other {Länka # datorer}}",
-  "b550d04490078bda": "Agenter här kan sedan starta, skicka meddelanden till och vänta på trådar på varje dator du väljer. Varje länk visas under Auktoriserade klienter i den datorns Delning och åtkomst, där den kan återkallas.",
+  "03c1ef09291bc94b": "Agenter här kan då starta, skicka meddelanden till och invänta trådar på varje dator du väljer. Varje länk visas under Auktoriserade klienter i den datorns Miljöer-inställningar, där den kan återkallas.",
   "c2553b323479499a": "Den här appen känner inte till några andra datorer. Lägg först till dem under Miljöer.",
   "03860d65c4052ab5": "Kontrollerar vilka datorer som redan är länkade…",
   "a81dc81a4cea9a24": "Länkad från {environment}",
@@ -4357,7 +4357,7 @@
   "b2a0c42daed47c36": "Länka",
   "58b7b0e79013a091": "Länkad",
   "481373fbd4042755": "Bara en session som hanterar åtkomst här kan svara på det här.",
-  "a5df4321e1820773": "Agenter här kan sedan starta, skicka meddelanden till och vänta på trådar där. Den visas under Auktoriserade klienter i datorns Delning och åtkomst, där den kan återkallas.",
+  "093cec5172410945": "Agenter här kan då starta, skicka meddelanden till och invänta trådar där. Den visas under Auktoriserade klienter i den datorns Miljöer-inställningar, där den kan återkallas.",
   "9cab5bd6475291cf": "Kontrollera den här adressen",
   "03ce9bea5f88ddbd": "Appen kan inte bekräfta att det är en av dina datorer. Parkopplingskoden du klistrar in skickas dit.",
   "71a4002c45077fe2": [
@@ -4378,15 +4378,15 @@
     },
     ". Agenten kan använda den länken som den är; ändra dess åtkomst under Inställningar → Miljöer."
   ],
-  "e8235ebb43ad7228": "Skapa en länk på en dator: Inställningar → Delning och åtkomst → Auktoriserade klienter → Skapa länk, och klistra sedan in koden här.",
-  "a974e6c3c613e452": [
+  "53f39e0e2a81c211": "Skapa en länk på en dator: Inställningar → Miljöer → Auktoriserade klienter → Skapa länk, och klistra sedan in koden här.",
+  "a3f7a6f1d7435e86": [
     "Skapa en länk på ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    ": Inställningar → Delning och åtkomst → Auktoriserade klienter → Skapa länk och klistra sedan in dess kod här."
+    ": Inställningar → Miljöer → Auktoriserade klienter → Skapa länk, och klistra sedan in koden här."
   ],
   "f4df93b2da86737f": "En agent här får aldrig mer där än sitt eget läge här heller. Trådar den startar där kan inte ändra den miljöns egna trådar, projekt eller inställningar.",
   "9aa1f2dc2d32625a": "{term, select, mr {Merge request {number}, {title}} cr {Ändringsbegäran {number}, {title}} other {Pull request {number}, {title}}}",

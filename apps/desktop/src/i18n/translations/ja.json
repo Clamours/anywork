@@ -19,7 +19,7 @@
   "895f988b9de16f88": "WSL バックエンドはまだ利用できません",
   "5e69195e652e35f3": "今回の起動では Windows バックエンドを使用し、次回アプリの起動時に WSL を再試行します。",
   "b5435aa5b470bafd": "WSL バックエンドを起動できませんでした",
-  "fd017b6cf445e9e6": "AnyWork を開けるように Windows バックエンドに切り替えます。WSL ディストリビューションを修正したら、設定 > 共有とアクセスで WSL バックエンドを再度有効にしてください。",
+  "d27ad873aa0bebe8": "AnyWork を開けるように Windows バックエンドにフォールバックします。WSL ディストリビューションが修復されたら、[設定] > [環境] から WSL バックエンドを再度有効にしてください。",
   "485b56f23978260d": "バックグラウンドサービスなどの別の AnyWork サーバーがこのデータディレクトリを使用しているか、古いバックグラウンドサービスが設定されています。そのサーバーを停止するか `anywork update` を試してください。古いランチャーで更新できない場合は、`anywork service uninstall` を実行し、必要に応じて最新の CLI から `anywork service install` で再インストールしてください。CLI がないか古い場合は `npx t3@latest` を使用し、各コマンドにサービスの AnyWork ホームを `--base-dir` で渡してください。その後 AnyWork を再度開いてください。別の ANYWORK_HOME を設定して実行中のサーバーとペアリングすることもできます。",
   "9ddc2403ffe62093": "AnyWork のバックグラウンドサービスがこの AnyWork ホームを使用しています (PID {pid}、ポート {port}、バージョン {version})。この AnyWork ホームを指定した `--base-dir` を付けて `anywork service uninstall` で停止し、AnyWork を開き直してください。別の ANYWORK_HOME を設定して、実行中のサーバーとペアリングすることもできます。",
   "814268fa4ab0d833": "AnyWork のバックグラウンドサービスがこの AnyWork ホームを使用しています (PID {pid}、ポート {port})。この AnyWork ホームを指定した `--base-dir` を付けて `anywork service uninstall` で停止し、AnyWork を開き直してください。別の ANYWORK_HOME を設定して、実行中のサーバーとペアリングすることもできます。",

@@ -28,8 +28,10 @@ import type {
 } from "@t3tools/contracts/relay";
 import * as Option from "effect/Option";
 import { T, useGT, useMessages } from "gt-react";
+import { EllipsisIcon } from "lucide-react";
 import { type ReactNode, useEffect, useEffectEvent, useState } from "react";
 
+import { isManagedTunnelProviderKind } from "~/cloud/t3ConnectState";
 import { environmentCatalog } from "~/connection/catalog";
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { cn } from "~/lib/utils";
@@ -41,6 +43,7 @@ import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { ITEM_ROW_CLASSNAME, ITEM_ROW_INNER_CLASSNAME } from "../settings/itemRows";
 import { Checkbox } from "../ui/checkbox";
 import { Button } from "../ui/button";
+import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { Skeleton } from "../ui/skeleton";
 import { toastManager } from "../ui/toast";
 import { Tooltip, TooltipTrigger, TooltipPopup } from "../ui/tooltip";
@@ -81,17 +84,21 @@ export function CloudEnvironmentConnectRows({
   primaryEnvironmentId,
   savedEnvironments,
   showSavedEnvironments = false,
+  hasLocalRows = false,
   refreshWhileEmpty = false,
   empty = null,
   selection,
   onDiscoveryReady,
+  onDeregister,
 }: {
   readonly primaryEnvironmentId: EnvironmentId | null;
   readonly savedEnvironments: ReadonlyArray<SavedCloudEnvironmentConnection>;
   readonly showSavedEnvironments?: boolean;
+  readonly hasLocalRows?: boolean;
   readonly refreshWhileEmpty?: boolean;
   readonly empty?: ReactNode;
   readonly onDiscoveryReady?: () => void;
+  readonly onDeregister?: (environment: RelayClientEnvironmentRecord) => void;
   readonly selection?: {
     readonly autoSelectedComputers?: Set<EnvironmentId>;
     readonly selectedIds: ReadonlySet<EnvironmentId>;
@@ -293,7 +300,8 @@ export function CloudEnvironmentConnectRows({
     };
   }, [shouldRefreshWhileEmpty]);
 
-  const standalone = showSavedEnvironments || savedEnvironments.length === desktopLocalIds.size;
+  const standalone =
+    !hasLocalRows && (showSavedEnvironments || savedEnvironments.length === desktopLocalIds.size);
 
   if (
     !refreshWhileEmpty &&
@@ -305,11 +313,15 @@ export function CloudEnvironmentConnectRows({
     return <RemoteEnvironmentRowsSkeleton />;
   }
 
-  if (standalone && visibleEnvironments.length === 0) {
+  if (visibleEnvironments.length === 0) {
     const discoveryProblem = environmentsState.offline
       ? gt("You appear to be offline.")
       : thrownErrorMessage(Option.getOrNull(environmentsState.error), m);
-    if (discoveryProblem !== null && !environmentsState.refreshing) {
+    if (
+      discoveryProblem !== null &&
+      !environmentsState.refreshing &&
+      (standalone || !environmentsState.offline)
+    ) {
       return (
         <div className={ITEM_ROW_CLASSNAME}>
           <p className="text-sm font-medium text-destructive">
@@ -327,7 +339,7 @@ export function CloudEnvironmentConnectRows({
         </div>
       );
     }
-    return empty;
+    return standalone ? empty : null;
   }
 
   return visibleEnvironments.map(({ environment, availability, error, status }) => {
@@ -360,26 +372,30 @@ export function CloudEnvironmentConnectRows({
       savedEnvironment?.serverConfig ??
         (descriptor === undefined ? null : { environment: descriptor }),
     );
-    const dotClassName = savedConnection
-      ? savedConnection.tone === "connected"
-        ? "bg-success"
-        : savedConnection.tone === "connecting"
-          ? "bg-warning"
-          : savedConnection.tone === "error"
-            ? "bg-destructive"
-            : "bg-muted-foreground/35"
-      : availability === "online"
-        ? "bg-success"
-        : availability === "error"
-          ? "bg-destructive"
-          : availability === "checking"
+    const hasManagedTunnel = isManagedTunnelProviderKind(environment.endpoint.providerKind);
+    const dotClassName = !hasManagedTunnel
+      ? "bg-muted-foreground/35"
+      : savedConnection
+        ? savedConnection.tone === "connected"
+          ? "bg-success"
+          : savedConnection.tone === "connecting"
             ? "bg-warning"
-            : "bg-muted-foreground/35";
+            : savedConnection.tone === "error"
+              ? "bg-destructive"
+              : "bg-muted-foreground/35"
+        : availability === "online"
+          ? "bg-success"
+          : availability === "error"
+            ? "bg-destructive"
+            : availability === "checking"
+              ? "bg-warning"
+              : "bg-muted-foreground/35";
     const notAdded = savedWithoutRelay.has(environment.environmentId)
       ? gt("Saved without AnyWork Connect")
       : gt("Not added");
-    const statusText =
-      unsupported && !savedEnvironment
+    const statusText = !hasManagedTunnel
+      ? `AnyWork Connect · ${gt("Activity publishing only")}`
+      : unsupported && !savedEnvironment
         ? `AnyWork Connect · ${notAdded} · ${gt("Client not supported")}`
         : offlineReason !== null
           ? offlineReason
@@ -462,20 +478,22 @@ export function CloudEnvironmentConnectRows({
                     : null
                 }
                 tooltipText={
-                  unsupportedDetail !== null
-                    ? unsupportedDetail
-                    : offlineReason !== null
-                      ? offlineReason
-                      : savedConnection
-                        ? savedConnection.statusText
-                        : availability === "online"
-                          ? gt("Relay online")
-                          : availability === "offline"
-                            ? gt("Relay offline")
-                            : availability === "checking"
-                              ? gt("Checking relay status")
-                              : (errorDisplayMessage(Option.getOrNull(error), m) ??
-                                gt("Relay status unavailable"))
+                  !hasManagedTunnel
+                    ? gt("Activity publishing only")
+                    : unsupportedDetail !== null
+                      ? unsupportedDetail
+                      : offlineReason !== null
+                        ? offlineReason
+                        : savedConnection
+                          ? savedConnection.statusText
+                          : availability === "online"
+                            ? gt("Relay online")
+                            : availability === "offline"
+                              ? gt("Relay offline")
+                              : availability === "checking"
+                                ? gt("Checking relay status")
+                                : (errorDisplayMessage(Option.getOrNull(error), m) ??
+                                  gt("Relay status unavailable"))
                 }
               />
               <EnvironmentMachineIcon
@@ -488,11 +506,12 @@ export function CloudEnvironmentConnectRows({
             <p
               className={cn(
                 "mt-1 truncate text-xs",
-                savedConnection?.tone === "error" ||
-                  (savedConnection?.tone === "connecting" &&
-                    savedEnvironment?.connection.error &&
-                    !savedEnvironment.connection.awaitingApproval) ||
-                  (savedConnection === null && availability === "error")
+                hasManagedTunnel &&
+                  (savedConnection?.tone === "error" ||
+                    (savedConnection?.tone === "connecting" &&
+                      savedEnvironment?.connection.error &&
+                      !savedEnvironment.connection.awaitingApproval) ||
+                    (savedConnection === null && availability === "error"))
                   ? "text-destructive"
                   : "text-muted-foreground",
               )}
@@ -500,32 +519,55 @@ export function CloudEnvironmentConnectRows({
               {statusText}
             </p>
           </div>
-          {unsupported && !savedEnvironment ? (
-            <Tooltip>
-              <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
-                <Button size="sm" disabled>
-                  <T context="verb, adds an environment">Add</T>
-                </Button>
-              </TooltipTrigger>
-              <TooltipPopup>{unsupportedDetail ?? gt("Client not supported")}</TooltipPopup>
-            </Tooltip>
-          ) : savedConnection ? (
-            <Button size="sm" variant="outline" disabled>
-              {savedConnection.buttonLabel}
-            </Button>
-          ) : (
-            <Button
-              size="sm"
-              disabled={connectingEnvironmentIds.size > 0}
-              onClick={() => void connectEnvironment(environment)}
-            >
-              {connectingEnvironmentIds.has(environment.environmentId)
-                ? gt("Adding…")
-                : savedWithoutRelay.has(environment.environmentId)
-                  ? gt("Add route")
-                  : gt("Add", { $context: "verb, adds an environment" })}
-            </Button>
-          )}
+          <div className="flex shrink-0 items-center gap-1">
+            {!hasManagedTunnel ? null : unsupported && !savedEnvironment ? (
+              <Tooltip>
+                <TooltipTrigger render={<span className="inline-flex" tabIndex={0} />}>
+                  <Button size="sm" disabled>
+                    <T context="verb, adds an environment">Add</T>
+                  </Button>
+                </TooltipTrigger>
+                <TooltipPopup>{unsupportedDetail ?? gt("Client not supported")}</TooltipPopup>
+              </Tooltip>
+            ) : savedConnection ? (
+              <Button size="sm" variant="outline" disabled>
+                {savedConnection.buttonLabel}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                disabled={connectingEnvironmentIds.size > 0}
+                onClick={() => void connectEnvironment(environment)}
+              >
+                {connectingEnvironmentIds.has(environment.environmentId)
+                  ? gt("Adding…")
+                  : savedWithoutRelay.has(environment.environmentId)
+                    ? gt("Add route")
+                    : gt("Add", { $context: "verb, adds an environment" })}
+              </Button>
+            )}
+            {onDeregister ? (
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost-muted"
+                      size="icon-xs"
+                      aria-label={gt("More actions for {label}", { label: environment.label })}
+                    />
+                  }
+                >
+                  <EllipsisIcon className="size-3.5" />
+                </MenuTrigger>
+                <MenuPopup align="end">
+                  <MenuItem variant="destructive" onClick={() => onDeregister(environment)}>
+                    <T>Deregister from AnyWork Connect…</T>
+                  </MenuItem>
+                </MenuPopup>
+              </Menu>
+            ) : null}
+          </div>
         </div>
       </div>
     );

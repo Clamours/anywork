@@ -169,7 +169,7 @@ function steps(
   resolve: MFunctionType,
 ): string[] {
   const checkHost = resolve(
-    msg("On {host}, check Settings > Sharing & access or run `t3 connect status`.", { host }),
+    msg("On {host}, check Settings > Environments or run `t3 connect status`.", { host }),
   );
   switch (located.cause) {
     case "offline":
@@ -186,13 +186,13 @@ function steps(
         code
           ? resolve(
               msg(
-                "On a device already connected to {host}, open Settings > Sharing & access and approve the device showing {code}.",
+                "On a device already connected to {host}, open Settings > Environments and approve the device showing {code}.",
                 { host, code },
               ),
             )
           : resolve(
               msg(
-                "On a device already connected to {host}, open Settings > Sharing & access and approve this device.",
+                "On a device already connected to {host}, open Settings > Environments and approve this device.",
                 { host },
               ),
             ),
@@ -222,7 +222,7 @@ function steps(
           ),
         ),
         resolve(
-          msg("On {host}, open Settings > Sharing & access and turn AnyWork Connect on.", { host }),
+          msg("On {host}, open Settings > Environments and turn AnyWork Connect on.", { host }),
         ),
       ];
     case "tunnel_pending":
@@ -235,7 +235,7 @@ function steps(
     case "tunnel_not_enabled":
       return [
         resolve(
-          msg("On {host}, open Settings > Sharing & access and turn AnyWork Connect on.", { host }),
+          msg("On {host}, open Settings > Environments and turn AnyWork Connect on.", { host }),
         ),
       ];
     case "released":

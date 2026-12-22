@@ -60,7 +60,7 @@ the same account. If you are signed in but this computer is not shared yet, sele
 **Set up T3 Connect**. If T3 Connect is on but the app cannot reach this computer,
 select **Check T3 Connect** to see why. The page leaves the phone out on builds
 without T3 Connect, or when your organization turns it off. You can still pair the
-app with a code from **Settings → Sharing & access**.
+app with a code from **Settings → Environments**.
 
 ## Projects
 

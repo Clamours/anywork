@@ -1,14 +1,8 @@
-import type { EnvironmentId } from "@t3tools/contracts";
-import type {
-  RelayClientDeviceRecord,
-  RelayClientEnvironmentRecord,
-} from "@t3tools/contracts/relay";
+import type { RelayClientDeviceRecord } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   accountAvatarInitials,
-  accountEnvironmentEndpointLabel,
-  accountEnvironmentLinkedAtLabel,
   mobileClientNotificationDetail,
   mobileClientPlatformLabel,
   mobileClientUpdatedAtLabel,
@@ -36,39 +30,12 @@ function makeDevice(overrides: Partial<RelayClientDeviceRecord> = {}): RelayClie
   };
 }
 
-function makeEnvironment(
-  providerKind: RelayClientEnvironmentRecord["endpoint"]["providerKind"],
-): RelayClientEnvironmentRecord {
-  return {
-    environmentId: "env-1" as EnvironmentId,
-    label: "MacBook Pro",
-    linkedAt: "2026-12-19T10:00:00.000Z",
-    endpoint: {
-      httpBaseUrl: "https://env-1.connect.anywork.im",
-      wsBaseUrl: "wss://env-1.connect.anywork.im",
-      providerKind,
-    },
-  };
-}
-
 describe("AccountSettingsPanel.logic", () => {
   it("computes avatar initials from multi-word names, single names, emails, and empty fallbacks", () => {
     expect(accountAvatarInitials("Ada Lovelace", "ada@example.com")).toBe("AL");
     expect(accountAvatarInitials("铭轩李", "ming@example.com")).toBe("铭轩");
     expect(accountAvatarInitials(null, "clamours@example.com")).toBe("CL");
     expect(accountAvatarInitials("   ", "")).toBe("A");
-  });
-
-  it("formats environment link dates and endpoint labels", () => {
-    expect(accountEnvironmentLinkedAtLabel("not-a-date")).toBe("Link date unavailable");
-    expect(accountEnvironmentLinkedAtLabel("2026-12-19T10:00:00.000Z")).toMatch(/^Linked /);
-    expect(accountEnvironmentEndpointLabel(makeEnvironment("iroh"))).toBe("Managed tunnel");
-    expect(accountEnvironmentEndpointLabel(makeEnvironment("cloudflare_tunnel"))).toBe(
-      "Managed tunnel",
-    );
-    expect(accountEnvironmentEndpointLabel(makeEnvironment("manual"))).toBe(
-      "Activity publishing only",
-    );
   });
 
   it("formats mobile client platform labels, notification details, and update timestamps", () => {

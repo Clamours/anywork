@@ -418,17 +418,17 @@
   "9cfdd8f7736ee5cb": "AnyWork Connect konnte den Tunnel von {host} nicht erreichen",
   "52a056649568b2a1": "AnyWork auf {host} hat dieses Gerät nicht akzeptiert",
   "ea145fce32f4a6dc": "AnyWork auf {host} hat nicht geantwortet",
-  "5d11910833c27d35": "Prüfe auf {host} Einstellungen > Freigabe & Zugriff oder führe `t3 connect status` aus.",
+  "a77be1e676b74620": "Prüfe auf {host} Einstellungen > Umgebungen oder führe `t3 connect status` aus.",
   "96224446b11b2b63": "Verbinde dieses Gerät mit dem Internet. AnyWork verbindet sich von selbst neu.",
   "d8fd2c33760bd4bc": "Warte einen Moment. AnyWork versucht es von selbst erneut.",
   "ebf0a97bbddd7551": "Wenn es weiter wartet, lade AnyWork auf diesem Gerät neu oder starte es neu.",
-  "570aaeb32dc600a7": "Öffne auf einem Gerät, das bereits mit {host} verbunden ist, Einstellungen > Freigabe & Zugriff und genehmige das Gerät mit dem Code {code}.",
-  "08a2d57d02f30799": "Öffne auf einem Gerät, das bereits mit {host} verbunden ist, Einstellungen > Freigabe & Zugriff und genehmige dieses Gerät.",
+  "60a22bb2951715dd": "Öffne auf einem Gerät, das bereits mit {host} verbunden ist, Einstellungen > Umgebungen und genehmige das Gerät mit dem Code {code}.",
+  "7b48d3d63b19a3ff": "Öffne auf einem Gerät, das bereits mit {host} verbunden ist, Einstellungen > Umgebungen und genehmige dieses Gerät.",
   "9cc57bb41f513f35": "Oder führe `t3 auth connect-device approve {code}` auf {host} aus.",
   "98894a1d382481a5": "Aktualisiere AnyWork auf {host}.",
   "3c35e0980e06bfa6": "Aktiviere automatisches Datum und Uhrzeit auf diesem Gerät und auf {host} und versuche es dann erneut.",
   "8688975ac0a295de": "Prüfe, ob dieses Gerät beim selben AnyWork-Connect-Konto angemeldet ist wie der Host.",
-  "1ba4d42b8448cdee": "Öffne auf {host} Einstellungen > Freigabe & Zugriff und aktiviere AnyWork Connect.",
+  "419a23a623265331": "Öffne auf {host} Einstellungen > Umgebungen und aktiviere AnyWork Connect.",
   "854ddadce91ea01a": "Warte eine Minute. AnyWork versucht es von selbst erneut.",
   "d0409132dc1839ae": "Warte ein paar Minuten. AnyWork versucht es von selbst erneut.",
   "6c9d04c73fe1eb63": "Wenn es weiter fehlschlägt, kopiere die Diagnosedaten und melde den Fehler.",
@@ -562,7 +562,7 @@
   "e56b0fb1b1550445": "Das Relay hat den Nachweis für die Umgebungsverknüpfung abgelehnt ({reason}).",
   "ae07f5cc4c7f085d": "Das Relay hat keine aktive Verknüpfung für diese Umgebung. Falls sie bei AnyWork Connect abgemeldet wurde, verknüpfe sie auf diesem Rechner erneut.",
   "7a239f1a349689f3": "Der AnyWork-Connect-Tunnel der Umgebung wird noch eingerichtet.",
-  "be95b4e16cf0b5ee": "Diese Umgebung ist nur zum Veröffentlichen von Agentenaktivität verknüpft und kann daher keine Verbindungen annehmen. Öffne auf diesem Computer Einstellungen > Freigabe & Zugriff und aktiviere AnyWork Connect.",
+  "b6813843d124b9a4": "Diese Umgebung ist nur zum Veröffentlichen von Agentenaktivitäten verknüpft und kann daher keine Verbindungen annehmen. Öffne auf diesem Computer Einstellungen > Umgebungen und aktiviere AnyWork Connect.",
   "a4429a85fbe329d7": "Das Relay hat die Verbindungsanfrage der Umgebung abgelehnt ({reason}).",
   "745e4a36c4216140": "Das Relay hat die Verbindungsanfrage der Umgebung abgelehnt.",
   "c406def16dbd8691": "Das Relay konnte den Endpunkt der Umgebung nicht erreichen ({reason}).",
@@ -2109,7 +2109,7 @@
   "87433cf138dc3e2c": "{linked, plural, one {# Rechner verknüpft.} other {# Rechner verknüpft.}}",
   "d044bb95248da10c": "{linked} von {total} verknüpft. Die fehlgeschlagenen bleiben ausgewählt, damit du es erneut versuchen kannst.",
   "d2fbaffe08b6cf60": "{count, plural, one {# Rechner verknüpfen} other {# Rechner verknüpfen}}",
-  "b550d04490078bda": "Agenten hier können dann auf jedem ausgewählten Rechner Threads starten, ihnen Nachrichten senden und auf sie warten. Jede Verknüpfung erscheint unter „Autorisierte Clients“ in „Freigabe & Zugriff“ des jeweiligen Rechners und kann dort widerrufen werden.",
+  "03c1ef09291bc94b": "Agenten hier können auf jedem gewählten Rechner Threads starten, Nachrichten senden und darauf warten. Jeder Eintrag erscheint unter Autorisierte Clients in den Umgebungseinstellungen dieses Rechners und kann dort widerrufen werden.",
   "c2553b323479499a": "Diese App kennt keine anderen Rechner. Füge sie zuerst unter „Umgebungen“ hinzu.",
   "03860d65c4052ab5": "Es wird geprüft, welche Rechner bereits verknüpft sind…",
   "a81dc81a4cea9a24": "Verknüpft von {environment}",
@@ -4356,7 +4356,7 @@
   "b2a0c42daed47c36": "Verknüpfen",
   "58b7b0e79013a091": "Verknüpft",
   "481373fbd4042755": "Nur eine Sitzung, die hier den Zugriff verwaltet, kann darauf antworten.",
-  "a5df4321e1820773": "Agenten hier können dort dann Threads starten, ihnen Nachrichten senden und auf sie warten. Sie erscheint unter „Autorisierte Clients“ in „Freigabe & Zugriff“ dieses Rechners und kann dort widerrufen werden.",
+  "093cec5172410945": "Agenten hier können dort Threads starten, Nachrichten senden und darauf warten. Der Eintrag erscheint unter Autorisierte Clients in den Umgebungseinstellungen dieses Rechners und kann dort widerrufen werden.",
   "9cab5bd6475291cf": "Diese Adresse prüfen",
   "03ce9bea5f88ddbd": "Diese App kann nicht bestätigen, dass es einer deiner Rechner ist. Der eingefügte Kopplungscode wird dorthin gesendet.",
   "71a4002c45077fe2": [
@@ -4377,15 +4377,15 @@
     },
     " verknüpft. Der Agent kann diese Verknüpfung so verwenden; ändere den Zugriff unter Einstellungen → Umgebungen."
   ],
-  "e8235ebb43ad7228": "Erstelle auf einem Rechner einen Link: Einstellungen → Freigabe & Zugriff → Autorisierte Clients → Link erstellen, und füge dann seinen Code hier ein.",
-  "a974e6c3c613e452": [
+  "53f39e0e2a81c211": "Erstelle einen Link auf einem Rechner: Einstellungen → Umgebungen → Autorisierte Clients → Link erstellen und füge den Code hier ein.",
+  "a3f7a6f1d7435e86": [
     "Erstelle einen Link auf ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    ": Einstellungen → Freigabe & Zugriff → Autorisierte Clients → Link erstellen, und füge den Code dann hier ein."
+    ": Einstellungen → Umgebungen → Autorisierte Clients → Link erstellen und füge den Code hier ein."
   ],
   "f4df93b2da86737f": "Ein Agent von hier bekommt dort ebenfalls nie mehr als seinen eigenen Modus hier. Threads, die er dort startet, können die eigenen Threads, Projekte oder Einstellungen dieser Umgebung nicht ändern.",
   "9aa1f2dc2d32625a": "{term, select, mr {Merge Request {number}, {title}} cr {Änderungsanfrage {number}, {title}} other {Pull Request {number}, {title}}}",

@@ -418,17 +418,17 @@
   "9cfdd8f7736ee5cb": "AnyWork Connect could not reach {host}'s tunnel",
   "52a056649568b2a1": "AnyWork on {host} did not accept this device",
   "ea145fce32f4a6dc": "AnyWork on {host} did not answer",
-  "5d11910833c27d35": "On {host}, check Settings > Sharing & access or run `t3 connect status`.",
+  "a77be1e676b74620": "On {host}, check Settings > Environments or run `t3 connect status`.",
   "96224446b11b2b63": "Connect this device to the internet. AnyWork reconnects on its own.",
   "d8fd2c33760bd4bc": "Wait a moment. AnyWork retries on its own.",
   "ebf0a97bbddd7551": "If it keeps waiting, reload or restart AnyWork on this device.",
-  "570aaeb32dc600a7": "On a device already connected to {host}, open Settings > Sharing & access and approve the device showing {code}.",
-  "08a2d57d02f30799": "On a device already connected to {host}, open Settings > Sharing & access and approve this device.",
+  "60a22bb2951715dd": "On a device already connected to {host}, open Settings > Environments and approve the device showing {code}.",
+  "7b48d3d63b19a3ff": "On a device already connected to {host}, open Settings > Environments and approve this device.",
   "9cc57bb41f513f35": "Or run `t3 auth connect-device approve {code}` on {host}.",
   "98894a1d382481a5": "Update AnyWork on {host}.",
   "3c35e0980e06bfa6": "Turn on automatic date and time on this device and on {host}, then retry.",
   "8688975ac0a295de": "Check that this device is signed in to the same AnyWork Connect account as the host.",
-  "1ba4d42b8448cdee": "On {host}, open Settings > Sharing & access and turn AnyWork Connect on.",
+  "419a23a623265331": "On {host}, open Settings > Environments and turn AnyWork Connect on.",
   "854ddadce91ea01a": "Wait a minute. AnyWork retries on its own.",
   "d0409132dc1839ae": "Wait a few minutes. AnyWork retries on its own.",
   "6c9d04c73fe1eb63": "If it keeps failing, copy the diagnostics and report it.",
@@ -562,7 +562,7 @@
   "e56b0fb1b1550445": "Relay rejected the environment link proof ({reason}).",
   "ae07f5cc4c7f085d": "Relay has no active link for this environment. If it was deregistered from AnyWork Connect, link it again on that machine.",
   "7a239f1a349689f3": "The environment's AnyWork Connect tunnel is still being set up.",
-  "be95b4e16cf0b5ee": "This environment is linked only to publish agent activity, so it cannot accept connections. On that computer, open Settings > Sharing & access and turn AnyWork Connect on.",
+  "b6813843d124b9a4": "This environment is linked only to publish agent activity, so it cannot accept connections. On that computer, open Settings > Environments and turn AnyWork Connect on.",
   "a4429a85fbe329d7": "Relay rejected the environment connection request ({reason}).",
   "745e4a36c4216140": "Relay rejected the environment connection request.",
   "c406def16dbd8691": "Relay could not reach the environment endpoint ({reason}).",
@@ -2109,7 +2109,7 @@
   "87433cf138dc3e2c": "{linked, plural, one {Linked # machine.} other {Linked # machines.}}",
   "d044bb95248da10c": "Linked {linked} of {total}. The ones that failed stay selected, so you can try them again.",
   "d2fbaffe08b6cf60": "{count, plural, one {Link # machine} other {Link # machines}}",
-  "b550d04490078bda": "Agents here can then launch, message and wait on threads on each machine you pick. Each appears under Authorized clients in that machine's Sharing & access, where it can be revoked.",
+  "03c1ef09291bc94b": "Agents here can then launch, message and wait on threads on each machine you pick. Each appears under Authorized clients in that machine's Environments settings, where it can be revoked.",
   "c2553b323479499a": "This app knows no other machines. Add them under Environments first.",
   "03860d65c4052ab5": "Checking which machines are already linked…",
   "a81dc81a4cea9a24": "Linked from {environment}",
@@ -4357,7 +4357,7 @@
   "b2a0c42daed47c36": "Link",
   "58b7b0e79013a091": "Linked",
   "481373fbd4042755": "Only a session that manages access here can answer this.",
-  "a5df4321e1820773": "Agents here can then launch, message and wait on threads there. It appears under Authorized clients in that machine's Sharing & access, where it can be revoked.",
+  "093cec5172410945": "Agents here can then launch, message and wait on threads there. It appears under Authorized clients in that machine's Environments settings, where it can be revoked.",
   "9cab5bd6475291cf": "Check this address",
   "03ce9bea5f88ddbd": "This app cannot confirm it is one of your machines. The pairing code you paste is sent there.",
   "71a4002c45077fe2": [
@@ -4378,15 +4378,15 @@
     },
     ". The agent can use that link as it is; change its access in Settings → Environments."
   ],
-  "e8235ebb43ad7228": "Create a link on a machine: Settings → Sharing & access → Authorized clients → Create link, then paste its code here.",
-  "a974e6c3c613e452": [
+  "53f39e0e2a81c211": "Create a link on a machine: Settings → Environments → Authorized clients → Create link, then paste its code here.",
+  "a3f7a6f1d7435e86": [
     "Create a link on ",
     {
       "i": 1,
       "k": "_gt_value_1",
       "v": "v"
     },
-    ": Settings → Sharing & access → Authorized clients → Create link, then paste its code here."
+    ": Settings → Environments → Authorized clients → Create link, then paste its code here."
   ],
   "f4df93b2da86737f": "An agent here never gets more there than its own mode here either. Threads it starts there cannot change that environment's own threads, projects or settings.",
   "9aa1f2dc2d32625a": "{term, select, mr {Merge request {number}, {title}} cr {Change request {number}, {title}} other {Pull request {number}, {title}}}",

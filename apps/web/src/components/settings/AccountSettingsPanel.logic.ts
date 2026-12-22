@@ -1,13 +1,7 @@
-import type {
-  RelayClientDeviceRecord,
-  RelayClientEnvironmentRecord,
-} from "@t3tools/contracts/relay";
+import type { RelayClientDeviceRecord } from "@t3tools/contracts/relay";
 import { msg } from "gt-react";
 
-import { isManagedTunnelProviderKind } from "../../cloud/t3ConnectState";
 import { m, type MessageResolver } from "../../i18n/messages";
-
-const linkedAtFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
 const mobileClientUpdatedAtFormatter = new Intl.DateTimeFormat(undefined, {
   dateStyle: "medium",
@@ -30,25 +24,6 @@ export function accountAvatarInitials(name: string | null, email: string): strin
     return `${parts[0]![0] ?? ""}${parts[1]![0] ?? ""}`;
   }
   return source.slice(0, 2);
-}
-
-export function accountEnvironmentLinkedAtLabel(
-  value: string,
-  resolve: MessageResolver = m,
-): string {
-  const linkedAt = new Date(value);
-  return Number.isNaN(linkedAt.getTime())
-    ? resolve(msg("Link date unavailable"))
-    : resolve(msg("Linked {date}", { date: linkedAtFormatter.format(linkedAt) }));
-}
-
-export function accountEnvironmentEndpointLabel(
-  environment: RelayClientEnvironmentRecord,
-  resolve: MessageResolver = m,
-): string {
-  return isManagedTunnelProviderKind(environment.endpoint.providerKind)
-    ? resolve(msg("Managed tunnel"))
-    : resolve(msg("Activity publishing only"));
 }
 
 export function mobileClientPlatformLabel(device: RelayClientDeviceRecord): string {

@@ -19,7 +19,7 @@
   "895f988b9de16f88": "WSL backend is still unavailable",
   "5e69195e652e35f3": "AnyWork will use the Windows backend for this launch and retry WSL the next time the app starts.",
   "b5435aa5b470bafd": "WSL backend couldn't start",
-  "fd017b6cf445e9e6": "Falling back to the Windows backend so AnyWork can open. Re-enable the WSL backend from Settings > Sharing & access once the WSL distro is fixed.",
+  "d27ad873aa0bebe8": "Falling back to the Windows backend so AnyWork can open. Re-enable the WSL backend from Settings > Environments once the WSL distro is fixed.",
   "485b56f23978260d": "Another AnyWork server, such as the background service, is using this data directory, or an older background service is set up for it. Stop that server or try `anywork update`. If the older launcher cannot update, run `anywork service uninstall` and optionally reinstall with `anywork service install` from a current CLI. Use `npx t3@latest` if the CLI is missing or outdated, and pass `--base-dir` with the service's AnyWork home to each command. Then reopen AnyWork. You can also set a separate ANYWORK_HOME and pair with the running server.",
   "9ddc2403ffe62093": "The AnyWork background service is using this AnyWork home (PID {pid}, port {port}, version {version}). Stop it with `anywork service uninstall`, passing `--base-dir` with this AnyWork home, and reopen AnyWork. You can also set a separate ANYWORK_HOME and pair with the running server.",
   "814268fa4ab0d833": "The AnyWork background service is using this AnyWork home (PID {pid}, port {port}). Stop it with `anywork service uninstall`, passing `--base-dir` with this AnyWork home, and reopen AnyWork. You can also set a separate ANYWORK_HOME and pair with the running server.",

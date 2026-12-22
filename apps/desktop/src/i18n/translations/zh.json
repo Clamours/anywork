@@ -19,7 +19,7 @@
   "895f988b9de16f88": "WSL 后端仍不可用",
   "5e69195e652e35f3": "本次启动 AnyWork 将使用 Windows 后端，并在下次启动应用时重试 WSL。",
   "b5435aa5b470bafd": "WSL 后端无法启动",
-  "fd017b6cf445e9e6": "正在回退到 Windows 后端，以便打开 AnyWork。修复 WSL 发行版后，请在“设置 > 共享与访问”中重新启用 WSL 后端。",
+  "d27ad873aa0bebe8": "正在回退到 Windows 后端以便打开 AnyWork。修复 WSL 发行版后，可在“设置 > 环境”中重新启用 WSL 后端。",
   "485b56f23978260d": "另一个 AnyWork 服务器（例如后台服务）正在使用此数据目录，或为其配置了旧版后台服务。请停止该服务器或尝试运行 `anywork update`。如果旧版启动器无法更新，请运行 `anywork service uninstall`，并可选择通过当前 CLI 运行 `anywork service install` 重新安装。如果 CLI 缺失或版本过旧，请使用 `npx t3@latest`，并在每条命令中通过 `--base-dir` 传入该服务的 AnyWork 主目录。然后重新打开 AnyWork。你也可以设置独立的 ANYWORK_HOME 并与正在运行的服务器配对。",
   "9ddc2403ffe62093": "AnyWork 后台服务正在使用此 AnyWork 主目录（PID {pid}，端口 {port}，版本 {version}）。请使用 `anywork service uninstall` 停止它，并通过 `--base-dir` 传入此 AnyWork 主目录，然后重新打开 AnyWork。你也可以设置单独的 ANYWORK_HOME 并与正在运行的服务器配对。",
   "814268fa4ab0d833": "AnyWork 后台服务正在使用此 AnyWork 主目录（PID {pid}，端口 {port}）。请使用 `anywork service uninstall` 停止它，并通过 `--base-dir` 传入此 AnyWork 主目录，然后重新打开 AnyWork。你也可以设置单独的 ANYWORK_HOME 并与正在运行的服务器配对。",

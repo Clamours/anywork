@@ -10,10 +10,7 @@ import {
   createAtomCommandScheduler,
   createRuntimeCommand,
 } from "@t3tools/client-runtime/state/runtime";
-import type {
-  RelayClientDeviceRecord,
-  RelayClientEnvironmentRecord,
-} from "@t3tools/contracts/relay";
+import type { RelayClientDeviceRecord } from "@t3tools/contracts/relay";
 import type { EnvironmentId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -50,34 +47,9 @@ export const deregisterManagedRelayEnvironmentCommand = createRuntimeCommand(
   },
 );
 
-const EMPTY_ENVIRONMENTS_ATOM = Atom.make(
-  AsyncResult.success<ReadonlyArray<RelayClientEnvironmentRecord>>([]),
-).pipe(Atom.keepAlive, Atom.withLabel("managed-relay:web:environments:null"));
-
 const EMPTY_DEVICES_ATOM = Atom.make(
   AsyncResult.success<ReadonlyArray<RelayClientDeviceRecord>>([]),
 ).pipe(Atom.keepAlive, Atom.withLabel("managed-relay:web:devices:null"));
-
-export function useManagedRelayEnvironments() {
-  const session = useAtomValue(managedRelaySessionAtom);
-  const accountId = session?.accountId ?? null;
-  const atom = accountId
-    ? managedRelayQueryManager.environmentsAtom(accountId)
-    : EMPTY_ENVIRONMENTS_ATOM;
-  const result = useAtomValue(atom);
-  const snapshot = readManagedRelaySnapshotState(result);
-  const refresh = () => {
-    if (accountId) {
-      managedRelayQueryManager.refreshEnvironments(appAtomRegistry, accountId);
-    }
-  };
-
-  return {
-    ...snapshot,
-    accountId,
-    refresh,
-  };
-}
 
 export function useManagedRelayDevices() {
   const session = useAtomValue(managedRelaySessionAtom);

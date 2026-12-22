@@ -1,6 +1,5 @@
 import { Discovery } from "@t3tools/client-runtime/relay";
 import type { EnvironmentId } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, Var } from "gt-react";
 import { useState } from "react";
 
@@ -15,21 +14,24 @@ import {
   AlertDialogPopup,
   AlertDialogTitle,
 } from "../ui/alert-dialog";
-import { Button, InlineButton } from "../ui/button";
+import { Button } from "../ui/button";
 
 export function RemoveT3ConnectEnvironmentDialog({
   environmentLabel,
   environmentId,
+  busy = false,
   onCancel,
   onConfirm,
+  onConfirmAndDeregister,
 }: {
   readonly environmentLabel: string | null;
   readonly environmentId: EnvironmentId | null;
+  readonly busy?: boolean;
   readonly onCancel: () => void;
   readonly onConfirm: () => void;
+  readonly onConfirmAndDeregister?: () => void;
 }) {
   const { isSignedIn } = useCloudAuth();
-  const navigate = useNavigate();
   const gt = useGT();
   const discovery = useRelayEnvironmentDiscovery();
   const registration = environmentId
@@ -42,23 +44,16 @@ export function RemoveT3ConnectEnvironmentDialog({
   ) {
     setShown({ label: environmentLabel, registration });
   }
-  const accountPageLink = isSignedIn ? (
-    <InlineButton
-      onClick={() => {
-        onCancel();
-        void navigate({ to: "/settings/account", hash: "account-environments" });
-      }}
-    >
-      <T>AnyWork Connect settings</T>
-    </InlineButton>
-  ) : (
-    gt("AnyWork Connect settings")
-  );
+  const canAlsoDeregister =
+    shown.registration === "registered" &&
+    Boolean(isSignedIn) &&
+    onConfirmAndDeregister !== undefined;
 
   return (
     <AlertDialog
       open={environmentLabel !== null}
       onOpenChange={(open) => {
+        if (busy) return;
         if (!open) onCancel();
       }}
     >
@@ -73,28 +68,38 @@ export function RemoveT3ConnectEnvironmentDialog({
             <T>This forgets its pairing, credentials, and cached threads here.</T>
           </AlertDialogDescription>
           <AlertDialogDescription>
-            {shown.registration === "registered" ? (
+            {canAlsoDeregister ? (
               <T>
-                It stays on your AnyWork Connect account. Deregister it in{" "}
-                <Var>{accountPageLink}</Var> to revoke remote access.
+                It is still registered on your AnyWork Connect account. You can remove it only from
+                this device, or also deregister it to revoke remote access on all devices.
               </T>
+            ) : shown.registration === "registered" ? (
+              <T>It stays registered on your AnyWork Connect account until you deregister it.</T>
             ) : shown.registration === "unregistered" ? (
               gt("It's no longer on your AnyWork Connect account.")
             ) : (
-              <T>
-                This doesn't change your AnyWork Connect account. To deregister it there, use{" "}
-                <Var>{accountPageLink}</Var>.
-              </T>
+              <T>This doesn't change your AnyWork Connect account.</T>
             )}
           </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogClose render={<Button variant="outline" />}>
+          <AlertDialogClose disabled={busy} render={<Button variant="outline" disabled={busy} />}>
             <T>Cancel</T>
           </AlertDialogClose>
-          <Button variant="destructive" onClick={onConfirm}>
-            <T>Remove from this device</T>
-          </Button>
+          {canAlsoDeregister ? (
+            <>
+              <Button variant="outline" disabled={busy} onClick={onConfirm}>
+                <T>Remove from this device</T>
+              </Button>
+              <Button variant="destructive" disabled={busy} onClick={onConfirmAndDeregister}>
+                {busy ? gt("Deregistering…") : gt("Remove and deregister")}
+              </Button>
+            </>
+          ) : (
+            <Button variant="destructive" disabled={busy} onClick={onConfirm}>
+              <T>Remove from this device</T>
+            </Button>
+          )}
         </AlertDialogFooter>
       </AlertDialogPopup>
     </AlertDialog>

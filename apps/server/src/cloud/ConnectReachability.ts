@@ -155,7 +155,7 @@ export function classifyReachability(
     return fail(
       "dns_failed",
       "The AnyWork Connect address no longer points to this machine's tunnel (Cloudflare error 1016). AnyWork Connect may have removed this environment.",
-      "Link this environment again. Turn AnyWork Connect off and on in Settings > Sharing & access, or run `t3 connect link` and then restart AnyWork.",
+      "Link this environment again. Turn AnyWork Connect off and on in Settings > Environments, or run `t3 connect link` and then restart AnyWork.",
     );
   }
   if (status !== null) {

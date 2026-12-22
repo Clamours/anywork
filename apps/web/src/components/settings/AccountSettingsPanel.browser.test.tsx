@@ -1,10 +1,6 @@
-import type { EnvironmentId } from "@t3tools/contracts";
-import type {
-  RelayClientDeviceRecord,
-  RelayClientEnvironmentRecord,
-} from "@t3tools/contracts/relay";
+import type { RelayClientDeviceRecord } from "@t3tools/contracts/relay";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
+import { userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
@@ -13,13 +9,6 @@ import { AccountSettingsPanel } from "./AccountSettingsPanel";
 
 interface MockState {
   auth: Partial<CloudAuthContextValue>;
-  environments: {
-    accountId: string | null;
-    data: ReadonlyArray<RelayClientEnvironmentRecord> | null;
-    error: string | null;
-    isPending: boolean;
-    refresh: () => void;
-  };
   devices: {
     accountId: string | null;
     data: ReadonlyArray<RelayClientDeviceRecord> | null;
@@ -27,20 +16,10 @@ interface MockState {
     isPending: boolean;
     refresh: () => void;
   };
-  deregisterResult: { _tag: "Success"; value: undefined } | { _tag: "Failure"; cause: unknown };
-  deregisterCalls: Array<{ readonly accountId: string; readonly environmentId: EnvironmentId }>;
-  refreshDiscoveryCalls: number;
 }
 
 const mockState: MockState = vi.hoisted(() => ({
   auth: {},
-  environments: {
-    accountId: null,
-    data: null,
-    error: null,
-    isPending: false,
-    refresh: () => {},
-  },
   devices: {
     accountId: null,
     data: null,
@@ -48,14 +27,6 @@ const mockState: MockState = vi.hoisted(() => ({
     isPending: false,
     refresh: () => {},
   },
-  deregisterResult: { _tag: "Success" as const, value: undefined },
-  deregisterCalls: [],
-  refreshDiscoveryCalls: 0,
-}));
-
-const { DEREGISTER_TOKEN, REFRESH_DISCOVERY_TOKEN } = vi.hoisted(() => ({
-  DEREGISTER_TOKEN: Symbol("deregister"),
-  REFRESH_DISCOVERY_TOKEN: Symbol("refresh-discovery"),
 }));
 
 vi.mock("../../cloud/betterAuthClient", () => ({
@@ -86,47 +57,11 @@ vi.mock("../../cloud/betterAuthClient", () => ({
 }));
 
 vi.mock("../../cloud/managedRelayState", () => ({
-  deregisterManagedRelayEnvironmentCommand: DEREGISTER_TOKEN,
-  useManagedRelayEnvironments: () => mockState.environments,
   useManagedRelayDevices: () => mockState.devices,
-}));
-
-vi.mock("../../state/relay", () => ({
-  relayEnvironmentDiscovery: {
-    refreshAfterMutation: REFRESH_DISCOVERY_TOKEN,
-  },
-}));
-
-vi.mock("../../state/use-atom-command", () => ({
-  useAtomCommand: (command: unknown) => {
-    if (command === DEREGISTER_TOKEN) {
-      return async (input: {
-        readonly accountId: string;
-        readonly environmentId: EnvironmentId;
-      }) => {
-        mockState.deregisterCalls.push(input);
-        return mockState.deregisterResult;
-      };
-    }
-    if (command === REFRESH_DISCOVERY_TOKEN) {
-      return async () => {
-        mockState.refreshDiscoveryCalls += 1;
-        return { _tag: "Success", value: undefined };
-      };
-    }
-    return async () => ({ _tag: "Success", value: undefined });
-  },
 }));
 
 function setup(overrides: Partial<MockState> = {}) {
   mockState.auth = overrides.auth ?? {};
-  mockState.environments = overrides.environments ?? {
-    accountId: null,
-    data: null,
-    error: null,
-    isPending: false,
-    refresh: vi.fn(),
-  };
   mockState.devices = overrides.devices ?? {
     accountId: null,
     data: null,
@@ -134,9 +69,6 @@ function setup(overrides: Partial<MockState> = {}) {
     isPending: false,
     refresh: vi.fn(),
   };
-  mockState.deregisterResult = overrides.deregisterResult ?? { _tag: "Success", value: undefined };
-  mockState.deregisterCalls = [];
-  mockState.refreshDiscoveryCalls = 0;
 }
 
 describe("AccountSettingsPanel", () => {
@@ -177,20 +109,9 @@ describe("AccountSettingsPanel", () => {
     expect(retry).toHaveBeenCalledTimes(1);
   });
 
-  it("renders profile, environments, mobile clients, and deregisters after confirmation", async () => {
+  it("renders profile and mobile clients, refreshes devices, and signs out", async () => {
     const signOut = vi.fn(async () => {});
-    const refreshEnvironments = vi.fn();
     const refreshDevices = vi.fn();
-    const environment: RelayClientEnvironmentRecord = {
-      environmentId: "env-studio" as EnvironmentId,
-      label: "Mac Studio",
-      linkedAt: "2026-12-19T10:00:00.000Z",
-      endpoint: {
-        httpBaseUrl: "https://studio.connect.anywork.im",
-        wsBaseUrl: "wss://studio.connect.anywork.im",
-        providerKind: "iroh",
-      },
-    };
     const device: RelayClientDeviceRecord = {
       deviceId: "ios-1",
       label: "Clamours iPhone",
@@ -223,13 +144,6 @@ describe("AccountSettingsPanel", () => {
         },
         signOut,
       },
-      environments: {
-        accountId: "user-1",
-        data: [environment],
-        error: null,
-        isPending: false,
-        refresh: refreshEnvironments,
-      },
       devices: {
         accountId: "user-1",
         data: [device],
@@ -244,26 +158,12 @@ describe("AccountSettingsPanel", () => {
     await expect.element(screen.getByText("铭轩李")).toBeVisible();
     await expect.element(screen.getByText("clamours0546@gmail.com")).toBeVisible();
     await expect.element(screen.getByText("铭轩")).toBeVisible();
-    await expect.element(screen.getByText("Mac Studio")).toBeVisible();
     await expect.element(screen.getByText("Clamours iPhone")).toBeVisible();
     await expect.element(screen.getByText("Push notifications: On")).toBeVisible();
     await expect.element(screen.getByText("Live Activities: Off")).toBeVisible();
 
-    await userEvent.click(screen.getByRole("button", { name: "Deregister" }));
-    const dialog = page.getByRole("alertdialog");
-    await expect.element(dialog).toBeVisible();
-    await expect.element(dialog.getByText(/Mac Studio/)).toBeVisible();
-
-    await userEvent.click(dialog.getByRole("button", { name: "Deregister" }));
-
-    await vi.waitFor(() => {
-      expect(mockState.deregisterCalls).toEqual([
-        { accountId: "user-1", environmentId: "env-studio" },
-      ]);
-    });
-    expect(refreshEnvironments).toHaveBeenCalledTimes(1);
-    expect(mockState.refreshDiscoveryCalls).toBe(1);
-    await expect.element(screen.getByText("No AnyWork Connect environments")).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(refreshDevices).toHaveBeenCalledTimes(1);
 
     await userEvent.click(screen.getByRole("button", { name: "Sign out" }));
     expect(signOut).toHaveBeenCalledTimes(1);
