@@ -244,6 +244,8 @@
   "b852a31e31545ac7": "{count, plural, one {Попытка отрендерить {count} предпросмотр Office} few {Попытка отрендерить {count} предпросмотра Office} many {Попытка отрендерить {count} предпросмотров Office} other {Попытка отрендерить {count} предпросмотра Office}}",
   "9c4d32acb834d16f": "{count, plural, one {Проверен {count} документ Office} few {Проверены {count} документа Office} many {Проверены {count} документов Office} other {Проверены {count} документа Office}}",
   "124c9fabe55367c4": "{count, plural, one {Попытка проверить {count} документ Office} few {Попытка проверить {count} документа Office} many {Попытка проверить {count} документов Office} other {Попытка проверить {count} документа Office}}",
+  "f4993733649cc2cd": "Среда Python для Office подготовлена",
+  "95ba0b8810743c6b": "Попытка подготовить среду Python для Office",
   "898770cae17df8d2": "{count, plural, one {Отправлено {count} сообщение} few {Отправлено {count} сообщения} many {Отправлено {count} сообщений} other {Отправлено {count} сообщения}}",
   "e63f6b002f96e1e0": "{count, plural, one {Попытка отправить {count} сообщение} few {Попытка отправить {count} сообщения} many {Попытка отправить {count} сообщений} other {Попытка отправить {count} сообщения}}",
   "fad31ec7ecac436d": "{count, plural, one {Список тредов получен {count} раз} few {Список тредов получен {count} раза} many {Список тредов получен {count} раз} other {Список тредов получен {count} раза}}",

@@ -3,14 +3,20 @@ import * as NodeCrypto from "node:crypto";
 import * as NodePath from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, expect, it } from "@effect/vitest";
-import { OFFICE_RUNTIME_ARCHIVE_TOP_DIR } from "@t3tools/contracts";
+import {
+  OFFICE_RUNTIME_ARCHIVE_TOP_DIR,
+  officeRuntimeRemoteArchiveName,
+  resolveOfficeRuntimeRemoteTarget,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -26,7 +32,23 @@ import {
   candidateUvExecutablePaths,
   layerWithOptions,
   managedVenvPythonPath,
+  normalizeRemoteBaseUrl,
+  parseSha256Digest,
 } from "./OfficeRuntimeService.ts";
+
+const unreachableHttpClientLayer = Layer.succeed(
+  HttpClient.HttpClient,
+  HttpClient.make((request) =>
+    Effect.fail(
+      new HttpClientError.HttpClientError({
+        reason: new HttpClientError.TransportError({
+          request,
+          cause: new Error("Unexpected network request in offline OfficeRuntimeService test"),
+        }),
+      }),
+    ),
+  ),
+);
 import {
   OOXML_TOOL_SCRIPT,
   OOXML_TOOL_SCRIPT_NAME,
@@ -92,6 +114,21 @@ describe("OfficeRuntimeService path resolution", () => {
     expect(candidates[0]).toBe("/opt/custom/soffice");
     expect(candidates).toContain("/Applications/LibreOffice.app/Contents/MacOS/soffice");
     expect(managedVenvPythonPath("/rt/venv", "darwin", posixPath)).toBe("/rt/venv/bin/python");
+
+    expect(normalizeRemoteBaseUrl("https://assets.anywork.im/office-runtime/")).toBe(
+      "https://assets.anywork.im/office-runtime",
+    );
+    expect(normalizeRemoteBaseUrl("http://127.0.0.1:8787/office-runtime/")).toBe(
+      "http://127.0.0.1:8787/office-runtime",
+    );
+    expect(normalizeRemoteBaseUrl("http://example.com/office-runtime")).toBeNull();
+    expect(normalizeRemoteBaseUrl("off")).toBeNull();
+    expect(normalizeRemoteBaseUrl("")).toBeNull();
+    expect(parseSha256Digest(`${"A".repeat(64)}  office-runtime.tar.gz\n`)).toBe("a".repeat(64));
+    expect(parseSha256Digest("not-a-hash")).toBeNull();
+    expect(resolveOfficeRuntimeRemoteTarget("darwin", "arm64")).toBe("darwin-arm64");
+    expect(resolveOfficeRuntimeRemoteTarget("win32", "x64")).toBe("win32-x64");
+    expect(resolveOfficeRuntimeRemoteTarget("linux", "riscv64")).toBeNull();
   });
 });
 
@@ -116,7 +153,9 @@ describe("OfficeRuntimeService lifecycle, skills, and containment", () => {
           uvCandidates: [],
           libreOfficeCandidates: [],
           bundledArchivePath: null,
+          remoteBaseUrl: null,
         }).pipe(
+          Layer.provide(unreachableHttpClientLayer),
           Layer.provide(Layer.succeed(HostProcess.HomeDirectory, tmp)),
           Layer.provide(OsSandboxService.layerWithOptions({ policyMode: "off" })),
           Layer.provideMerge(ServerConfig.layerTest(tmp, { prefix: "t3-office-skills-base-" })),
@@ -188,7 +227,9 @@ describe("OfficeRuntimeService lifecycle, skills, and containment", () => {
         uvCandidates: [],
         libreOfficeCandidates: [],
         bundledArchivePath: null,
+        remoteBaseUrl: null,
       }).pipe(
+        Layer.provide(unreachableHttpClientLayer),
         Layer.provide(OsSandboxService.layerWithOptions({ policyMode: "off" })),
         Layer.provide(ServerConfig.layerTest(tmp, { prefix: "t3-office-nouv-base-" })),
       );
@@ -220,7 +261,9 @@ describe("OfficeRuntimeService lifecycle, skills, and containment", () => {
           personalProjectionRoots: [],
           uvCandidates: [],
           libreOfficeCandidates: [],
+          remoteBaseUrl: null,
         }).pipe(
+          Layer.provide(unreachableHttpClientLayer),
           Layer.provide(OsSandboxService.layerWithOptions({ policyMode: "off" })),
           Layer.provide(ServerConfig.layerTest(workspace, { prefix: "t3-office-bounds-base-" })),
         );
@@ -321,7 +364,9 @@ describe("OfficeRuntimeService lifecycle, skills, and containment", () => {
           uvCandidates: [fakeUv],
           libreOfficeCandidates: [],
           bundledArchivePath: null,
+          remoteBaseUrl: null,
         }).pipe(
+          Layer.provide(unreachableHttpClientLayer),
           Layer.provide(mockSpawner),
           Layer.provide(OsSandboxService.layerWithOptions({ policyMode: "off" })),
           Layer.provide(ServerConfig.layerTest(tmp, baseDir)),
@@ -406,7 +451,9 @@ describe("OfficeRuntimeService lifecycle, skills, and containment", () => {
             uvCandidates: [fakeUv],
             libreOfficeCandidates: [fakeSoffice],
             bundledArchivePath: null,
+            remoteBaseUrl: null,
           }).pipe(
+            Layer.provide(unreachableHttpClientLayer),
             Layer.provide(mockSpawner),
             Layer.provide(mockSandbox),
             Layer.provide(ServerConfig.layerTest(tmp, baseDir)),
@@ -502,7 +549,9 @@ describe("OfficeRuntimeService lifecycle, skills, and containment", () => {
             uvCandidates: [],
             libreOfficeCandidates: [],
             bundledArchivePath: archivePath,
+            remoteBaseUrl: null,
           }).pipe(
+            Layer.provide(unreachableHttpClientLayer),
             Layer.provide(OsSandboxService.layerWithOptions({ policyMode: "off" })),
             Layer.provide(ServerConfig.layerTest(tmp, baseDir)),
           );
@@ -579,6 +628,264 @@ describe("OfficeRuntimeService lifecycle, skills, and containment", () => {
         }).pipe(Effect.provide(makeLayer(v2.archivePath)));
         expect(mismatchErr.code).toBe("execution_failed");
         expect(mismatchErr.message).toContain("SHA-256 mismatch");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "bootstraps Office skills on startup without downloading, then downloads and verifies the R2 archive on demand with tamper rejection and uv fallback",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const hostPlatform = yield* HostProcess.Platform;
+        const hostArch = yield* HostProcess.Architecture;
+        const remoteTarget = resolveOfficeRuntimeRemoteTarget(hostPlatform, hostArch);
+        if (remoteTarget === null) return;
+
+        const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-office-r2-" });
+        const baseDir = path.join(tmp, "base");
+        const agentsRoot = path.join(tmp, ".agents", "skills");
+
+        // Build a minimal real .tar.gz archive for the current host platform.
+        const stageRoot = path.join(tmp, "stage-r2");
+        const topDir = path.join(stageRoot, OFFICE_RUNTIME_ARCHIVE_TOP_DIR);
+        const pythonRel = hostPlatform === "win32" ? "python.exe" : "bin/python3";
+        const pythonFile = path.join(topDir, pythonRel);
+        yield* fs.makeDirectory(path.dirname(pythonFile), { recursive: true });
+        const stub =
+          hostPlatform === "win32"
+            ? "@echo off\r\necho Python 3.12.14\r\n"
+            : '#!/bin/sh\necho "Python 3.12.14"\n';
+        yield* fs.writeFileString(pythonFile, stub);
+        if (hostPlatform !== "win32") {
+          yield* fs.chmod(pythonFile, 0o755);
+        }
+        const archivePath = path.join(tmp, "remote-office.tar.gz");
+        const tarCandidates = candidateTarExecutablePaths({
+          platform: hostPlatform === "win32" ? "win32" : "darwin",
+          env: process.env,
+          path,
+        });
+        let tarCommand = "tar";
+        for (const candidate of tarCandidates) {
+          if (yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
+            tarCommand = candidate;
+            break;
+          }
+        }
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const handle = yield* spawner.spawn(
+              ChildProcess.make(
+                tarCommand,
+                ["-czf", archivePath, "-C", stageRoot, OFFICE_RUNTIME_ARCHIVE_TOP_DIR],
+                { stdout: "pipe", stderr: "pipe" },
+              ),
+            );
+            assert.strictEqual(Number(yield* handle.exitCode), 0);
+          }),
+        );
+        const archiveBytes = yield* fs.readFile(archivePath);
+        const archiveSha256 = NodeCrypto.createHash("sha256").update(archiveBytes).digest("hex");
+        const archiveFileName = officeRuntimeRemoteArchiveName(remoteTarget);
+        const remoteBaseUrl = "https://assets.anywork.im/office-runtime";
+        const expectedArchiveUrl = `${remoteBaseUrl}/1.0.0/${archiveFileName}`;
+        const expectedHashUrl = `${expectedArchiveUrl}.sha256`;
+
+        const requestedUrls: Array<string> = [];
+        let mode: "ok" | "corrupt" | "not_found" = "ok";
+        const mockHttpLayer = Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => {
+            requestedUrls.push(request.url);
+            if (mode === "not_found") {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(request, new Response("Not Found", { status: 404 })),
+              );
+            }
+            if (request.url === expectedHashUrl) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(`${archiveSha256}  ${archiveFileName}\n`, { status: 200 }),
+                ),
+              );
+            }
+            if (request.url === expectedArchiveUrl) {
+              const body =
+                mode === "corrupt"
+                  ? new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad])
+                  : archiveBytes;
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(body, {
+                    status: 200,
+                    headers: { "content-length": String(body.byteLength) },
+                  }),
+                ),
+              );
+            }
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(request, new Response("Not Found", { status: 404 })),
+            );
+          }),
+        );
+
+        const makeRemoteLayer = (overrides?: {
+          readonly pinnedSha256ByTarget?: Partial<Record<typeof remoteTarget, string>>;
+          readonly uvCandidates?: ReadonlyArray<string>;
+        }) =>
+          layerWithOptions({
+            personalProjectionRoots: [agentsRoot],
+            uvCandidates: overrides?.uvCandidates ?? [],
+            libreOfficeCandidates: [],
+            bundledArchivePath: null,
+            remoteBaseUrl,
+            remoteVersion: "1.0.0",
+            remoteRetryAttempts: 0,
+            remoteRetryDelay: Duration.zero,
+            ...(overrides?.pinnedSha256ByTarget
+              ? { pinnedSha256ByTarget: overrides.pinnedSha256ByTarget }
+              : {}),
+          }).pipe(
+            Layer.provide(mockHttpLayer),
+            Layer.provide(OsSandboxService.layerWithOptions({ policyMode: "off" })),
+            Layer.provide(ServerConfig.layerTest(tmp, baseDir)),
+          );
+
+        // 1. Startup without local bundle makes 0 network calls but installs bundled Office skills.
+        yield* Effect.gen(function* () {
+          const runtime = yield* OfficeRuntimeService;
+          yield* runtime.ensureBundledRuntimeOnStartup();
+          expect(requestedUrls).toEqual([]);
+
+          const status = yield* runtime.getStatus();
+          expect(status.python.ready).toBe(false);
+          expect(status.python.bundledAvailable).toBe(false);
+          expect(status.python.remoteAvailable).toBe(true);
+          expect(status.python.downloadProgress).toBeNull();
+          expect(status.skills.installed).toBe(true);
+
+          const docxSkill = yield* fs.readFileString(
+            path.join(agentsRoot, "office-docx", "SKILL.md"),
+          );
+          expect(docxSkill).toContain("office_runtime_prepare");
+
+          // 2. First on-demand prepare() fetches sidecar + archive, verifies SHA-256, extracts,
+          // cleans up temp downloads, and refreshes installed skills with the concrete pythonPath.
+          const prepared = yield* runtime.prepare({ installSkills: false });
+          expect(prepared.python.ready).toBe(true);
+          expect(prepared.python.source).toBe("remote");
+          expect(prepared.python.pythonPath).toContain(archiveSha256.slice(0, 16));
+          expect(prepared.python.downloadProgress).toBeNull();
+          expect(requestedUrls).toEqual([expectedHashUrl, expectedArchiveUrl]);
+
+          const refreshedDocxSkill = yield* fs.readFileString(
+            path.join(agentsRoot, "office-docx", "SKILL.md"),
+          );
+          expect(refreshedDocxSkill).toContain(prepared.python.pythonPath!);
+
+          const bundleEntries = yield* fs.readDirectory(
+            path.join(baseDir, "runtimes", "office", "bundles"),
+          );
+          expect(bundleEntries).toEqual([archiveSha256.slice(0, 16)]);
+
+          // 3. Repeat prepare() hits the fast path without any network requests.
+          requestedUrls.length = 0;
+          const cached = yield* runtime.prepare({ installSkills: false });
+          expect(cached.python.ready).toBe(true);
+          expect(requestedUrls).toEqual([]);
+
+          // 4. Removing skills persists across repeat startups in remote mode.
+          yield* runtime.removeSkills();
+          yield* runtime.ensureBundledRuntimeOnStartup();
+          const afterRemove = yield* runtime.getStatus();
+          expect(afterRemove.skills.installed).toBe(false);
+        }).pipe(Effect.provide(makeRemoteLayer()));
+
+        // 5. Pinned SHA-256 skips the sidecar request and rejects tampered bytes strictly.
+        requestedUrls.length = 0;
+        mode = "corrupt";
+        const tamperErr = yield* Effect.gen(function* () {
+          const runtime = yield* OfficeRuntimeService;
+          return yield* Effect.flip(runtime.prepare({ force: true, installSkills: false }));
+        }).pipe(
+          Effect.provide(
+            makeRemoteLayer({ pinnedSha256ByTarget: { [remoteTarget]: archiveSha256 } }),
+          ),
+        );
+        expect(tamperErr.code).toBe("execution_failed");
+        expect(tamperErr.message).toContain("SHA-256 mismatch");
+        expect(requestedUrls).toEqual([expectedArchiveUrl]);
+
+        // 6. Unavailable R2 asset returns actionable download_failed with uv install hint when uv is absent,
+        // and falls back to local uv when uv is available (unlike SHA-256 tamper failures).
+        mode = "not_found";
+        const notFoundErr = yield* Effect.gen(function* () {
+          const runtime = yield* OfficeRuntimeService;
+          return yield* Effect.flip(runtime.prepare({ force: true, installSkills: false }));
+        }).pipe(Effect.provide(makeRemoteLayer()));
+        expect(notFoundErr.code).toBe("download_failed");
+        expect(notFoundErr.installHint).toBeTruthy();
+
+        const fallbackBaseDir = path.join(tmp, "fallback-base");
+        const fallbackVenvPython = managedVenvPythonPath(
+          path.join(fallbackBaseDir, "runtimes", "office", "venv"),
+          hostPlatform === "win32" ? "win32" : "darwin",
+          path,
+        );
+        const fakeUv = path.join(tmp, hostPlatform === "win32" ? "uv-fb.exe" : "uv-fb");
+        yield* fs.writeFileString(fakeUv, "stub");
+        const encoder = new TextEncoder();
+        const fallbackSpawner = Layer.succeed(
+          ChildProcessSpawner.ChildProcessSpawner,
+          ChildProcessSpawner.make((command) => {
+            const std = command as ChildProcess.StandardCommand;
+            const stringArgs = std.args.map((arg) => String(arg));
+            return Effect.gen(function* () {
+              if (stringArgs[0] === "venv") {
+                yield* fs.makeDirectory(path.dirname(fallbackVenvPython), { recursive: true });
+                yield* fs.writeFileString(fallbackVenvPython, "#!/bin/sh\n");
+              }
+              return ChildProcessSpawner.makeHandle({
+                pid: ChildProcessSpawner.ProcessId(88),
+                exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
+                isRunning: Effect.succeed(false),
+                kill: () => Effect.void,
+                unref: Effect.succeed(Effect.void),
+                stdin: Sink.drain,
+                stdout: Stream.fromIterable([encoder.encode("uv 0.13.4\n")]),
+                stderr: Stream.empty,
+                all: Stream.empty,
+                getInputFd: () => Sink.drain,
+                getOutputFd: () => Stream.empty,
+              });
+            });
+          }),
+        );
+        const fallbackLayer = layerWithOptions({
+          personalProjectionRoots: [],
+          uvCandidates: [fakeUv],
+          libreOfficeCandidates: [],
+          bundledArchivePath: null,
+          remoteBaseUrl,
+          remoteVersion: "1.0.0",
+          remoteRetryAttempts: 0,
+          remoteRetryDelay: Duration.zero,
+        }).pipe(
+          Layer.provide(mockHttpLayer),
+          Layer.provide(fallbackSpawner),
+          Layer.provide(OsSandboxService.layerWithOptions({ policyMode: "off" })),
+          Layer.provide(ServerConfig.layerTest(tmp, fallbackBaseDir)),
+        );
+        const uvFallback = yield* Effect.gen(function* () {
+          const runtime = yield* OfficeRuntimeService;
+          return yield* runtime.prepare({ installSkills: false });
+        }).pipe(Effect.provide(fallbackLayer));
+        expect(uvFallback.python.ready).toBe(true);
+        expect(uvFallback.python.source).toBe("uv");
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

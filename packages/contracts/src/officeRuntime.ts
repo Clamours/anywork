@@ -4,11 +4,90 @@ import { IsoDateTime, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
 export const OFFICE_DOCUMENT_PREVIEW_TOOL_NAME = "office_document_preview";
 export const OFFICE_DOCUMENT_CHECK_TOOL_NAME = "office_document_check";
+export const OFFICE_RUNTIME_PREPARE_TOOL_NAME = "office_runtime_prepare";
 
 export const OFFICE_RUNTIME_ARCHIVE_NAME = "office-runtime.tar.gz";
 export const OFFICE_RUNTIME_ARCHIVE_HASH_NAME = `${OFFICE_RUNTIME_ARCHIVE_NAME}.sha256`;
 export const OFFICE_RUNTIME_ARCHIVE_TOP_DIR = "office-runtime";
 export const OFFICE_RUNTIME_PYTHON_VERSION = "3.12";
+export const OFFICE_RUNTIME_REMOTE_BASE_URL = "https://assets.anywork.im/office-runtime";
+export const OFFICE_RUNTIME_RELEASE_VERSION = "1.0.0";
+
+export const OfficeRuntimeRemoteTarget = Schema.Literals([
+  "darwin-arm64",
+  "darwin-x64",
+  "linux-x64",
+  "linux-arm64",
+  "win32-x64",
+  "win32-arm64",
+]);
+export type OfficeRuntimeRemoteTarget = typeof OfficeRuntimeRemoteTarget.Type;
+
+/**
+ * Optional compile-time pinned SHA-256 digests for prebuilt R2 archives; when omitted,
+ * clients still require a matching HTTPS `.sha256` sidecar before extracting.
+ */
+export const OFFICE_RUNTIME_PINNED_SHA256: Readonly<
+  Partial<Record<OfficeRuntimeRemoteTarget, string>>
+> = {};
+
+export function resolveOfficeRuntimeRemoteTarget(
+  platform: string,
+  arch: string,
+): OfficeRuntimeRemoteTarget | null {
+  const normalizedPlatform =
+    platform === "mac" ? "darwin" : platform === "win" ? "win32" : platform;
+  const candidate = `${normalizedPlatform}-${arch}`;
+  switch (candidate) {
+    case "darwin-arm64":
+    case "darwin-x64":
+    case "linux-x64":
+    case "linux-arm64":
+    case "win32-x64":
+    case "win32-arm64":
+      return candidate;
+    default:
+      return null;
+  }
+}
+
+export function officeRuntimeRemoteArchiveName(target: OfficeRuntimeRemoteTarget): string {
+  return `office-runtime-${target}.tar.gz`;
+}
+
+export function officeRuntimeRemoteArchiveUrl(input: {
+  readonly target: OfficeRuntimeRemoteTarget;
+  readonly baseUrl?: string | undefined;
+  readonly version?: string | undefined;
+}): string {
+  const base = (input.baseUrl ?? OFFICE_RUNTIME_REMOTE_BASE_URL).replace(/\/+$/, "");
+  const version = (input.version ?? OFFICE_RUNTIME_RELEASE_VERSION).replace(/^\/+|\/+$/g, "");
+  return `${base}/${version}/${officeRuntimeRemoteArchiveName(input.target)}`;
+}
+
+export function officeRuntimeRemoteArchiveHashUrl(input: {
+  readonly target: OfficeRuntimeRemoteTarget;
+  readonly baseUrl?: string | undefined;
+  readonly version?: string | undefined;
+}): string {
+  return `${officeRuntimeRemoteArchiveUrl(input)}.sha256`;
+}
+
+export const OfficeRuntimeRemoteManifestEntry = Schema.Struct({
+  file: TrimmedNonEmptyString,
+  sha256: TrimmedNonEmptyString,
+  byteLength: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export type OfficeRuntimeRemoteManifestEntry = typeof OfficeRuntimeRemoteManifestEntry.Type;
+
+export const OfficeRuntimeRemoteManifest = Schema.Struct({
+  version: TrimmedNonEmptyString,
+  pythonVersion: TrimmedNonEmptyString,
+  packages: Schema.Array(TrimmedNonEmptyString),
+  generatedAt: IsoDateTime,
+  targets: Schema.Record(Schema.String, OfficeRuntimeRemoteManifestEntry),
+});
+export type OfficeRuntimeRemoteManifest = typeof OfficeRuntimeRemoteManifest.Type;
 export const OFFICE_RUNTIME_PYTHON_PACKAGES = [
   "lxml",
   "defusedxml",
@@ -44,8 +123,22 @@ export const OFFICE_RUNTIME_PYTHON_INSTALL_SPECS: ReadonlyArray<string> =
     (pkg) => `${pkg}${OFFICE_RUNTIME_PYTHON_VERSION_CONSTRAINTS[pkg]}`,
   );
 
-export const OfficeRuntimePythonSource = Schema.Literals(["bundled", "uv"]);
+export const OfficeRuntimePythonSource = Schema.Literals(["bundled", "remote", "uv"]);
 export type OfficeRuntimePythonSource = typeof OfficeRuntimePythonSource.Type;
+
+export const OfficeRuntimeDownloadStage = Schema.Literals([
+  "downloading",
+  "verifying",
+  "extracting",
+]);
+export type OfficeRuntimeDownloadStage = typeof OfficeRuntimeDownloadStage.Type;
+
+export const OfficeRuntimeDownloadProgress = Schema.Struct({
+  stage: OfficeRuntimeDownloadStage,
+  downloadedBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  totalBytes: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+export type OfficeRuntimeDownloadProgress = typeof OfficeRuntimeDownloadProgress.Type;
 
 export const OfficeRuntimeOverallState = Schema.Literals([
   "ready",
@@ -100,7 +193,9 @@ export const OfficeRuntimePythonStatus = Schema.Struct({
   ready: Schema.Boolean,
   source: Schema.NullOr(OfficeRuntimePythonSource),
   bundledAvailable: Schema.Boolean,
+  remoteAvailable: Schema.Boolean,
   provisioning: Schema.Boolean,
+  downloadProgress: Schema.NullOr(OfficeRuntimeDownloadProgress),
   venvDir: Schema.String,
   pythonPath: Schema.NullOr(Schema.String),
   version: Schema.NullOr(Schema.String),
@@ -211,11 +306,23 @@ export const OfficeDocumentCheckResult = Schema.Struct({
 });
 export type OfficeDocumentCheckResult = typeof OfficeDocumentCheckResult.Type;
 
+export const OfficeRuntimePrepareToolResult = Schema.Struct({
+  ready: Schema.Boolean,
+  source: Schema.NullOr(OfficeRuntimePythonSource),
+  pythonPath: Schema.NullOr(Schema.String),
+  pythonVersion: Schema.NullOr(Schema.String),
+  scriptsDir: Schema.String,
+  sofficePath: Schema.NullOr(Schema.String),
+  skillsInstalled: Schema.Boolean,
+});
+export type OfficeRuntimePrepareToolResult = typeof OfficeRuntimePrepareToolResult.Type;
+
 export const OfficeRuntimeErrorCode = Schema.Literals([
   "uv_not_found",
   "libreoffice_not_found",
   "python_not_ready",
   "sandbox_unavailable",
+  "download_failed",
   "invalid_input",
   "path_out_of_bounds",
   "execution_failed",

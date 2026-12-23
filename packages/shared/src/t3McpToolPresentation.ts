@@ -94,6 +94,7 @@ export type T3McpToolSummaryAction =
   | "present-files"
   | "office-document-preview"
   | "office-document-check"
+  | "office-runtime-prepare"
   | "send-to-user"
   | "connector-list"
   | "connector-search"
@@ -488,6 +489,10 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   office_document_check: tool(
     ["Validate", "Validating", "Validated", "Office document"],
     "office-document-check",
+  ),
+  office_runtime_prepare: tool(
+    ["Prepare", "Preparing", "Prepared", "Office Python runtime"],
+    "office-runtime-prepare",
   ),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
   t3_connector_list: tool(["List", "Listing", "Listed", "MCP connectors"], "connector-list"),

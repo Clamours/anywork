@@ -105,10 +105,12 @@ on:
         default: true
         type: boolean
       # Whether desktop installers embed the pre-packaged Office Python runtime
-      # archive so offline Office features work out of the box without uv.
+      # archive inside Resources/. Public installers default to false and download
+      # the verified runtime on demand from R2 (assets.anywork.im/office-runtime);
+      # pass true for air-gapped or offline enterprise builds.
       bundle_office_runtime:
         required: false
-        default: true
+        default: false
         type: boolean
       # Whether desktop installers embed the MIT-licensed cua-driver binary so
       # Computer Use works out of the box without a separate install.

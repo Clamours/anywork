@@ -1,8 +1,12 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- SHA-256 fixture generation for manifest verification tests.
+import * as NodeCrypto from "node:crypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import {
   OFFICE_RUNTIME_PYTHON_INSTALL_SPECS,
   OFFICE_RUNTIME_PYTHON_PACKAGES,
+  OfficeRuntimeRemoteTarget,
+  officeRuntimeRemoteArchiveName,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -16,6 +20,7 @@ import {
   pruneOfficeRuntimeTree,
   resolveOfficeRuntimeTarget,
 } from "./build-office-runtime.ts";
+import { buildOfficeRuntimeManifest } from "./publish-office-runtime-manifest.ts";
 
 describe("build-office-runtime helpers", () => {
   it("resolves uv Python requests, pip platforms, and layout paths for all desktop targets", () => {
@@ -299,5 +304,61 @@ describe("build-office-runtime helpers", () => {
       const selected = yield* findInstalledPythonDirectory(installDir);
       expect(selected).toBe(realDir);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "verifies all 6 runtime archives, emits manifest.json and summary, and rejects corrupted sidecars",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-office-manifest-" });
+        const inputDir = path.join(tmp, "dist");
+        yield* fs.makeDirectory(inputDir, { recursive: true });
+
+        const digests = new Map<string, string>();
+        for (const target of OfficeRuntimeRemoteTarget.literals) {
+          const fileName = officeRuntimeRemoteArchiveName(target);
+          const payload = new TextEncoder().encode(`archive-${target}`);
+          const sha256 = NodeCrypto.createHash("sha256").update(payload).digest("hex");
+          digests.set(target, sha256);
+          yield* fs.writeFile(path.join(inputDir, fileName), payload);
+          yield* fs.writeFileString(path.join(inputDir, `${fileName}.sha256`), `${sha256}\n`);
+        }
+
+        const manifestPath = path.join(inputDir, "manifest.json");
+        const summaryPath = path.join(tmp, "summary.md");
+        const manifest = yield* buildOfficeRuntimeManifest({
+          inputDir,
+          version: "1.0.0",
+          outputPath: manifestPath,
+          publicBaseUrl: "https://assets.anywork.im/office-runtime",
+          summaryFile: summaryPath,
+        });
+
+        expect(manifest.version).toBe("1.0.0");
+        expect(Object.keys(manifest.targets).sort()).toEqual(
+          [...OfficeRuntimeRemoteTarget.literals].sort(),
+        );
+        expect(manifest.targets["darwin-arm64"]?.sha256).toBe(digests.get("darwin-arm64"));
+        const summary = yield* fs.readFileString(summaryPath);
+        expect(summary).toContain("OFFICE_RUNTIME_PINNED_SHA256");
+        expect(summary).toContain(digests.get("win32-x64")!);
+
+        // Tampering with one checksum sidecar must fail before publishing.
+        yield* fs.writeFileString(
+          path.join(inputDir, `${officeRuntimeRemoteArchiveName("linux-x64")}.sha256`),
+          `${"0".repeat(64)}\n`,
+        );
+        const mismatch = yield* Effect.flip(
+          buildOfficeRuntimeManifest({
+            inputDir,
+            version: "1.0.0",
+            outputPath: manifestPath,
+            publicBaseUrl: "https://assets.anywork.im/office-runtime",
+          }),
+        );
+        expect(mismatch.message).toContain("SHA-256 mismatch");
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

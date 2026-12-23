@@ -244,6 +244,8 @@
   "b852a31e31545ac7": "{count, plural, other {尝试渲染 {count} 个 Office 预览}}",
   "9c4d32acb834d16f": "{count, plural, other {已校验 {count} 个 Office 文档}}",
   "124c9fabe55367c4": "{count, plural, other {尝试校验 {count} 个 Office 文档}}",
+  "f4993733649cc2cd": "已准备 Office Python 运行时",
+  "95ba0b8810743c6b": "已尝试准备 Office Python 运行时",
   "898770cae17df8d2": "{count, plural, other {已发送 {count} 条消息}}",
   "e63f6b002f96e1e0": "{count, plural, other {尝试发送 {count} 条消息}}",
   "fad31ec7ecac436d": "{count, plural, other {已列出会话 {count} 次}}",

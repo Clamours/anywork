@@ -5,7 +5,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { officeEnvironment } from "~/state/office";
@@ -27,6 +27,10 @@ function formatCommandError(cause: unknown, fallback: string): string {
     }
   }
   return fallback;
+}
+
+function formatMegabytes(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function sandboxBackendMessage(backend: OfficeRuntimeSandboxBackend) {
@@ -217,9 +221,46 @@ export function OfficeRuntimeSettingsRow() {
   };
 
   const hasBundledRuntime = status?.python.bundledAvailable === true;
+  const hasRemoteRuntime = status?.python.remoteAvailable === true;
+  const hasPrebuiltRuntime = hasBundledRuntime || hasRemoteRuntime;
   const isServerProvisioning = status?.python.provisioning === true;
+  const downloadProgress = status?.python.downloadProgress ?? null;
+  const isPreparingRuntime = busyAction === "prepare" || isServerProvisioning;
   const needsUvInstall =
-    status != null && !status.python.ready && !hasBundledRuntime && !status.uv.available;
+    status != null && !status.python.ready && !hasPrebuiltRuntime && !status.uv.available;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls office runtime status on an interval only while a download/prepare operation is active
+  useEffect(() => {
+    if (!isPreparingRuntime || !primaryEnvironmentId) return;
+    const timer = window.setInterval(() => {
+      statusQuery.refresh();
+    }, 1_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [isPreparingRuntime, primaryEnvironmentId, statusQuery]);
+
+  const provisioningDescription =
+    downloadProgress?.stage === "downloading"
+      ? downloadProgress.totalBytes != null && downloadProgress.totalBytes > 0
+        ? resolve(
+            msg("Downloading the Office Python runtime ({downloaded} / {total})...", {
+              downloaded: formatMegabytes(downloadProgress.downloadedBytes),
+              total: formatMegabytes(downloadProgress.totalBytes),
+            }),
+          )
+        : resolve(
+            msg("Downloading the Office Python runtime ({downloaded})...", {
+              downloaded: formatMegabytes(downloadProgress.downloadedBytes),
+            }),
+          )
+      : downloadProgress?.stage === "verifying"
+        ? resolve(msg("Verifying the downloaded Office Python runtime..."))
+        : downloadProgress?.stage === "extracting"
+          ? resolve(msg("Extracting the Office Python runtime..."))
+          : hasBundledRuntime
+            ? resolve(msg("Preparing the built-in Office Python runtime in the background."))
+            : resolve(msg("Preparing the Office Python runtime..."));
 
   const runtimeDescription = statusQuery.error
     ? resolve(msg("Could not check offline Office runtime status."))
@@ -229,8 +270,8 @@ export function OfficeRuntimeSettingsRow() {
             "Manages an isolated uv Python environment (OOXML, openpyxl, pypdfium2) and detects LibreOffice for offline previews and formula checks.",
           ),
         )
-      : isServerProvisioning && !status.python.ready
-        ? resolve(msg("Preparing the built-in Office Python runtime in the background."))
+      : isPreparingRuntime && !status.python.ready
+        ? provisioningDescription
         : status.overallState === "ready"
           ? resolve(
               msg(
@@ -247,17 +288,23 @@ export function OfficeRuntimeSettingsRow() {
               ? resolve(
                   msg("Built-in Office Python runtime is ready to unpack without installing uv."),
                 )
-              : !status.uv.available
+              : hasRemoteRuntime
                 ? resolve(
                     msg(
-                      "Install uv to provision the isolated Office Python runtime without touching system Python.",
+                      "Office Python runtime downloads on demand (~65 MB) on first use without installing uv.",
                     ),
                   )
-                : resolve(
-                    msg(
-                      "uv is detected. Set up the isolated Office Python runtime to enable OOXML tools, formula auditing, and visual previews.",
-                    ),
-                  );
+                : !status.uv.available
+                  ? resolve(
+                      msg(
+                        "Install uv to provision the isolated Office Python runtime without touching system Python.",
+                      ),
+                    )
+                  : resolve(
+                      msg(
+                        "uv is detected. Set up the isolated Office Python runtime to enable OOXML tools, formula auditing, and visual previews.",
+                      ),
+                    );
 
   const missingRuntimeCommand =
     status == null
@@ -362,7 +409,7 @@ export function OfficeRuntimeSettingsRow() {
                   busy ||
                   isServerProvisioning ||
                   !primaryEnvironmentId ||
-                  (!hasBundledRuntime && status?.uv.available === false)
+                  (!hasPrebuiltRuntime && status?.uv.available === false)
                 }
                 onClick={() => void handlePrepare()}
               >

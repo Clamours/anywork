@@ -924,6 +924,12 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "office-runtime-prepare": {
+      label = done
+        ? resolve(msg("Prepared Office Python runtime"))
+        : resolve(msg("Tried to prepare Office Python runtime"));
+      break;
+    }
     case "send-to-user": {
       const count = selected.length;
       label = done

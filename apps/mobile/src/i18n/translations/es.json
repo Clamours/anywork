@@ -244,6 +244,8 @@
   "b852a31e31545ac7": "{count, plural, one {Intentó renderizar {count} vista previa de Office} other {Intentó renderizar {count} vistas previas de Office}}",
   "9c4d32acb834d16f": "{count, plural, one {Validó {count} documento de Office} other {Validó {count} documentos de Office}}",
   "124c9fabe55367c4": "{count, plural, one {Intentó validar {count} documento de Office} other {Intentó validar {count} documentos de Office}}",
+  "f4993733649cc2cd": "Entorno de Python para Office preparado",
+  "95ba0b8810743c6b": "Intentó preparar el entorno de Python para Office",
   "898770cae17df8d2": "{count, plural, one {Envió {count} mensaje} other {Envió {count} mensajes}}",
   "e63f6b002f96e1e0": "{count, plural, one {Intentó enviar {count} mensaje} other {Intentó enviar {count} mensajes}}",
   "fad31ec7ecac436d": "{count, plural, one {Listó hilos {count} vez} other {Listó hilos {count} veces}}",

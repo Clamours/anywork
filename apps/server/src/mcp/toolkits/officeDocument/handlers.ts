@@ -1,6 +1,7 @@
 import {
   OFFICE_DOCUMENT_CHECK_TOOL_NAME,
   OFFICE_DOCUMENT_PREVIEW_TOOL_NAME,
+  OFFICE_RUNTIME_PREPARE_TOOL_NAME,
   type OfficeRuntimeError,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts";
@@ -99,6 +100,26 @@ const handlers = {
             : {}),
         })
         .pipe(Effect.mapError(mapOfficeRuntimeFailure));
+    }),
+  ),
+  [OFFICE_RUNTIME_PREPARE_TOOL_NAME]: McpToolAccess.readsAsCaller((input) =>
+    Effect.gen(function* () {
+      const officeRuntime = yield* OfficeRuntimeService.OfficeRuntimeService;
+      const status = yield* officeRuntime
+        .prepare({
+          installSkills: false,
+          ...(input.force !== undefined ? { force: input.force } : {}),
+        })
+        .pipe(Effect.mapError(mapOfficeRuntimeFailure));
+      return {
+        ready: status.python.ready,
+        source: status.python.source,
+        pythonPath: status.python.pythonPath,
+        pythonVersion: status.python.version,
+        scriptsDir: status.scriptsDir,
+        sofficePath: status.libreOffice.executablePath,
+        skillsInstalled: status.skills.installed,
+      };
     }),
   ),
 } satisfies McpToolAccess.Handlers<typeof OfficeDocumentToolkit.tools>;

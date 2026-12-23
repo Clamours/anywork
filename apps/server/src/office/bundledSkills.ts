@@ -1,6 +1,7 @@
 import {
   OFFICE_DOCUMENT_CHECK_TOOL_NAME,
   OFFICE_DOCUMENT_PREVIEW_TOOL_NAME,
+  OFFICE_RUNTIME_PREPARE_TOOL_NAME,
 } from "@t3tools/contracts";
 import { PRESENT_FILES_TOOL_NAME } from "@t3tools/shared/deliverables";
 import {
@@ -32,8 +33,8 @@ export interface BundledOfficeSkillRuntimeHints {
 
 function runtimeCommandSection(hints: BundledOfficeSkillRuntimeHints): string {
   const pythonRef = hints.pythonPath
-    ? `\`"$ANYWORK_OFFICE_PYTHON"\` (fallback path if unset: \`"${hints.pythonPath}"\`)`
-    : '`"$ANYWORK_OFFICE_PYTHON"` (set up under **Settings -> Office** if not provisioned yet)';
+    ? `\`"$ANYWORK_OFFICE_PYTHON"\` (fallback path if unset: \`"${hints.pythonPath}"\`; if missing, call MCP \`${OFFICE_RUNTIME_PREPARE_TOOL_NAME}\`)`
+    : `\`"$ANYWORK_OFFICE_PYTHON"\` (first use: if unset, call MCP \`${OFFICE_RUNTIME_PREPARE_TOOL_NAME}\` first; it downloads AnyWork's prebuilt Office Python runtime on demand and returns \`pythonPath\` to use in this turn)`;
   const ooxmlRef = `\`"$ANYWORK_OFFICE_SCRIPTS_DIR/${OOXML_TOOL_SCRIPT_NAME}"\` (fallback: \`"${hints.scriptsDir}/${OOXML_TOOL_SCRIPT_NAME}"\`)`;
   const renderRef = `\`"$ANYWORK_OFFICE_SCRIPTS_DIR/${RENDER_PREVIEW_SCRIPT_NAME}"\` (fallback: \`"${hints.scriptsDir}/${RENDER_PREVIEW_SCRIPT_NAME}"\`)`;
   const sofficeNote = hints.sofficePath

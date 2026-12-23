@@ -1,8 +1,10 @@
 import {
   OFFICE_DOCUMENT_CHECK_TOOL_NAME,
   OFFICE_DOCUMENT_PREVIEW_TOOL_NAME,
+  OFFICE_RUNTIME_PREPARE_TOOL_NAME,
   OfficeDocumentCheckResult,
   OfficeDocumentPreviewResult,
+  OfficeRuntimePrepareToolResult,
   OrchestratorMcpFailure,
 } from "@t3tools/contracts";
 import * as FileSystem from "effect/FileSystem";
@@ -89,7 +91,31 @@ const OfficeDocumentCheckTool = Tool.make(OFFICE_DOCUMENT_CHECK_TOOL_NAME, {
   .annotate(Tool.OpenWorld, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const OfficeRuntimePrepareTool = Tool.make(OFFICE_RUNTIME_PREPARE_TOOL_NAME, {
+  description:
+    "Download and prepare AnyWork's isolated Office Python runtime on demand, returning pythonPath, scriptsDir, and sofficePath. Call before shell Office scripts when $ANYWORK_OFFICE_PYTHON is unset.",
+  parameters: Schema.Struct({
+    force: Schema.optional(Schema.Boolean).annotate({
+      description: "Force re-downloading or repairing the runtime even if already ready.",
+    }),
+  }),
+  success: OfficeRuntimePrepareToolResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    OfficeRuntimeService.OfficeRuntimeService,
+  ],
+})
+  .annotate(Tool.Title, "Prepare Office Python runtime")
+  .annotate(Tool.Readonly, false)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const OfficeDocumentToolkit = Toolkit.make(
   OfficeDocumentPreviewTool,
   OfficeDocumentCheckTool,
+  OfficeRuntimePrepareTool,
 );

@@ -244,6 +244,8 @@
   "b852a31e31545ac7": "{count, plural, one {Försökte rendera {count} Office-förhandsvisning} other {Försökte rendera {count} Office-förhandsvisningar}}",
   "9c4d32acb834d16f": "{count, plural, one {Validerade {count} Office-dokument} other {Validerade {count} Office-dokument}}",
   "124c9fabe55367c4": "{count, plural, one {Försökte validera {count} Office-dokument} other {Försökte validera {count} Office-dokument}}",
+  "f4993733649cc2cd": "Förberedde Python-körmiljön för Office",
+  "95ba0b8810743c6b": "Försökte förbereda Python-körmiljön för Office",
   "898770cae17df8d2": "{count, plural, one {Skickade {count} meddelande} other {Skickade {count} meddelanden}}",
   "e63f6b002f96e1e0": "{count, plural, one {Försökte skicka {count} meddelande} other {Försökte skicka {count} meddelanden}}",
   "fad31ec7ecac436d": "{count, plural, one {Listade trådar {count} gång} other {Listade trådar {count} gånger}}",

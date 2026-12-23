@@ -244,6 +244,8 @@
   "b852a31e31545ac7": "{count, plural, one {Versucht, {count} Office-Vorschau zu rendern} other {Versucht, {count} Office-Vorschauen zu rendern}}",
   "9c4d32acb834d16f": "{count, plural, one {{count} Office-Dokument geprüft} other {{count} Office-Dokumente geprüft}}",
   "124c9fabe55367c4": "{count, plural, one {Versucht, {count} Office-Dokument zu prüfen} other {Versucht, {count} Office-Dokumente zu prüfen}}",
+  "f4993733649cc2cd": "Office-Python-Laufzeit vorbereitet",
+  "95ba0b8810743c6b": "Versucht, die Office-Python-Laufzeit vorzubereiten",
   "898770cae17df8d2": "{count, plural, one {{count} Nachricht gesendet} other {{count} Nachrichten gesendet}}",
   "e63f6b002f96e1e0": "{count, plural, one {Versucht, {count} Nachricht zu senden} other {Versucht, {count} Nachrichten zu senden}}",
   "fad31ec7ecac436d": "{count, plural, one {Threads {count}-mal aufgelistet} other {Threads {count}-mal aufgelistet}}",

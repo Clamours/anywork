@@ -1,0 +1,343 @@
+name: Publish Office Python Runtime to R2
+
+# Builds all 6 prebuilt Office Python runtime archives (macOS/Linux/Windows x arm64/x64),
+# signs macOS Mach-O binaries with Developer ID Application when CSC_LINK is configured,
+# verifies SHA-256 digests, generates manifest.json, and uploads everything to Cloudflare R2
+# under `office-runtime/<version>/`.
+#
+# Required repository secrets (either credential pair works):
+#   Option A (R2 S3 API - recommended):
+#     - CLOUDFLARE_ACCOUNT_ID
+#     - CLOUDFLARE_R2_ACCESS_KEY_ID
+#     - CLOUDFLARE_R2_SECRET_ACCESS_KEY
+#   Option B (Cloudflare API Token with R2 Write permission):
+#     - CLOUDFLARE_ACCOUNT_ID
+#     - CLOUDFLARE_API_TOKEN
+#
+# Optional repository variables:
+#   - OFFICE_RUNTIME_R2_BUCKET (default: anywork-assets)
+#   - OFFICE_RUNTIME_PUBLIC_BASE_URL (default: https://assets.anywork.im/office-runtime)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version path segment (defaults to OFFICE_RUNTIME_RELEASE_VERSION in packages/contracts/src/officeRuntime.ts)"
+        required: false
+        default: ""
+        type: string
+      r2_bucket:
+        description: "Cloudflare R2 bucket name (defaults to vars.OFFICE_RUNTIME_R2_BUCKET or anywork-assets)"
+        required: false
+        default: ""
+        type: string
+      public_base_url:
+        description: "Public base URL for verification links (defaults to vars.OFFICE_RUNTIME_PUBLIC_BASE_URL or https://assets.anywork.im/office-runtime)"
+        required: false
+        default: ""
+        type: string
+      dry_run:
+        description: "Build and verify all 6 targets without uploading to R2"
+        required: false
+        default: false
+        type: boolean
+  push:
+    branches:
+      - main
+    paths:
+      - scripts/build-office-runtime.ts
+      - packages/contracts/src/officeRuntime.ts
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-office-runtime-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve_config:
+    name: Resolve publish configuration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.config.outputs.version }}
+      r2_bucket: ${{ steps.config.outputs.r2_bucket }}
+      public_base_url: ${{ steps.config.outputs.public_base_url }}
+      dry_run: ${{ steps.config.outputs.dry_run }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - id: config
+        name: Resolve version and R2 destination
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_R2_BUCKET: ${{ inputs.r2_bucket }}
+          INPUT_PUBLIC_BASE_URL: ${{ inputs.public_base_url }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          VAR_R2_BUCKET: ${{ vars.OFFICE_RUNTIME_R2_BUCKET }}
+          VAR_PUBLIC_BASE_URL: ${{ vars.OFFICE_RUNTIME_PUBLIC_BASE_URL }}
+        run: |
+          set -euo pipefail
+          version="$INPUT_VERSION"
+          if [[ -z "$version" ]]; then
+            version="$(node -e '
+              const fs = require("node:fs");
+              const src = fs.readFileSync("packages/contracts/src/officeRuntime.ts", "utf8");
+              const m = src.match(/OFFICE_RUNTIME_RELEASE_VERSION\s*=\s*"([^"]+)"/);
+              if (!m) process.exit(1);
+              process.stdout.write(m[1]);
+            ')"
+          fi
+          if [[ ! "$version" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "Invalid version segment: '$version'" >&2
+            exit 1
+          fi
+
+          r2_bucket="${INPUT_R2_BUCKET:-${VAR_R2_BUCKET:-anywork-assets}}"
+          public_base_url="${INPUT_PUBLIC_BASE_URL:-${VAR_PUBLIC_BASE_URL:-https://assets.anywork.im/office-runtime}}"
+          public_base_url="${public_base_url%/}"
+          dry_run="${INPUT_DRY_RUN:-false}"
+
+          {
+            echo "version=$version"
+            echo "r2_bucket=$r2_bucket"
+            echo "public_base_url=$public_base_url"
+            echo "dry_run=$dry_run"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: [resolve_config]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            runner: macos-15
+            platform: mac
+            arch: arm64
+          - target: darwin-x64
+            runner: macos-15
+            platform: mac
+            arch: x64
+          - target: linux-x64
+            runner: ubuntu-24.04
+            platform: linux
+            arch: x64
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+            platform: linux
+            arch: arm64
+          - target: win32-x64
+            runner: ubuntu-24.04
+            platform: win
+            arch: x64
+          - target: win32-arm64
+            runner: ubuntu-24.04
+            platform: win
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/contracts... --filter=@t3tools/scripts...
+
+      - name: Import macOS signing certificate
+        if: matrix.platform == 'mac'
+        shell: bash
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$CSC_LINK" || -z "$CSC_KEY_PASSWORD" ]]; then
+            echo "macOS signing disabled (missing CSC_LINK); Office Python runtime will not be Developer ID signed."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/office-runtime-signing.keychain-db"
+          keychain_password="$(openssl rand -hex 16)"
+          cert_path="$RUNNER_TEMP/office-runtime-signing.p12"
+          printf '%s' "$CSC_LINK" | base64 --decode > "$cert_path"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$cert_path" -k "$keychain" -P "$CSC_KEY_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$keychain" | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -n 1)"
+          if [[ -z "$identity" ]]; then
+            echo "No Developer ID Application identity found in CSC_LINK." >&2
+            exit 1
+          fi
+          echo "::add-mask::$keychain_password"
+          echo "ANYWORK_MAC_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "macOS Developer ID signing enabled for Office Python runtime."
+
+      - name: Ensure uv
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v uv >/dev/null 2>&1; then
+            curl -LsSf --retry 3 https://astral.sh/uv/install.sh | sh
+          fi
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build Office Python runtime (${{ matrix.target }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/build-office-runtime.ts \
+            --platform "${{ matrix.platform }}" \
+            --arch "${{ matrix.arch }}" \
+            --output "dist-office-runtime/office-runtime-${{ matrix.target }}.tar.gz" \
+            --verbose
+
+      - name: Upload target artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: office-runtime-${{ matrix.target }}
+          path: |
+            dist-office-runtime/office-runtime-${{ matrix.target }}.tar.gz
+            dist-office-runtime/office-runtime-${{ matrix.target }}.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Verify & publish to Cloudflare R2
+    needs: [resolve_config, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=@t3tools/contracts... --filter=@t3tools/scripts...
+
+      - name: Download all 6 runtime artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: office-runtime-*
+          merge-multiple: true
+          path: dist-office-runtime
+
+      - name: Verify checksums and build manifest.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/publish-office-runtime-manifest.ts \
+            --input-dir dist-office-runtime \
+            --version "${{ needs.resolve_config.outputs.version }}" \
+            --public-base-url "${{ needs.resolve_config.outputs.public_base_url }}" \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload verified bundle artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: office-runtime-bundle-${{ needs.resolve_config.outputs.version }}
+          path: dist-office-runtime
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload 6-platform archives and manifest to Cloudflare R2
+        if: needs.resolve_config.outputs.dry_run != 'true'
+        shell: bash
+        env:
+          R2_BUCKET: ${{ needs.resolve_config.outputs.r2_bucket }}
+          VERSION: ${{ needs.resolve_config.outputs.version }}
+          PUBLIC_BASE_URL: ${{ needs.resolve_config.outputs.public_base_url }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          set -euo pipefail
+
+          use_s3="false"
+          use_wrangler="false"
+          if [[ -n "$CLOUDFLARE_ACCOUNT_ID" && -n "$AWS_ACCESS_KEY_ID" && -n "$AWS_SECRET_ACCESS_KEY" ]]; then
+            use_s3="true"
+          elif [[ -n "$CLOUDFLARE_ACCOUNT_ID" && -n "$CLOUDFLARE_API_TOKEN" ]]; then
+            use_wrangler="true"
+          else
+            if [[ "${{ github.event_name }}" == "push" ]]; then
+              echo "::warning::Skipping R2 upload on push because Cloudflare R2 secrets are not configured yet."
+              exit 0
+            fi
+            echo "Missing Cloudflare R2 credentials. Configure CLOUDFLARE_ACCOUNT_ID with either (CLOUDFLARE_R2_ACCESS_KEY_ID + CLOUDFLARE_R2_SECRET_ACCESS_KEY) or CLOUDFLARE_API_TOKEN." >&2
+            exit 1
+          fi
+
+          endpoint="https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com"
+          prefix="office-runtime/${VERSION}"
+
+          upload_object() {
+            local local_file="$1"
+            local object_key="$2"
+            local content_type="$3"
+            local cache_control="$4"
+
+            echo "Uploading ${object_key} -> r2://${R2_BUCKET}/${object_key}"
+            if [[ "$use_s3" == "true" ]]; then
+              aws s3 cp "$local_file" "s3://${R2_BUCKET}/${object_key}" \
+                --endpoint-url "$endpoint" \
+                --content-type "$content_type" \
+                --cache-control "$cache_control" \
+                --only-show-errors
+            else
+              vp dlx wrangler@4 r2 object put "${R2_BUCKET}/${object_key}" \
+                --file "$local_file" \
+                --content-type "$content_type" \
+                --cache-control "$cache_control" \
+                --remote
+            fi
+          }
+
+          # Upload archives first, then .sha256 sidecars, then manifest.json last so clients never
+          # observe a manifest pointing at an archive that has not finished uploading.
+          for archive in dist-office-runtime/office-runtime-*.tar.gz; do
+            name="$(basename "$archive")"
+            upload_object "$archive" "${prefix}/${name}" "application/gzip" "public, max-age=31536000, immutable"
+          done
+
+          for checksum in dist-office-runtime/office-runtime-*.tar.gz.sha256; do
+            name="$(basename "$checksum")"
+            upload_object "$checksum" "${prefix}/${name}" "text/plain; charset=utf-8" "public, max-age=31536000, immutable"
+          done
+
+          upload_object "dist-office-runtime/manifest.json" "${prefix}/manifest.json" "application/json; charset=utf-8" "public, max-age=300"
+
+          echo "Verifying public R2 URLs under ${PUBLIC_BASE_URL}/${VERSION}/..."
+          curl -fsSI --retry 3 "${PUBLIC_BASE_URL}/${VERSION}/manifest.json" >/dev/null
+          for archive in dist-office-runtime/office-runtime-*.tar.gz; do
+            name="$(basename "$archive")"
+            curl -fsSI --retry 3 "${PUBLIC_BASE_URL}/${VERSION}/${name}" >/dev/null
+            curl -fsSI --retry 3 "${PUBLIC_BASE_URL}/${VERSION}/${name}.sha256" >/dev/null
+          done
+          echo "All 6 targets and manifest.json are live on R2."

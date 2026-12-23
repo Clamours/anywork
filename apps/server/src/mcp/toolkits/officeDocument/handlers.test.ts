@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   OFFICE_DOCUMENT_CHECK_TOOL_NAME,
   OFFICE_DOCUMENT_PREVIEW_TOOL_NAME,
+  OFFICE_RUNTIME_PREPARE_TOOL_NAME,
   OfficeRuntimeError,
   ProjectId,
   ProviderInstanceId,
@@ -193,6 +194,99 @@ it.effect(
         result: {
           code: "orchestration_error",
           message: "Could not find uv. Install hint: brew install uv",
+        },
+      });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "office_runtime_prepare triggers on-demand Office runtime provisioning and returns pythonPath and scriptsDir",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const workspace = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "t3-office-prep-mcp-" }),
+      );
+      const calls: Array<{ readonly installSkills: boolean | undefined }> = [];
+
+      const outcome = yield* Effect.gen(function* () {
+        const toolkit = yield* OfficeDocumentToolkit;
+        const result = yield* toolkit.handle(OFFICE_RUNTIME_PREPARE_TOOL_NAME, {});
+        return Stream.isStream(result)
+          ? Option.getOrThrow(yield* Stream.run(result, Sink.last()))
+          : result;
+      }).pipe(
+        Effect.provide(
+          makeLayer(workspace, {
+            prepare: (input) => {
+              calls.push({ installSkills: input?.installSkills });
+              return Effect.succeed({
+                overallState: "partial",
+                platform: "darwin",
+                runtimeDir: "/home/user/.t3/runtimes/office",
+                scriptsDir: "/home/user/.t3/runtimes/office/scripts",
+                uv: {
+                  available: false,
+                  executablePath: null,
+                  version: null,
+                  installHint: "brew install uv",
+                },
+                python: {
+                  ready: true,
+                  source: "remote",
+                  bundledAvailable: false,
+                  remoteAvailable: true,
+                  provisioning: false,
+                  downloadProgress: null,
+                  venvDir: "/home/user/.t3/runtimes/office/bundles/abc123",
+                  pythonPath: "/home/user/.t3/runtimes/office/bundles/abc123/bin/python3",
+                  version: "Python 3.12.14",
+                  installedPackages: ["lxml"],
+                  missingPackages: [],
+                  error: null,
+                },
+                libreOffice: {
+                  available: false,
+                  executablePath: null,
+                  version: null,
+                  installHint: "brew install --cask libreoffice",
+                },
+                skills: {
+                  installed: true,
+                  slugs: ["office-pptx", "office-docx", "office-xlsx", "office-pdf"],
+                  projectedPaths: [],
+                  skippedUserOwned: [],
+                },
+                sandbox: {
+                  available: true,
+                  backend: "seatbelt",
+                  policyMode: "auto",
+                  enforcing: true,
+                  executablePath: "/usr/bin/sandbox-exec",
+                  windowsMode: null,
+                  readOnlyRoots: [],
+                  deniedReadPaths: [],
+                  unavailableReason: null,
+                  installHint: null,
+                },
+                updatedAt: "2026-12-23T00:00:00.000Z",
+              });
+            },
+          }),
+        ),
+      );
+
+      expect(calls).toEqual([{ installSkills: false }]);
+      expect(outcome).toMatchObject({
+        isFailure: false,
+        result: {
+          ready: true,
+          source: "remote",
+          pythonPath: "/home/user/.t3/runtimes/office/bundles/abc123/bin/python3",
+          pythonVersion: "Python 3.12.14",
+          scriptsDir: "/home/user/.t3/runtimes/office/scripts",
+          sofficePath: null,
+          skillsInstalled: true,
         },
       });
     }).pipe(Effect.provide(NodeServices.layer)),

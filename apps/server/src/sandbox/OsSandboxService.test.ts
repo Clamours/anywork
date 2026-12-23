@@ -10,6 +10,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
+import { HttpClient, HttpClientError } from "effect/http";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
@@ -410,7 +411,23 @@ describe("OsSandboxService policy modes and OfficeRuntimeService integration", (
           personalProjectionRoots: [],
           uvCandidates: [],
           libreOfficeCandidates: [],
+          remoteBaseUrl: null,
         }).pipe(
+          Layer.provide(
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make((request) =>
+                Effect.fail(
+                  new HttpClientError.HttpClientError({
+                    reason: new HttpClientError.TransportError({
+                      request,
+                      cause: new Error("offline test"),
+                    }),
+                  }),
+                ),
+              ),
+            ),
+          ),
           Layer.provide(mockSandbox),
           Layer.provide(ServerConfig.layerTest(workspace, baseDir)),
         );

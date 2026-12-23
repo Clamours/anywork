@@ -244,6 +244,8 @@
   "b852a31e31545ac7": "{count, plural, other {{count} 件の Office プレビュー生成を試みました}}",
   "9c4d32acb834d16f": "{count, plural, other {{count} 件の Office ドキュメントを検証しました}}",
   "124c9fabe55367c4": "{count, plural, other {{count} 件の Office ドキュメントの検証を試みました}}",
+  "f4993733649cc2cd": "Office Python ランタイムを準備しました",
+  "95ba0b8810743c6b": "Office Python ランタイムの準備を試みました",
   "898770cae17df8d2": "{count, plural, other {{count} 件のメッセージを送信しました}}",
   "e63f6b002f96e1e0": "{count, plural, other {{count} 件のメッセージを送信しようとしました}}",
   "fad31ec7ecac436d": "{count, plural, other {スレッドを {count} 回一覧表示しました}}",

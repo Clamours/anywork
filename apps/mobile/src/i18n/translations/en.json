@@ -244,6 +244,8 @@
   "b852a31e31545ac7": "{count, plural, one {Tried to render {count} Office preview} other {Tried to render {count} Office previews}}",
   "9c4d32acb834d16f": "{count, plural, one {Validated {count} Office document} other {Validated {count} Office documents}}",
   "124c9fabe55367c4": "{count, plural, one {Tried to validate {count} Office document} other {Tried to validate {count} Office documents}}",
+  "f4993733649cc2cd": "Prepared Office Python runtime",
+  "95ba0b8810743c6b": "Tried to prepare Office Python runtime",
   "898770cae17df8d2": "{count, plural, one {Sent {count} message} other {Sent {count} messages}}",
   "e63f6b002f96e1e0": "{count, plural, one {Tried to send {count} message} other {Tried to send {count} messages}}",
   "fad31ec7ecac436d": "{count, plural, one {Listed threads {count} time} other {Listed threads {count} times}}",

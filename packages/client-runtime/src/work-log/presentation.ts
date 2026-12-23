@@ -695,6 +695,7 @@ function summaryActionPriority(action: ToolGroupAction | T3McpToolSummaryAction)
     case "present-files":
     case "office-document-preview":
     case "office-document-check":
+    case "office-runtime-prepare":
       return 0;
     case "other":
     case "update":

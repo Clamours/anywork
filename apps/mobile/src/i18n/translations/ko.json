@@ -244,6 +244,8 @@
   "b852a31e31545ac7": "{count, plural, other {Office 미리보기 {count}개 렌더링을 시도함}}",
   "9c4d32acb834d16f": "{count, plural, other {Office 문서 {count}개를 검증함}}",
   "124c9fabe55367c4": "{count, plural, other {Office 문서 {count}개 검증을 시도함}}",
+  "f4993733649cc2cd": "Office Python 런타임 준비 완료",
+  "95ba0b8810743c6b": "Office Python 런타임 준비 시도",
   "898770cae17df8d2": "{count, plural, other {메시지 {count}개를 보냄}}",
   "e63f6b002f96e1e0": "{count, plural, other {메시지 {count}개 보내기 시도함}}",
   "fad31ec7ecac436d": "{count, plural, other {스레드 목록 {count}회 조회함}}",

@@ -2,15 +2,23 @@
 import * as NodeCrypto from "node:crypto";
 import {
   OFFICE_RUNTIME_ARCHIVE_TOP_DIR,
+  OFFICE_RUNTIME_PINNED_SHA256,
   OFFICE_RUNTIME_PYTHON_INSTALL_SPECS,
+  OFFICE_RUNTIME_RELEASE_VERSION,
+  OFFICE_RUNTIME_REMOTE_BASE_URL,
   type OfficeDocumentCheckResult,
   type OfficeDocumentPreviewResult,
+  type OfficeRuntimeDownloadProgress,
   OfficeRuntimeError,
   type OfficeRuntimePlatform,
   type OfficeRuntimePrepareInput,
   OfficeRuntimePythonSource,
+  type OfficeRuntimeRemoteTarget,
   type OfficeRuntimeSetupSandboxInput,
   type OfficeRuntimeStatusResult,
+  officeRuntimeRemoteArchiveHashUrl,
+  officeRuntimeRemoteArchiveUrl,
+  resolveOfficeRuntimeRemoteTarget,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -28,6 +36,7 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import { HttpClient, HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
@@ -57,10 +66,15 @@ const ANYWORK_OFFICE_SOFFICE_ENV = "ANYWORK_OFFICE_SOFFICE";
 export const ANYWORK_UV_PATH_ENV = "ANYWORK_UV_PATH";
 export const ANYWORK_LIBREOFFICE_PATH_ENV = "ANYWORK_LIBREOFFICE_PATH";
 const ANYWORK_OFFICE_RUNTIME_ARCHIVE_ENV = "ANYWORK_OFFICE_RUNTIME_ARCHIVE";
+const ANYWORK_OFFICE_RUNTIME_BASE_URL_ENV = "ANYWORK_OFFICE_RUNTIME_BASE_URL";
 
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
+const DISABLED_REMOTE_VALUES = new Set(["", "off", "false", "0", "none", "disabled"]);
+const MAX_REMOTE_ARCHIVE_BYTES = 512 * 1024 * 1024;
+const PROGRESS_UPDATE_INTERVAL_BYTES = 256 * 1024;
 
 const PROBE_TIMEOUT = Duration.seconds(8);
+const REMOTE_HASH_TIMEOUT = Duration.seconds(30);
 const PREPARE_TIMEOUT = Duration.minutes(5);
 const EXECUTION_TIMEOUT = Duration.seconds(90);
 
@@ -86,6 +100,7 @@ const StoredRuntimeManifest = Schema.Struct({
   version: Schema.Literal(1),
   source: Schema.optional(OfficeRuntimePythonSource),
   bundleSha256: Schema.optional(Schema.NullOr(Schema.String)),
+  remoteVersion: Schema.optional(Schema.NullOr(Schema.String)),
   pythonDir: Schema.optional(Schema.String),
   pythonRelPath: Schema.optional(Schema.String),
   scriptsVersion: Schema.String,
@@ -97,6 +112,7 @@ type StoredRuntimeManifest = typeof StoredRuntimeManifest.Type;
 
 const decodeManifest = Schema.decodeUnknownOption(fromJsonStringPretty(StoredRuntimeManifest));
 const encodeManifest = Schema.encodeSync(fromJsonStringPretty(StoredRuntimeManifest));
+const isOfficeRuntimeError = Schema.is(OfficeRuntimeError);
 
 const RenderScriptOutput = Schema.Struct({
   input: Schema.String,
@@ -148,6 +164,43 @@ const decodeRecalcOutput = Schema.decodeUnknownOption(Schema.fromJsonString(Reca
 function normalizeRuntimePlatform(raw: NodeJS.Platform): OfficeRuntimePlatform {
   if (raw === "darwin" || raw === "win32" || raw === "linux") return raw;
   return "other";
+}
+
+export function parseSha256Digest(raw: string): string | null {
+  // Accept either bare `<64-hex>` or standard `sha256sum` `<64-hex>  <filename>` format.
+  const token = raw.trim().split(/\s+/)[0]?.toLowerCase() ?? null;
+  return token !== null && SHA256_HEX_PATTERN.test(token) ? token : null;
+}
+
+export function normalizeRemoteBaseUrl(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null;
+  const trimmed = raw.trim();
+  if (DISABLED_REMOTE_VALUES.has(trimmed.toLowerCase())) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const isLocalHttp =
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "127.0.0.1" ||
+        parsed.hostname === "localhost" ||
+        parsed.hostname === "::1" ||
+        parsed.hostname === "[::1]");
+    if (parsed.protocol !== "https:" && !isLocalHttp) {
+      return null;
+    }
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
+function isRetryableHttpFailure(cause: unknown): boolean {
+  if (!HttpClientError.isHttpClientError(cause)) return false;
+  if (cause.reason._tag === "TransportError") return true;
+  if (cause.reason._tag === "StatusCodeError") {
+    const status = cause.response?.status ?? 0;
+    return status === 408 || status === 429 || status >= 500;
+  }
+  return false;
 }
 
 function uvInstallHintForPlatform(platform: OfficeRuntimePlatform): string {
@@ -350,6 +403,16 @@ export interface OfficeRuntimeOptions {
   readonly libreOfficeCandidates?: ReadonlyArray<string>;
   /** Override bundled Office runtime archive path (`null` disables bundled archive discovery). */
   readonly bundledArchivePath?: string | null | undefined;
+  /** Override remote R2 base URL (`null` disables remote runtime downloads). */
+  readonly remoteBaseUrl?: string | null | undefined;
+  /** Override remote Office runtime release version segment. */
+  readonly remoteVersion?: string | undefined;
+  /** Override compile-time pinned SHA-256 digests keyed by remote target. */
+  readonly pinnedSha256ByTarget?: Readonly<Partial<Record<OfficeRuntimeRemoteTarget, string>>>;
+  /** Override retry attempts for transient remote download failures (default 2). */
+  readonly remoteRetryAttempts?: number | undefined;
+  /** Override delay between remote download retries (default 1 second). */
+  readonly remoteRetryDelay?: Duration.Input | undefined;
 }
 
 export interface RenderOfficeDocumentPreviewInput {
@@ -396,11 +459,13 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const rawPlatform = yield* HostProcess.Platform;
+  const rawArch = yield* HostProcess.Architecture;
   const hostHome = yield* HostProcess.HomeDirectory;
   const hostEnv = yield* HostProcess.Environment;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const clock = yield* Clock.Clock;
   const osSandbox = yield* OsSandboxService.OsSandboxService;
+  const httpClient = yield* HttpClient.HttpClient;
 
   const platform = normalizeRuntimePlatform(rawPlatform);
   const runtimeDir = path.join(serverConfig.baseDir, "runtimes", "office");
@@ -412,14 +477,23 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
   const venvPython = managedVenvPythonPath(venvDir, platform, path);
   const manifestPath = path.join(runtimeDir, "runtime-manifest.json");
   const bundledSkillsStagingDir = path.join(serverConfig.stateDir, "office-skills");
+  const skillsRemovedMarkerPath = path.join(serverConfig.stateDir, "office-skills.removed");
 
   const personalProjectionRoots: ReadonlyArray<string> = options.personalProjectionRoots ?? [
     path.join(hostHome, ".claude", "skills"),
     path.join(hostHome, ".agents", "skills"),
   ];
 
+  const remoteRetryAttempts = Math.max(0, options.remoteRetryAttempts ?? 2);
+  const remoteRetryDelay = Duration.fromInputUnsafe(
+    options.remoteRetryDelay ?? Duration.seconds(1),
+  );
+
   const prepareSemaphore = yield* Semaphore.make(1);
   const provisioningRef = yield* Ref.make(false);
+  const downloadProgressRef = yield* Ref.make<OfficeRuntimeDownloadProgress | null>(null);
+  const setDownloadProgress = (progress: OfficeRuntimeDownloadProgress | null) =>
+    Ref.set(downloadProgressRef, progress);
 
   const provideFsEnv = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem | Path.Path>) =>
     effect.pipe(
@@ -646,10 +720,7 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
             .readFileString(sidecarHashPath)
             .pipe(Effect.orElseSucceed(() => undefined))
         : undefined;
-      // Accept either bare `<64-hex>` or standard `sha256sum` `<64-hex>  <filename>` format.
-      const sidecarToken = sidecarRaw?.trim().split(/\s+/)[0]?.toLowerCase() ?? null;
-      const sidecarSha256 =
-        sidecarToken !== null && SHA256_HEX_PATTERN.test(sidecarToken) ? sidecarToken : null;
+      const sidecarSha256 = sidecarRaw !== undefined ? parseSha256Digest(sidecarRaw) : null;
 
       return {
         archivePath: candidate,
@@ -659,6 +730,38 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
       };
     },
   );
+
+  const resolveRemoteArchive = () => {
+    const rawBaseUrl =
+      options.remoteBaseUrl !== undefined
+        ? options.remoteBaseUrl
+        : hostEnv[ANYWORK_OFFICE_RUNTIME_BASE_URL_ENV] !== undefined
+          ? hostEnv[ANYWORK_OFFICE_RUNTIME_BASE_URL_ENV]
+          : OFFICE_RUNTIME_REMOTE_BASE_URL;
+    const baseUrl = normalizeRemoteBaseUrl(rawBaseUrl);
+    if (baseUrl === null) return null;
+
+    const target = resolveOfficeRuntimeRemoteTarget(rawPlatform, rawArch);
+    if (target === null) return null;
+
+    const version = (options.remoteVersion ?? OFFICE_RUNTIME_RELEASE_VERSION).trim();
+    if (version.length === 0) return null;
+
+    const pinnedMap = options.pinnedSha256ByTarget ?? OFFICE_RUNTIME_PINNED_SHA256;
+    const rawPinned = pinnedMap[target];
+    const pinnedSha256 = rawPinned !== undefined ? parseSha256Digest(rawPinned) : null;
+
+    return {
+      target,
+      version,
+      archiveUrl: officeRuntimeRemoteArchiveUrl({ baseUrl, version, target }),
+      hashUrl: officeRuntimeRemoteArchiveHashUrl({ baseUrl, version, target }),
+      pinnedSha256,
+    };
+  };
+
+  const hasRemovedSkillsMarker = () =>
+    fileSystem.exists(skillsRemovedMarkerPath).pipe(Effect.orElseSucceed(() => false));
 
   const hashFileSha256 = Effect.fn("OfficeRuntimeService.hashFileSha256")(function* (
     filePath: string,
@@ -701,8 +804,13 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
   };
 
   const probePythonVenv = Effect.fn("OfficeRuntimeService.probePythonVenv")(function* () {
-    const [manifest, bundledArchive, provisioning] = yield* Effect.all(
-      [readManifest(), resolveBundledArchive(), Ref.get(provisioningRef)],
+    const [manifest, bundledArchive, provisioning, downloadProgress] = yield* Effect.all(
+      [
+        readManifest(),
+        resolveBundledArchive(),
+        Ref.get(provisioningRef),
+        Ref.get(downloadProgressRef),
+      ],
       { concurrency: "unbounded" },
     );
     const active = resolveActivePythonLocation(manifest);
@@ -711,12 +819,15 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
       Effect.orElseSucceed(() => false),
     );
     const bundledAvailable = bundledArchive !== null;
+    const remoteAvailable = resolveRemoteArchive() !== null;
     if (!pythonExists) {
       return {
         ready: false,
         source: null,
         bundledAvailable,
+        remoteAvailable,
         provisioning,
+        downloadProgress,
         venvDir: active.pythonDir,
         pythonPath: null,
         version: null,
@@ -738,7 +849,9 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
       ready,
       source: active.source,
       bundledAvailable,
+      remoteAvailable,
       provisioning,
+      downloadProgress,
       venvDir: active.pythonDir,
       pythonPath: active.pythonPath,
       version: manifest?.pythonVersion ?? null,
@@ -853,6 +966,7 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
   const installSkills: OfficeRuntimeService["Service"]["installSkills"] = Effect.fn(
     "OfficeRuntimeService.installSkills",
   )(function* () {
+    yield* fileSystem.remove(skillsRemovedMarkerPath, { force: true }).pipe(Effect.ignore);
     const [python, libreOffice] = yield* Effect.all([probePythonVenv(), probeLibreOffice()], {
       concurrency: "unbounded",
     });
@@ -874,6 +988,10 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
     yield* fileSystem
       .remove(bundledSkillsStagingDir, { recursive: true, force: true })
       .pipe(Effect.ignore);
+    yield* fileSystem
+      .makeDirectory(path.dirname(skillsRemovedMarkerPath), { recursive: true })
+      .pipe(Effect.ignore);
+    yield* writeAtomic(skillsRemovedMarkerPath, "removed\n").pipe(Effect.ignore);
     return yield* buildStatus();
   });
 
@@ -908,17 +1026,21 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
     }
   });
 
-  const provisionFromBundledArchive = Effect.fn("OfficeRuntimeService.provisionFromBundledArchive")(
+  const provisionFromArchive = Effect.fn("OfficeRuntimeService.provisionFromArchive")(
     function* (input: {
+      readonly source: "bundled" | "remote";
       readonly archivePath: string;
       readonly hasSidecar: boolean;
       readonly sidecarSha256: string | null;
+      readonly precomputedSha256?: string | undefined;
+      readonly remoteVersion?: string | null | undefined;
       readonly force: boolean;
     }) {
+      const sourceLabel = input.source === "remote" ? "Downloaded" : "Bundled";
       if (input.hasSidecar && input.sidecarSha256 === null) {
         return yield* new OfficeRuntimeError({
           code: "execution_failed",
-          message: "Bundled Office runtime SHA-256 sidecar is invalid.",
+          message: `${sourceLabel} Office runtime SHA-256 sidecar is invalid.`,
         });
       }
 
@@ -929,17 +1051,17 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
         input.sidecarSha256 !== null &&
         currentPython.ready &&
         currentPython.pythonPath !== null &&
-        currentManifest?.source === "bundled" &&
+        currentManifest?.source === input.source &&
         currentManifest.bundleSha256 === input.sidecarSha256
       ) {
         return currentPython.pythonPath;
       }
 
-      const actualSha256 = yield* hashFileSha256(input.archivePath);
+      const actualSha256 = input.precomputedSha256 ?? (yield* hashFileSha256(input.archivePath));
       if (input.sidecarSha256 !== null && actualSha256 !== input.sidecarSha256) {
         return yield* new OfficeRuntimeError({
           code: "execution_failed",
-          message: `Bundled Office runtime SHA-256 mismatch: expected ${input.sidecarSha256}, got ${actualSha256}.`,
+          message: `${sourceLabel} Office runtime SHA-256 mismatch: expected ${input.sidecarSha256}, got ${actualSha256}.`,
         });
       }
 
@@ -949,7 +1071,7 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
         !input.force &&
         currentPython.ready &&
         currentPython.pythonPath !== null &&
-        currentManifest?.source === "bundled" &&
+        currentManifest?.source === input.source &&
         currentManifest.bundleSha256 === actualSha256
       ) {
         return currentPython.pythonPath;
@@ -973,7 +1095,7 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
           (cause) =>
             new OfficeRuntimeError({
               code: "internal_error",
-              message: "Could not create staging directory for bundled Office runtime.",
+              message: "Could not create staging directory for Office runtime.",
               cause,
             }),
         ),
@@ -991,7 +1113,7 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
             const detail = (proc.stderr || proc.stdout).trim();
             return yield* new OfficeRuntimeError({
               code: "execution_failed",
-              message: `Failed to extract bundled Office runtime: ${detail || `exit code ${proc.exitCode}`}`,
+              message: `Failed to extract ${sourceLabel.toLowerCase()} Office runtime: ${detail || `exit code ${proc.exitCode}`}`,
             });
           }
 
@@ -1017,7 +1139,7 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
           if (matchedRelPath === null) {
             return yield* new OfficeRuntimeError({
               code: "execution_failed",
-              message: `Bundled Office runtime archive did not contain a Python executable (${relCandidates.join(" or ")}).`,
+              message: `${sourceLabel} Office runtime archive did not contain a Python executable (${relCandidates.join(" or ")}).`,
             });
           }
 
@@ -1062,8 +1184,9 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
       const nowIso = yield* Effect.map(DateTime.now, DateTime.formatIso);
       const manifest: StoredRuntimeManifest = {
         version: 1,
-        source: "bundled",
+        source: input.source,
         bundleSha256: actualSha256,
+        ...(input.remoteVersion !== undefined ? { remoteVersion: input.remoteVersion } : {}),
         pythonDir: `bundles/${bundleKey}`,
         pythonRelPath: extractResult.pythonRelPath,
         scriptsVersion: OFFICE_RUNTIME_SCRIPTS_VERSION,
@@ -1087,6 +1210,364 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
     },
   );
 
+  const fetchRemoteExpectedSha256 = Effect.fn("OfficeRuntimeService.fetchRemoteExpectedSha256")(
+    function* (hashUrl: string) {
+      let lastError: OfficeRuntimeError | null = null;
+      for (let attempt = 0; attempt <= remoteRetryAttempts; attempt += 1) {
+        const result = yield* httpClient.execute(HttpClientRequest.get(hashUrl)).pipe(
+          Effect.flatMap(HttpClientResponse.filterStatusOk),
+          Effect.flatMap((response) => response.text),
+          Effect.timeout(REMOTE_HASH_TIMEOUT),
+          Effect.result,
+        );
+        if (result._tag === "Success") {
+          const digest = parseSha256Digest(result.success);
+          if (digest === null) {
+            return yield* new OfficeRuntimeError({
+              code: "download_failed",
+              message: `Remote Office runtime SHA-256 sidecar at '${hashUrl}' is invalid.`,
+            });
+          }
+          return digest;
+        }
+
+        const cause = result.failure;
+        lastError = new OfficeRuntimeError({
+          code: "download_failed",
+          message: `Failed to fetch Office runtime checksum from '${hashUrl}'.`,
+          cause,
+        });
+        if (!isRetryableHttpFailure(cause) || attempt >= remoteRetryAttempts) {
+          return yield* lastError;
+        }
+        if (Duration.isGreaterThan(remoteRetryDelay, Duration.zero)) {
+          yield* Effect.sleep(remoteRetryDelay);
+        }
+      }
+      return yield* (
+        lastError ??
+          new OfficeRuntimeError({
+            code: "download_failed",
+            message: `Failed to fetch Office runtime checksum from '${hashUrl}'.`,
+          })
+      );
+    },
+  );
+
+  const downloadAndProvisionFromRemote = Effect.fn(
+    "OfficeRuntimeService.downloadAndProvisionFromRemote",
+  )(function* (input: {
+    readonly remote: NonNullable<ReturnType<typeof resolveRemoteArchive>>;
+    readonly force: boolean;
+  }) {
+    const [currentManifest, currentPython] = yield* Effect.all(
+      [readManifest(), probePythonVenv()],
+      {
+        concurrency: "unbounded",
+      },
+    );
+
+    if (
+      !input.force &&
+      input.remote.pinnedSha256 !== null &&
+      currentPython.ready &&
+      currentPython.pythonPath !== null &&
+      currentManifest?.source === "remote" &&
+      currentManifest.bundleSha256 === input.remote.pinnedSha256
+    ) {
+      return currentPython.pythonPath;
+    }
+
+    if (
+      !input.force &&
+      input.remote.pinnedSha256 === null &&
+      currentPython.ready &&
+      currentPython.pythonPath !== null &&
+      currentManifest?.source === "remote" &&
+      currentManifest.remoteVersion === input.remote.version
+    ) {
+      return currentPython.pythonPath;
+    }
+
+    const expectedSha256 =
+      input.remote.pinnedSha256 ?? (yield* fetchRemoteExpectedSha256(input.remote.hashUrl));
+
+    if (
+      !input.force &&
+      currentPython.ready &&
+      currentPython.pythonPath !== null &&
+      currentManifest?.source === "remote" &&
+      currentManifest.bundleSha256 === expectedSha256
+    ) {
+      return currentPython.pythonPath;
+    }
+
+    yield* fileSystem.makeDirectory(bundlesDir, { recursive: true }).pipe(
+      Effect.mapError(
+        (cause) =>
+          new OfficeRuntimeError({
+            code: "internal_error",
+            message: "Could not initialize managed Office runtime bundles directory.",
+            cause,
+          }),
+      ),
+    );
+
+    const nowMs = yield* clock.currentTimeMillis;
+    let downloadedArchivePath: string | null = null;
+    let computedSha256: string | null = null;
+    let downloadedBytesTotal = 0;
+    let totalBytesExpected: number | null = null;
+    let lastDownloadError: OfficeRuntimeError | null = null;
+
+    for (let attempt = 0; attempt <= remoteRetryAttempts; attempt += 1) {
+      const tempArchivePath = path.join(
+        bundlesDir,
+        `.download-${input.remote.target}-${nowMs}-${attempt}.tar.gz`,
+      );
+      const attemptOutcome = yield* Effect.gen(function* () {
+        const response = yield* httpClient
+          .execute(HttpClientRequest.get(input.remote.archiveUrl))
+          .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
+
+        const contentEncoding = response.headers["content-encoding"]?.trim().toLowerCase();
+        const rawLength = response.headers["content-length"];
+        const parsedLength =
+          (contentEncoding === undefined || contentEncoding === "identity") &&
+          rawLength !== undefined
+            ? Number(rawLength)
+            : Number.NaN;
+        const totalBytes =
+          Number.isFinite(parsedLength) && Number.isInteger(parsedLength) && parsedLength >= 0
+            ? parsedLength
+            : null;
+        if (totalBytes !== null && totalBytes > MAX_REMOTE_ARCHIVE_BYTES) {
+          return yield* new OfficeRuntimeError({
+            code: "execution_failed",
+            message: `Remote Office runtime archive (${totalBytes} bytes) exceeds maximum allowed size.`,
+          });
+        }
+
+        yield* setDownloadProgress({
+          stage: "downloading",
+          downloadedBytes: 0,
+          totalBytes,
+        });
+
+        const hash = NodeCrypto.createHash("sha256");
+        let downloadedBytes = 0;
+        let lastReportedBytes = 0;
+
+        yield* response.stream.pipe(
+          Stream.tap((chunk) =>
+            Effect.suspend(() => {
+              downloadedBytes += chunk.byteLength;
+              if (downloadedBytes > MAX_REMOTE_ARCHIVE_BYTES) {
+                return Effect.fail(
+                  new OfficeRuntimeError({
+                    code: "execution_failed",
+                    message: "Remote Office runtime archive exceeded maximum allowed size.",
+                  }),
+                );
+              }
+              hash.update(chunk);
+              if (downloadedBytes - lastReportedBytes >= PROGRESS_UPDATE_INTERVAL_BYTES) {
+                lastReportedBytes = downloadedBytes;
+                return setDownloadProgress({
+                  stage: "downloading",
+                  downloadedBytes,
+                  totalBytes,
+                });
+              }
+              return Effect.void;
+            }),
+          ),
+          Stream.run(fileSystem.sink(tempArchivePath, { flag: "wx", mode: 0o600 })),
+        );
+
+        yield* setDownloadProgress({
+          stage: "verifying",
+          downloadedBytes,
+          totalBytes,
+        });
+        return {
+          tempArchivePath,
+          actualSha256: hash.digest("hex"),
+          downloadedBytes,
+          totalBytes,
+        };
+      }).pipe(
+        Effect.timeout(PREPARE_TIMEOUT),
+        Effect.onError(() =>
+          fileSystem.remove(tempArchivePath, { force: true }).pipe(Effect.ignore),
+        ),
+        Effect.result,
+      );
+
+      if (attemptOutcome._tag === "Success") {
+        downloadedArchivePath = attemptOutcome.success.tempArchivePath;
+        computedSha256 = attemptOutcome.success.actualSha256;
+        downloadedBytesTotal = attemptOutcome.success.downloadedBytes;
+        totalBytesExpected = attemptOutcome.success.totalBytes;
+        break;
+      }
+
+      const cause = attemptOutcome.failure;
+      if (isOfficeRuntimeError(cause)) {
+        return yield* cause;
+      }
+      lastDownloadError = new OfficeRuntimeError({
+        code: "download_failed",
+        message: `Failed to download Office runtime archive from '${input.remote.archiveUrl}'.`,
+        cause,
+      });
+      if (!isRetryableHttpFailure(cause) || attempt >= remoteRetryAttempts) {
+        return yield* lastDownloadError;
+      }
+      if (Duration.isGreaterThan(remoteRetryDelay, Duration.zero)) {
+        yield* Effect.sleep(remoteRetryDelay);
+      }
+    }
+
+    if (downloadedArchivePath === null || computedSha256 === null) {
+      return yield* (
+        lastDownloadError ??
+          new OfficeRuntimeError({
+            code: "download_failed",
+            message: `Failed to download Office runtime archive from '${input.remote.archiveUrl}'.`,
+          })
+      );
+    }
+
+    const archiveToExtract = downloadedArchivePath;
+    const verifiedSha256 = computedSha256;
+    return yield* Effect.ensuring(
+      Effect.gen(function* () {
+        if (verifiedSha256 !== expectedSha256) {
+          return yield* new OfficeRuntimeError({
+            code: "execution_failed",
+            message: `Downloaded Office runtime SHA-256 mismatch: expected ${expectedSha256}, got ${verifiedSha256}.`,
+          });
+        }
+        yield* setDownloadProgress({
+          stage: "extracting",
+          downloadedBytes: downloadedBytesTotal,
+          totalBytes: totalBytesExpected,
+        });
+        return yield* provisionFromArchive({
+          source: "remote",
+          archivePath: archiveToExtract,
+          hasSidecar: true,
+          sidecarSha256: expectedSha256,
+          precomputedSha256: verifiedSha256,
+          remoteVersion: input.remote.version,
+          force: input.force,
+        });
+      }),
+      fileSystem.remove(archiveToExtract, { force: true }).pipe(Effect.ignore),
+    );
+  });
+
+  const provisionFromUv = Effect.fn("OfficeRuntimeService.provisionFromUv")(function* (input: {
+    readonly uvExecutablePath: string;
+    readonly force: boolean;
+  }) {
+    const currentPython = yield* probePythonVenv();
+    const needsProvision = input.force || !currentPython.ready || currentPython.source !== "uv";
+    if (!needsProvision) {
+      return venvPython;
+    }
+
+    yield* Effect.all(
+      [
+        fileSystem.makeDirectory(runtimeDir, { recursive: true }),
+        fileSystem.makeDirectory(uvCacheDir, { recursive: true }),
+        fileSystem.makeDirectory(uvPythonDir, { recursive: true }),
+      ],
+      { concurrency: "unbounded" },
+    ).pipe(
+      Effect.mapError(
+        (cause) =>
+          new OfficeRuntimeError({
+            code: "internal_error",
+            message: "Could not initialize managed Office runtime directories.",
+            cause,
+          }),
+      ),
+    );
+
+    // Keep uv completely isolated inside AnyWork's runtime directory with copy link mode
+    // for Windows cross-volume and future read-only sandbox ACL compatibility.
+    const uvEnv: Record<string, string> = {
+      UV_CACHE_DIR: uvCacheDir,
+      UV_PYTHON_INSTALL_DIR: uvPythonDir,
+      UV_LINK_MODE: "copy",
+      UV_PYTHON_PREFERENCE: "managed",
+    };
+
+    const venvResult = yield* runProcess({
+      command: input.uvExecutablePath,
+      args: ["venv", "--python", ">=3.11", "--clear", venvDir],
+      env: uvEnv,
+      timeout: PREPARE_TIMEOUT,
+    });
+    if (venvResult.exitCode !== 0) {
+      const detail = (venvResult.stderr || venvResult.stdout).trim();
+      return yield* new OfficeRuntimeError({
+        code: "execution_failed",
+        message: `uv failed to create isolated Python environment: ${detail || `exit code ${venvResult.exitCode}`}`,
+      });
+    }
+
+    const installResult = yield* runProcess({
+      command: input.uvExecutablePath,
+      args: [
+        "pip",
+        "install",
+        "--python",
+        venvPython,
+        "--link-mode",
+        "copy",
+        ...OFFICE_RUNTIME_PYTHON_INSTALL_SPECS,
+      ],
+      env: uvEnv,
+      timeout: PREPARE_TIMEOUT,
+    });
+    if (installResult.exitCode !== 0) {
+      const detail = (installResult.stderr || installResult.stdout).trim();
+      return yield* new OfficeRuntimeError({
+        code: "execution_failed",
+        message: `uv failed to install Office Python packages: ${detail || `exit code ${installResult.exitCode}`}`,
+      });
+    }
+
+    const pythonVersion = yield* probeExecutableVersion(venvPython, ["--version"]);
+    const nowIso = yield* Effect.map(DateTime.now, DateTime.formatIso);
+    const manifest: StoredRuntimeManifest = {
+      version: 1,
+      source: "uv",
+      bundleSha256: null,
+      remoteVersion: null,
+      pythonDir: "venv",
+      pythonRelPath: platform === "win32" ? "Scripts/python.exe" : "bin/python",
+      scriptsVersion: OFFICE_RUNTIME_SCRIPTS_VERSION,
+      pythonVersion,
+      packages: [...OFFICE_RUNTIME_PYTHON_PACKAGES],
+      updatedAt: nowIso,
+    };
+    yield* writeAtomic(manifestPath, encodeManifest(manifest)).pipe(
+      Effect.mapError(
+        (cause) =>
+          new OfficeRuntimeError({
+            code: "internal_error",
+            message: "Could not persist Office runtime manifest.",
+            cause,
+          }),
+      ),
+    );
+    return venvPython;
+  });
+
   const prepare: OfficeRuntimeService["Service"]["prepare"] = Effect.fn(
     "OfficeRuntimeService.prepare",
   )(function* (input) {
@@ -1094,18 +1575,53 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
       Effect.ensuring(
         Effect.gen(function* () {
           yield* Ref.set(provisioningRef, true);
+          yield* setDownloadProgress(null);
           yield* ensureScripts();
 
           const bundledArchive = yield* resolveBundledArchive();
+          const remoteArchive = bundledArchive === null ? resolveRemoteArchive() : null;
           let activePythonPath: string;
 
           if (bundledArchive !== null) {
-            activePythonPath = yield* provisionFromBundledArchive({
+            activePythonPath = yield* provisionFromArchive({
+              source: "bundled",
               archivePath: bundledArchive.archivePath,
               hasSidecar: bundledArchive.hasSidecar,
               sidecarSha256: bundledArchive.sidecarSha256,
               force: input?.force === true,
             });
+          } else if (remoteArchive !== null) {
+            const remoteResult = yield* downloadAndProvisionFromRemote({
+              remote: remoteArchive,
+              force: input?.force === true,
+            }).pipe(Effect.result);
+            if (remoteResult._tag === "Success") {
+              activePythonPath = remoteResult.success;
+            } else if (remoteResult.failure.code === "download_failed") {
+              const uv = yield* probeUv();
+              if (uv.available && uv.executablePath !== null) {
+                yield* Effect.logWarning(
+                  "Remote Office runtime download failed; falling back to local uv",
+                  {
+                    archiveUrl: remoteArchive.archiveUrl,
+                    error: remoteResult.failure.message,
+                  },
+                );
+                activePythonPath = yield* provisionFromUv({
+                  uvExecutablePath: uv.executablePath,
+                  force: input?.force === true,
+                });
+              } else {
+                return yield* new OfficeRuntimeError({
+                  code: "download_failed",
+                  message: remoteResult.failure.message,
+                  installHint: remoteResult.failure.installHint ?? uv.installHint,
+                  cause: remoteResult.failure.cause,
+                });
+              }
+            } else {
+              return yield* remoteResult.failure;
+            }
           } else {
             const uv = yield* probeUv();
             if (!uv.available || uv.executablePath === null) {
@@ -1116,108 +1632,37 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
                 installHint: uv.installHint,
               });
             }
-
-            const currentPython = yield* probePythonVenv();
-            const needsProvision =
-              input?.force === true || !currentPython.ready || currentPython.source !== "uv";
-
-            if (needsProvision) {
-              yield* Effect.all(
-                [
-                  fileSystem.makeDirectory(runtimeDir, { recursive: true }),
-                  fileSystem.makeDirectory(uvCacheDir, { recursive: true }),
-                  fileSystem.makeDirectory(uvPythonDir, { recursive: true }),
-                ],
-                { concurrency: "unbounded" },
-              ).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new OfficeRuntimeError({
-                      code: "internal_error",
-                      message: "Could not initialize managed Office runtime directories.",
-                      cause,
-                    }),
-                ),
-              );
-
-              // Keep uv completely isolated inside AnyWork's runtime directory with copy link mode
-              // for Windows cross-volume and future read-only sandbox ACL compatibility.
-              const uvEnv: Record<string, string> = {
-                UV_CACHE_DIR: uvCacheDir,
-                UV_PYTHON_INSTALL_DIR: uvPythonDir,
-                UV_LINK_MODE: "copy",
-                UV_PYTHON_PREFERENCE: "managed",
-              };
-
-              const venvResult = yield* runProcess({
-                command: uv.executablePath,
-                args: ["venv", "--python", ">=3.11", "--clear", venvDir],
-                env: uvEnv,
-                timeout: PREPARE_TIMEOUT,
-              });
-              if (venvResult.exitCode !== 0) {
-                const detail = (venvResult.stderr || venvResult.stdout).trim();
-                return yield* new OfficeRuntimeError({
-                  code: "execution_failed",
-                  message: `uv failed to create isolated Python environment: ${detail || `exit code ${venvResult.exitCode}`}`,
-                });
-              }
-
-              const installResult = yield* runProcess({
-                command: uv.executablePath,
-                args: [
-                  "pip",
-                  "install",
-                  "--python",
-                  venvPython,
-                  "--link-mode",
-                  "copy",
-                  ...OFFICE_RUNTIME_PYTHON_INSTALL_SPECS,
-                ],
-                env: uvEnv,
-                timeout: PREPARE_TIMEOUT,
-              });
-              if (installResult.exitCode !== 0) {
-                const detail = (installResult.stderr || installResult.stdout).trim();
-                return yield* new OfficeRuntimeError({
-                  code: "execution_failed",
-                  message: `uv failed to install Office Python packages: ${detail || `exit code ${installResult.exitCode}`}`,
-                });
-              }
-
-              const pythonVersion = yield* probeExecutableVersion(venvPython, ["--version"]);
-              const nowIso = yield* Effect.map(DateTime.now, DateTime.formatIso);
-              const manifest: StoredRuntimeManifest = {
-                version: 1,
-                source: "uv",
-                bundleSha256: null,
-                pythonDir: "venv",
-                pythonRelPath: platform === "win32" ? "Scripts/python.exe" : "bin/python",
-                scriptsVersion: OFFICE_RUNTIME_SCRIPTS_VERSION,
-                pythonVersion,
-                packages: [...OFFICE_RUNTIME_PYTHON_PACKAGES],
-                updatedAt: nowIso,
-              };
-              yield* writeAtomic(manifestPath, encodeManifest(manifest)).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new OfficeRuntimeError({
-                      code: "internal_error",
-                      message: "Could not persist Office runtime manifest.",
-                      cause,
-                    }),
-                ),
-              );
-            }
-            activePythonPath = venvPython;
+            activePythonPath = yield* provisionFromUv({
+              uvExecutablePath: uv.executablePath,
+              force: input?.force === true,
+            });
           }
 
           const libreOffice = yield* probeLibreOffice();
-          if (input?.installSkills !== false) {
+          if (input?.installSkills === true) {
+            yield* fileSystem.remove(skillsRemovedMarkerPath, { force: true }).pipe(Effect.ignore);
             yield* syncBundledSkills({
               pythonPath: activePythonPath,
               sofficePath: libreOffice.executablePath,
             });
+          } else if (input?.installSkills === undefined) {
+            const skillsRemoved = yield* hasRemovedSkillsMarker();
+            if (!skillsRemoved) {
+              yield* syncBundledSkills({
+                pythonPath: activePythonPath,
+                sofficePath: libreOffice.executablePath,
+              });
+            }
+          } else {
+            // `installSkills: false`: refresh already-installed skills so their fallback Python
+            // path updates without overriding a user's explicit Remove skills action.
+            const skills = yield* inspectSkillsStatus().pipe(Effect.orElseSucceed(() => null));
+            if (skills?.installed) {
+              yield* syncBundledSkills({
+                pythonPath: activePythonPath,
+                sofficePath: libreOffice.executablePath,
+              });
+            }
           }
           if (platform === "win32") {
             yield* osSandbox
@@ -1225,11 +1670,14 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
               .pipe(Effect.ignore);
           }
 
-          // Clear provisioning flag before building the final status snapshot returned to callers.
+          // Clear provisioning state before building the final status snapshot returned to callers.
+          yield* setDownloadProgress(null);
           yield* Ref.set(provisioningRef, false);
           return yield* buildStatus({ refreshSandbox: true });
         }),
-        Ref.set(provisioningRef, false),
+        Effect.all([setDownloadProgress(null), Ref.set(provisioningRef, false)], {
+          concurrency: "unbounded",
+        }),
       ),
     );
   });
@@ -1238,6 +1686,39 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
     Effect.fn("OfficeRuntimeService.ensureBundledRuntimeOnStartup")(function* () {
       const bundledArchive = yield* resolveBundledArchive();
       if (bundledArchive === null) {
+        // Remote/on-demand mode: never download the 65 MB Python runtime on startup, but keep
+        // lightweight helper scripts and bundled Office skills ready for local agents unless
+        // the user explicitly removed them.
+        const refreshed = yield* ensureScripts().pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Failed to refresh managed Office helper scripts on startup", {
+              cause,
+            }).pipe(Effect.as(null)),
+          ),
+        );
+        const [skillsRemoved, skills] = yield* Effect.all(
+          [hasRemovedSkillsMarker(), inspectSkillsStatus().pipe(Effect.orElseSucceed(() => null))],
+          { concurrency: "unbounded" },
+        );
+        if (!skillsRemoved && (skills === null || !skills.installed || refreshed?.updated)) {
+          const [python, libreOffice] = yield* Effect.all(
+            [
+              probePythonVenv().pipe(Effect.orElseSucceed(() => null)),
+              probeLibreOffice().pipe(Effect.orElseSucceed(() => null)),
+            ],
+            { concurrency: "unbounded" },
+          );
+          yield* syncBundledSkills({
+            pythonPath: python?.pythonPath ?? null,
+            sofficePath: libreOffice?.executablePath ?? null,
+          }).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning("Failed to sync bundled Office skills on startup", {
+                cause,
+              }),
+            ),
+          );
+        }
         return;
       }
 
@@ -1279,8 +1760,9 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
         return;
       }
 
+      const skillsRemoved = yield* hasRemovedSkillsMarker();
       yield* Effect.logInfo("Provisioning bundled Office Python runtime in the background");
-      yield* prepare({ installSkills: true }).pipe(
+      yield* prepare({ installSkills: !skillsRemoved }).pipe(
         Effect.tap((status) =>
           Effect.logInfo("Bundled Office Python runtime is ready", {
             pythonVersion: status.python.version,
@@ -1386,7 +1868,8 @@ const make = Effect.fn("OfficeRuntimeService.make")(function* (options: OfficeRu
       return { pythonPath: python.pythonPath, scripts };
     }
     const bundledArchive = yield* resolveBundledArchive();
-    if (bundledArchive === null) {
+    const remoteArchive = bundledArchive === null ? resolveRemoteArchive() : null;
+    if (bundledArchive === null && remoteArchive === null) {
       const uv = yield* probeUv();
       if (!uv.available) {
         return yield* new OfficeRuntimeError({
