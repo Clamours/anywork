@@ -28,6 +28,8 @@ __screenshots__/
 .tanstack
 squashfs-root/
 .vercel
+.wrangler
+apps/web/.cloudflare-dist
 .gstack/
 .plans/
 /audits/
