@@ -48,11 +48,11 @@ import {
   type OfficeOverlayRect,
 } from "./officeSelectionAnchor.logic";
 import type { OfficeSelectionSubmitOptions } from "./OfficeSelectionEditBar";
-import type { OfficeSystemFontSource } from "./officeSystemFonts";
+import type { OfficeLocalFontSource } from "./officeLocalFonts";
 import { useOfficeEditQueue } from "./useOfficeEditQueue";
 
 const DEFAULT_DOCX_FONT_PROVIDER = wordFonts();
-const DOCX_FONT_PROVIDERS = new WeakMap<OfficeSystemFontSource, BundledFontProvider>();
+const DOCX_FONT_PROVIDERS = new WeakMap<OfficeLocalFontSource, BundledFontProvider>();
 const MAX_DOCX_VIEW_STATES = 32;
 
 interface DocxViewState {
@@ -91,12 +91,12 @@ interface MeasuredDocxSelection {
   readonly commands: DocxCommandStore | null;
 }
 
-function getWordFontProvider(systemFonts?: OfficeSystemFontSource | null): BundledFontProvider {
-  if (!systemFonts) return DEFAULT_DOCX_FONT_PROVIDER;
-  const cached = DOCX_FONT_PROVIDERS.get(systemFonts);
+function getWordFontProvider(localFonts?: OfficeLocalFontSource | null): BundledFontProvider {
+  if (!localFonts) return DEFAULT_DOCX_FONT_PROVIDER;
+  const cached = DOCX_FONT_PROVIDERS.get(localFonts);
   if (cached) return cached;
-  const provider = wordFonts(systemFonts);
-  DOCX_FONT_PROVIDERS.set(systemFonts, provider);
+  const provider = wordFonts(localFonts);
+  DOCX_FONT_PROVIDERS.set(localFonts, provider);
   return provider;
 }
 
@@ -731,7 +731,7 @@ export default function WordDocument(
     readonly documentKey?: string | undefined;
     readonly active?: boolean | undefined;
     readonly readOnly?: boolean;
-    readonly systemFonts?: OfficeSystemFontSource | null | undefined;
+    readonly localFonts?: OfficeLocalFontSource | null | undefined;
     readonly onError: (error: unknown) => void;
   } & OfficeEditorCallbacks,
 ) {
@@ -740,7 +740,7 @@ export default function WordDocument(
   const docxI18n = useDocxI18n();
   const hostRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<DocxEditorRef>(null);
-  const fontProvider = getWordFontProvider(props.systemFonts);
+  const fontProvider = getWordFontProvider(props.localFonts);
   const hasChatBridge = Boolean(props.onSendSelectionToChat);
   const readOnly = Boolean(props.readOnly);
   const active = props.active ?? true;

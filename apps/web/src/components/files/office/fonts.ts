@@ -1,101 +1,158 @@
 // Adapted from opencode (MIT). Copyright (c) 2025 opencode. See LICENSE.opencode.
 import type { BundledFontProvider } from "@betteroffice/docx/layout";
+
 import {
-  loadBundledFontBytes,
-  resolveBundledFamilyFace,
-  resolveLastResortFace,
-  resolveMetricCompatFace,
-  resolveScriptFallbackFace,
-  type BundledFontFace,
-} from "@betteroffice/fonts";
+  loadFallbackFontBytes,
+  resolveFallbackFamilyFace,
+  resolveFallbackLastResortFace,
+  resolveFallbackMetricCompatFace,
+  resolveFallbackScriptFace,
+  type FallbackFontFetchOptions,
+  type OfficeFallbackFontFace,
+} from "./officeFallbackFonts";
+import type { OfficeLocalFontSource } from "./officeLocalFonts";
+import {
+  resolveChineseFallbackAlias,
+  resolveLocalFont,
+  resolveLocalLastResort,
+  resolveLocalScriptFallback,
+  type OfficeFallbackScript,
+} from "./officeLocalFonts.logic";
 
-import type { OfficeSystemFontSource } from "./officeSystemFonts";
-import { resolveChineseBundledAlias, resolveHostSystemFont } from "./officeSystemFonts.logic";
+// Two-tier client font resolution (zero static Office/CJK fonts bundled in the app):
+//   1. Client OS fonts via Chromium's Local Font Access API (`window.queryLocalFonts()`).
+//   2. On-demand single-face open-source fallback fetched once and cached permanently in
+//      browser Cache Storage.
 
-// Bundled faces load from the app's own files (no third-party CDN requests). When a host
-// environment's system font catalog is available, `wordFonts` / `presentationFace` / `sheetFace`
-// prefer real host OS faces first (served via authenticated `/api/assets` URLs) and fall back
-// transparently to bundled metric-compatible and CJK coverage faces.
+const LOCAL_NATIVE_MEASURE_KEY = "__host_native__";
 
-const HOST_NATIVE_MEASURE_KEY = "__host_native__";
-
-function resolveBundledWordFace(
+function resolveFallbackWordFace(
   family: string,
   bold: boolean,
   italic: boolean,
-): BundledFontFace | undefined {
-  const direct = resolveMetricCompatFace(family, bold, italic);
+): OfficeFallbackFontFace | undefined {
+  const direct = resolveFallbackMetricCompatFace(family, bold, italic);
   if (direct) return direct;
-  const chineseAlias = resolveChineseBundledAlias(family);
-  return chineseAlias ? resolveMetricCompatFace(chineseAlias, bold, italic) : undefined;
+  const chineseAlias = resolveChineseFallbackAlias(family);
+  return chineseAlias ? resolveFallbackMetricCompatFace(chineseAlias, bold, italic) : undefined;
 }
 
-function resolveBundledFamilyWithAliases(
+function resolveFallbackFamilyWithAliases(
   family: string,
   bold: boolean,
   italic: boolean,
-): BundledFontFace | undefined {
-  const direct = resolveBundledFamilyFace(family, bold, italic);
+): OfficeFallbackFontFace | undefined {
+  const direct = resolveFallbackFamilyFace(family, bold, italic);
   if (direct) return direct;
-  const chineseAlias = resolveChineseBundledAlias(family);
-  return chineseAlias ? resolveBundledFamilyFace(chineseAlias, bold, italic) : undefined;
+  const chineseAlias = resolveChineseFallbackAlias(family);
+  return chineseAlias ? resolveFallbackFamilyFace(chineseAlias, bold, italic) : undefined;
+}
+
+function isSupportedFallbackScript(script: string): script is OfficeFallbackScript {
+  return (
+    script === "hebrew" ||
+    script === "arabic" ||
+    script === "cjk-sc" ||
+    script === "cjk-tc" ||
+    script === "cjk-jp" ||
+    script === "cjk-kr"
+  );
 }
 
 /**
- * The faces Word uses for a document's fonts: host OS system faces first when available, then
- * bundled metric-compatible and expanded CJK alias faces, then Word's own fallbacks.
+ * The faces Word uses for a document's fonts: local OS faces first when available, then
+ * on-demand cached metric-compatible and CJK fallback faces, then Word's last-resort fallbacks.
  */
-export function wordFonts(systemFonts?: OfficeSystemFontSource | null): BundledFontProvider {
-  const loader = (face: BundledFontFace | undefined) => (face ? () => loadFace(face) : undefined);
+export function wordFonts(
+  localFonts?: OfficeLocalFontSource | null,
+  fallbackOptions?: FallbackFontFetchOptions,
+): BundledFontProvider {
+  const loadFallback = (face: OfficeFallbackFontFace) =>
+    loadFallbackFontBytes(face, fallbackOptions);
+  const loader = (face: OfficeFallbackFontFace | undefined) =>
+    face ? () => loadFallback(face) : undefined;
 
   return {
     resolve: (family, bold, italic) => {
-      const hostFace = resolveHostSystemFont(systemFonts?.index, family, bold, italic);
-      if (hostFace && systemFonts) {
-        const bundledFallback = resolveBundledWordFace(family, bold, italic);
-        const hostLoader = () =>
-          systemFonts.loadFaceBytes(hostFace).catch(() => {
-            if (bundledFallback) return loadFace(bundledFallback);
-            return loadFace(resolveLastResortFace(family, bold, italic, "word"));
+      const localFace = resolveLocalFont(localFonts?.index, family, bold, italic);
+      if (localFace && localFonts) {
+        const fallbackFace = resolveFallbackWordFace(family, bold, italic);
+        const localLoader = () =>
+          localFonts.loadFaceBytes(localFace).catch(() => {
+            if (fallbackFace) return loadFallback(fallbackFace);
+            return loadFallback(resolveFallbackLastResortFace(family, bold, italic, "word"));
           });
-        // Preserve the real host face's own vertical metrics and advance widths instead of applying
+        // Preserve the real OS face's own vertical metrics and advance widths instead of applying
         // BetterOffice's substitute-font warp table.
-        return Object.assign(hostLoader, { measureAs: HOST_NATIVE_MEASURE_KEY });
+        return Object.assign(localLoader, { measureAs: LOCAL_NATIVE_MEASURE_KEY });
       }
-      return loader(resolveBundledWordFace(family, bold, italic));
+      return loader(resolveFallbackWordFace(family, bold, italic));
     },
-    resolveFamily: (family, bold, italic) =>
-      loader(resolveBundledFamilyWithAliases(family, bold, italic)),
-    resolveScriptFallback: (script, bold, italic) =>
-      loader(resolveScriptFallbackFace(script, bold, italic)),
-    resolveLastResort: (family, bold, italic) => () =>
-      loadFace(resolveLastResortFace(family, bold, italic, "word")),
+    resolveFamily: (family, bold, italic) => {
+      const localFace = resolveLocalFont(localFonts?.index, family, bold, italic);
+      if (localFace && localFonts) {
+        const fallbackFace = resolveFallbackFamilyWithAliases(family, bold, italic);
+        const localLoader = () =>
+          localFonts.loadFaceBytes(localFace).catch(() => {
+            if (fallbackFace) return loadFallback(fallbackFace);
+            return loadFallback(resolveFallbackLastResortFace(family, bold, italic, "word"));
+          });
+        return Object.assign(localLoader, { measureAs: LOCAL_NATIVE_MEASURE_KEY });
+      }
+      return loader(resolveFallbackFamilyWithAliases(family, bold, italic));
+    },
+    resolveScriptFallback: (script, bold, italic) => {
+      if (!isSupportedFallbackScript(script)) return undefined;
+      const localFace = resolveLocalScriptFallback(localFonts?.index, script, bold, italic);
+      const fallbackFace = resolveFallbackScriptFace(script, bold, italic);
+      if (localFace && localFonts) {
+        return () =>
+          localFonts.loadFaceBytes(localFace).catch(() => {
+            if (fallbackFace) return loadFallback(fallbackFace);
+            throw new Error(`No fallback font available for script ${script}.`);
+          });
+      }
+      return loader(fallbackFace);
+    },
+    resolveLastResort: (family, bold, italic) => {
+      const localFace = resolveLocalLastResort(localFonts?.index, family, bold, italic);
+      const fallbackFace = resolveFallbackLastResortFace(family, bold, italic, "word");
+      if (localFace && localFonts) {
+        return () => localFonts.loadFaceBytes(localFace).catch(() => loadFallback(fallbackFace));
+      }
+      return () => loadFallback(fallbackFace);
+    },
   };
 }
 
-/** The bundled face PowerPoint draws a family with when no host system face is available. */
-export function presentationFace(family: string, bold: boolean, italic: boolean): BundledFontFace {
+/** The on-demand open-source face PowerPoint uses when no compatible local OS face is available. */
+export function presentationFace(
+  family: string,
+  bold: boolean,
+  italic: boolean,
+): OfficeFallbackFontFace {
   return (
-    resolveBundledWordFace(family, bold, italic) ??
-    resolveBundledFamilyWithAliases(family, bold, italic) ??
-    resolveLastResortFace(family, bold, italic, "powerpoint")
+    resolveFallbackWordFace(family, bold, italic) ??
+    resolveFallbackFamilyWithAliases(family, bold, italic) ??
+    resolveFallbackLastResortFace(family, bold, italic, "powerpoint")
   );
 }
 
-/** The bundled face Excel's cells draw a family with when no host system face is available. */
-export function sheetFace(family: string, bold: boolean, italic: boolean) {
+/** The on-demand open-source face Excel uses when no compatible local OS face is available. */
+export function sheetFace(
+  family: string,
+  bold: boolean,
+  italic: boolean,
+): OfficeFallbackFontFace | undefined {
   return (
-    resolveBundledWordFace(family, bold, italic) ??
-    resolveBundledFamilyWithAliases(family, bold, italic) ??
-    resolveBundledFamilyWithAliases(family, bold, false) ??
-    resolveBundledFamilyWithAliases(family, false, false)
+    resolveFallbackWordFace(family, bold, italic) ??
+    resolveFallbackFamilyWithAliases(family, bold, italic) ??
+    resolveFallbackFamilyWithAliases(family, bold, false) ??
+    resolveFallbackFamilyWithAliases(family, false, false)
   );
 }
 
-/**
- * A bundled face's bytes. The font package caches them per worker, so a face loads once per open file; the browser's
- * caches, which every worker shares, serve the files to the next.
- */
-export function loadFace(face: BundledFontFace) {
-  return loadBundledFontBytes(face);
+/** Loads a single Tier 2 fallback face on demand (cached in memory + browser Cache Storage). */
+export function loadFace(face: OfficeFallbackFontFace, options?: FallbackFontFetchOptions) {
+  return loadFallbackFontBytes(face, options);
 }

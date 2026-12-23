@@ -8,10 +8,7 @@ import { FileSurfaceLoading, FileSurfaceNotice } from "./fileSurfaceChrome";
 import { OFFICE_PREVIEW_MAX_BYTES, type OfficeWorkerResult } from "./officePreviewProtocol";
 import { previewErrorText, previewFailureText } from "./previewFailureMessages";
 import type { OfficeEditorCallbacks } from "./office/officeEditBridge";
-import {
-  loadOfficeSystemFontSource,
-  type OfficeSystemFontSource,
-} from "./office/officeSystemFonts";
+import { loadOfficeLocalFontSource, type OfficeLocalFontSource } from "./office/officeLocalFonts";
 
 const WordDocument = lazy(() => import("./office/WordDocument"));
 const Spreadsheet = lazy(() => import("./office/Spreadsheet"));
@@ -61,7 +58,7 @@ export default function OfficeViewer(
     readonly rawBytes: ArrayBuffer;
     readonly preparedBytesView: Uint8Array;
     readonly rawBytesView: Uint8Array;
-    readonly systemFonts: OfficeSystemFontSource | null;
+    readonly localFonts: OfficeLocalFontSource | null;
   }>();
   const fail = useStableCallback((cause: unknown) => {
     setError(previewErrorText(cause, m(msg("Could not render this Office document."))));
@@ -86,10 +83,7 @@ export default function OfficeViewer(
     const worker = new Worker(new URL("./officePreview.worker.ts", import.meta.url), {
       type: "module",
     });
-    const systemFontsPromise = loadOfficeSystemFontSource(
-      props.environmentId,
-      controller.signal,
-    ).catch(() => null);
+    const localFontsPromise = loadOfficeLocalFontSource(controller.signal).catch(() => null);
     let rawBytes: ArrayBuffer | null = null;
     const failure = (cause: unknown) => {
       if (!controller.signal.aborted) fail(cause);
@@ -117,14 +111,14 @@ export default function OfficeViewer(
         const prepared = event.data;
         const resolvedRawBytes = rawBytes ?? prepared.bytes;
         worker.terminate();
-        void systemFontsPromise.then((systemFonts) => {
+        void localFontsPromise.then((localFonts) => {
           if (controller.signal.aborted) return;
           setLoaded({
             prepared,
             rawBytes: resolvedRawBytes,
             preparedBytesView: new Uint8Array(prepared.bytes),
             rawBytesView: new Uint8Array(resolvedRawBytes),
-            systemFonts,
+            localFonts,
           });
           notifyLoadedMeta(resolvedRawBytes.byteLength, prepared.truncated);
           notifyClean();
@@ -146,15 +140,7 @@ export default function OfficeViewer(
       worker.terminate();
       clearTimeout(timer);
     };
-  }, [
-    props.environmentId,
-    props.src,
-    props.kind,
-    props.sizeBytes,
-    fail,
-    notifyClean,
-    notifyLoadedMeta,
-  ]);
+  }, [props.src, props.kind, props.sizeBytes, fail, notifyClean, notifyLoadedMeta]);
 
   if (error)
     return (
@@ -172,7 +158,7 @@ export default function OfficeViewer(
     );
   if (!loaded) return <FileSurfaceLoading />;
 
-  const { prepared, rawBytes, preparedBytesView, rawBytesView, systemFonts } = loaded;
+  const { prepared, rawBytes, preparedBytesView, rawBytesView, localFonts } = loaded;
   const isTruncated = prepared.truncated;
   const activeBytes = isTruncated ? prepared.bytes : rawBytes;
   const activeBytesView = isTruncated ? preparedBytesView : rawBytesView;
@@ -198,7 +184,7 @@ export default function OfficeViewer(
             name={props.name}
             filePath={props.filePath}
             readOnly={isReadOnly}
-            systemFonts={systemFonts}
+            localFonts={localFonts}
             onError={fail}
             onSaveBytes={activeOnSaveBytes}
             onDocumentChange={activeOnDocumentChange}
@@ -213,7 +199,7 @@ export default function OfficeViewer(
             name={props.name}
             filePath={props.filePath}
             readOnly={isReadOnly}
-            systemFonts={systemFonts}
+            localFonts={localFonts}
             onError={fail}
             onSaveBytes={activeOnSaveBytes}
             onDocumentChange={activeOnDocumentChange}
@@ -229,7 +215,7 @@ export default function OfficeViewer(
             documentKey={props.documentKey}
             active={props.active}
             readOnly={isReadOnly}
-            systemFonts={systemFonts}
+            localFonts={localFonts}
             onError={fail}
             onSaveBytes={activeOnSaveBytes}
             onDocumentChange={activeOnDocumentChange}

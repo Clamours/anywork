@@ -1,20 +1,24 @@
 import type { PptxFontFace } from "@betteroffice/pptx";
 import type { PptxAsyncEditorApi } from "@betteroffice/pptx-react";
-import { resolveScriptFallbackFace, type BundledFontFace } from "@betteroffice/fonts";
-import type { OfficeSystemFontFace } from "@t3tools/contracts";
 import JSZip from "jszip";
-import { loadFace, presentationFace } from "./fonts";
-import type { OfficeSystemFontSource } from "./officeSystemFonts";
-import { resolveHostSystemFont } from "./officeSystemFonts.logic";
 
-type FallbackScript = "hebrew" | "arabic" | "cjk-jp" | "cjk-kr" | "cjk-sc";
+import { loadFace, presentationFace } from "./fonts";
+import { resolveFallbackScriptFace, type OfficeFallbackFontFace } from "./officeFallbackFonts";
+import type { OfficeLocalFontSource } from "./officeLocalFonts";
+import {
+  PPTX_MAX_FONT_BYTES,
+  resolveLocalFontCandidates,
+  resolveLocalScriptFallbackCandidates,
+  type LocalFontFace,
+  type OfficeFallbackScript,
+} from "./officeLocalFonts.logic";
 
 export interface PreparedPptxFonts {
   readonly fonts: readonly PptxFontFace[];
   readonly fallbackFonts: readonly PptxFontFace[];
 }
 
-const SCRIPT_RANGES: readonly (readonly [FallbackScript, RegExp])[] = [
+const SCRIPT_RANGES: readonly (readonly [OfficeFallbackScript, RegExp])[] = [
   ["hebrew", /[\u0590-\u05FF\uFB1D-\uFB4F]/u],
   ["arabic", /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/u],
   ["cjk-jp", /[\u3040-\u30FF\u31F0-\u31FF\uFF66-\uFF9F]/u],
@@ -27,26 +31,44 @@ const TEXT_NODE_RE = /<a:t(?:\s[^>]*)?>([^<]*)<\/a:t>/g;
 const XML_TEXT_SCAN_LIMIT = 40;
 const MAX_CUSTOM_FAMILIES = 14;
 
-const bundledBytesCache = new Map<string, Promise<Uint8Array | undefined>>();
+const fallbackBytesCache = new Map<string, Promise<Uint8Array | undefined>>();
 const registeredBrowserFallbackKeys = new Set<string>();
 
-function bundledFaceKey(face: BundledFontFace): string {
+function fallbackFaceKey(face: OfficeFallbackFontFace): string {
   return `${face.family}|${face.weight}|${face.style}`;
 }
 
-function loadCachedBundledBytes(face: BundledFontFace): Promise<Uint8Array | undefined> {
-  const key = bundledFaceKey(face);
-  const existing = bundledBytesCache.get(key);
+function loadCachedFallbackBytes(face: OfficeFallbackFontFace): Promise<Uint8Array | undefined> {
+  const key = fallbackFaceKey(face);
+  const existing = fallbackBytesCache.get(key);
   if (existing) return existing;
   const pending = loadFace(face)
     .then((buffer) => new Uint8Array(buffer))
     .catch(() => undefined);
-  bundledBytesCache.set(key, pending);
+  fallbackBytesCache.set(key, pending);
   return pending;
 }
 
-function detectScripts(text: string): FallbackScript[] {
-  const found: FallbackScript[] = [];
+async function loadFirstBoundedLocalCandidate(
+  localFonts: OfficeLocalFontSource | null | undefined,
+  candidates: ReadonlyArray<LocalFontFace>,
+): Promise<{ readonly face: LocalFontFace; readonly bytes: Uint8Array } | null> {
+  if (!localFonts || candidates.length === 0) return null;
+  for (const candidate of candidates) {
+    try {
+      const buffer = await localFonts.loadFaceBytesBounded(candidate, PPTX_MAX_FONT_BYTES);
+      if (buffer) {
+        return { face: candidate, bytes: new Uint8Array(buffer) };
+      }
+    } catch {
+      // Try next local candidate before falling back to Tier 2 CDN.
+    }
+  }
+  return null;
+}
+
+function detectScripts(text: string): OfficeFallbackScript[] {
+  const found: OfficeFallbackScript[] = [];
   for (const [script, regex] of SCRIPT_RANGES) {
     if (regex.test(text)) found.push(script);
   }
@@ -64,7 +86,7 @@ function isRealFontFamilyName(raw: string): boolean {
 
 async function inspectPptxFontsFromZip(bytes: ArrayBuffer): Promise<{
   readonly families: readonly string[];
-  readonly scripts: readonly FallbackScript[];
+  readonly scripts: readonly OfficeFallbackScript[];
 }> {
   const families: string[] = [];
   const seenFamilies = new Set<string>();
@@ -134,137 +156,121 @@ async function inspectPptxFontsFromZip(bytes: ArrayBuffer): Promise<{
 }
 
 /**
- * Loads host system fonts (when available) plus bundled Latin + CJK/RTL fallback fonts needed by
- * `@betteroffice/pptx-react`'s `<PptxEditor />` without running a second PPTX WASM instance on
- * the main thread.
+ * Loads client OS fonts (filtered to PPTX WASM's 32 MiB per-font ceiling) plus on-demand cached
+ * Latin + CJK/RTL fallback fonts needed by `@betteroffice/pptx-react`'s `<PptxEditor />` without
+ * running a second PPTX WASM instance on the main thread.
  */
 export async function preparePptxFonts(
   bytes: ArrayBuffer,
-  systemFonts?: OfficeSystemFontSource | null,
+  localFonts?: OfficeLocalFontSource | null,
 ): Promise<PreparedPptxFonts> {
   const { families, scripts } = await inspectPptxFontsFromZip(bytes);
 
   const fontRequests: Array<{
     readonly family: string;
-    readonly bold: boolean;
-    readonly italic: boolean;
-    readonly hostFace?: OfficeSystemFontFace;
-    readonly source: BundledFontFace;
+    readonly requestedBold: boolean;
+    readonly requestedItalic: boolean;
+    readonly localCandidates: ReadonlyArray<LocalFontFace>;
+    readonly fallbackSource: OfficeFallbackFontFace;
   }> = [];
-
-  const seenFamilyStyle = new Set<string>();
-  const addStyleVariants = (family: string, includeItalic: boolean) => {
-    const styles: readonly { readonly bold: boolean; readonly italic: boolean }[] = includeItalic
-      ? [
-          { bold: false, italic: false },
-          { bold: true, italic: false },
-          { bold: false, italic: true },
-          { bold: true, italic: true },
-        ]
-      : [
-          { bold: false, italic: false },
-          { bold: true, italic: false },
-        ];
-    for (const requested of styles) {
-      const hostFace = resolveHostSystemFont(
-        systemFonts?.index,
-        family,
-        requested.bold,
-        requested.italic,
-      );
-      const source = presentationFace(family, requested.bold, requested.italic);
-      const actualBold = hostFace
-        ? requested.bold && hostFace.weight >= 600
-        : requested.bold && source.weight === 700;
-      const actualItalic = hostFace
-        ? requested.italic && hostFace.italic
-        : requested.italic && source.style === "italic";
-      const dedupeKey = `${family.toLowerCase()}|${actualBold}|${actualItalic}`;
-      if (seenFamilyStyle.has(dedupeKey)) continue;
-      seenFamilyStyle.add(dedupeKey);
-      fontRequests.push({
-        family,
-        bold: actualBold,
-        italic: actualItalic,
-        ...(hostFace ? { hostFace } : {}),
-        source,
-      });
-    }
-  };
 
   families.forEach((family, index) => {
     // Load full regular/bold/italic set for the deck's primary families, regular+bold for the rest.
-    addStyleVariants(family, index < 4);
+    const styles: readonly { readonly bold: boolean; readonly italic: boolean }[] =
+      index < 4
+        ? [
+            { bold: false, italic: false },
+            { bold: true, italic: false },
+            { bold: false, italic: true },
+            { bold: true, italic: true },
+          ]
+        : [
+            { bold: false, italic: false },
+            { bold: true, italic: false },
+          ];
+    for (const requested of styles) {
+      fontRequests.push({
+        family,
+        requestedBold: requested.bold,
+        requestedItalic: requested.italic,
+        localCandidates: resolveLocalFontCandidates(
+          localFonts?.index,
+          family,
+          requested.bold,
+          requested.italic,
+        ),
+        fallbackSource: presentationFace(family, requested.bold, requested.italic),
+      });
+    }
   });
 
   // Always include Simplified Chinese fallback so users can type Chinese into any deck cleanly,
   // plus any other scripts detected in the deck (Japanese, Korean, Arabic, Hebrew).
-  const fallbackScripts: FallbackScript[] = scripts.includes("cjk-sc")
+  const fallbackScripts: OfficeFallbackScript[] = scripts.includes("cjk-sc")
     ? [...scripts]
     : [...scripts, "cjk-sc"];
 
-  const fallbackRequests: Array<{
-    readonly family: string;
-    readonly bold: boolean;
-    readonly italic: boolean;
-    readonly source: BundledFontFace;
-  }> = [];
-
-  for (const script of fallbackScripts) {
-    const regular = resolveScriptFallbackFace(script, false, false);
-    if (regular) {
-      fallbackRequests.push({
-        family: `t3-pptx-fallback-${script}`,
-        bold: false,
-        italic: false,
-        source: regular,
-      });
-    }
-  }
-
-  const [loadedFonts, loadedFallbacks] = await Promise.all([
+  const [loadedFontsRaw, loadedFallbacksRaw] = await Promise.all([
     Promise.all(
       fontRequests.map(async (request): Promise<PptxFontFace | null> => {
-        if (request.hostFace && systemFonts) {
-          const hostBytes = await systemFonts
-            .loadFaceBytes(request.hostFace)
-            .then((buffer) => new Uint8Array(buffer))
-            .catch(() => undefined);
-          if (hostBytes) {
-            return {
-              family: request.family,
-              bold: request.bold,
-              italic: request.italic,
-              bytes: hostBytes,
-            };
-          }
+        const localHit = await loadFirstBoundedLocalCandidate(localFonts, request.localCandidates);
+        if (localHit) {
+          return {
+            family: request.family,
+            bold: request.requestedBold && localHit.face.weight >= 600,
+            italic: request.requestedItalic && localHit.face.italic,
+            bytes: localHit.bytes,
+          };
         }
-        const fontBytes = await loadCachedBundledBytes(request.source);
+        const fontBytes = await loadCachedFallbackBytes(request.fallbackSource);
         if (!fontBytes) return null;
         return {
           family: request.family,
-          bold: request.bold,
-          italic: request.italic,
+          bold: request.requestedBold && request.fallbackSource.weight === 700,
+          italic: request.requestedItalic && request.fallbackSource.style === "italic",
           bytes: fontBytes,
         };
       }),
     ),
     Promise.all(
-      fallbackRequests.map(async (request): Promise<PptxFontFace | null> => {
-        const fontBytes = await loadCachedBundledBytes(request.source);
+      fallbackScripts.map(async (script): Promise<PptxFontFace | null> => {
+        const localHit = await loadFirstBoundedLocalCandidate(
+          localFonts,
+          resolveLocalScriptFallbackCandidates(localFonts?.index, script, false, false),
+        );
+        if (localHit) {
+          return {
+            family: `t3-pptx-fallback-${script}`,
+            bold: false,
+            italic: false,
+            bytes: localHit.bytes,
+          };
+        }
+        const fallbackFace = resolveFallbackScriptFace(script, false, false);
+        if (!fallbackFace) return null;
+        const fontBytes = await loadCachedFallbackBytes(fallbackFace);
         if (!fontBytes) return null;
         return {
-          family: request.family,
-          bold: request.bold,
-          italic: request.italic,
+          family: `t3-pptx-fallback-${script}`,
+          bold: false,
+          italic: false,
           bytes: fontBytes,
         };
       }),
     ),
   ]);
 
-  const fonts = loadedFonts.filter((face): face is PptxFontFace => face !== null);
-  const fallbackFonts = loadedFallbacks.filter((face): face is PptxFontFace => face !== null);
+  const seenFamilyStyle = new Set<string>();
+  const fonts: PptxFontFace[] = [];
+  for (const face of loadedFontsRaw) {
+    if (!face) continue;
+    const dedupeKey = `${face.family.toLowerCase()}|${Boolean(face.bold)}|${Boolean(face.italic)}`;
+    if (seenFamilyStyle.has(dedupeKey)) continue;
+    seenFamilyStyle.add(dedupeKey);
+    fonts.push(face);
+  }
+
+  const fallbackFonts = loadedFallbacksRaw.filter((face): face is PptxFontFace => face !== null);
 
   return { fonts, fallbackFonts };
 }

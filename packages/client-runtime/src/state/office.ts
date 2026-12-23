@@ -47,10 +47,5 @@ export function createOfficeEnvironmentAtoms<R, E>(
       label: "environment-data:office:runtime-setup-sandbox",
       tag: WS_METHODS.officeRuntimeSetupSandbox,
     }),
-    listSystemFonts: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:office:list-system-fonts",
-      tag: WS_METHODS.officeListSystemFonts,
-      staleTimeMs: 5 * 60_000,
-    }),
   };
 }

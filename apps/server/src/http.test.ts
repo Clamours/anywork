@@ -192,6 +192,60 @@ describe("browser API CORS", () => {
       await dispose();
     }
   });
+
+  it("keeps credentialed CORS for dev origins while allowing hosted origins via wildcard", async () => {
+    const devOrigin = "http://localhost:5733";
+    const layerRoute = Layer.effectDiscard(
+      Effect.gen(function* () {
+        const router = yield* HttpRouter.HttpRouter;
+        yield* router.add("POST", "/oauth/mcp/approval", HttpServerResponse.empty());
+      }),
+    );
+    const layerDevConfig = Layer.effect(
+      ServerConfig.ServerConfig,
+      Effect.map(ServerConfig.ServerConfig, (config) => ({
+        ...config,
+        devUrl: new URL(devOrigin),
+      })),
+    ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "http-cors-dev-test-" })));
+    const layerApp = Layer.merge(layerRoute, ServerHttp.layerBrowserApiCors).pipe(
+      Layer.provide(layerDevConfig),
+      Layer.provide(NodeServices.layer),
+    );
+    const { handler, dispose } = HttpRouter.toWebHandler(layerApp, { disableLogger: true });
+
+    try {
+      const hostedPreflight = await handler(
+        new Request("https://backend.example/oauth/mcp/approval", {
+          method: "OPTIONS",
+          headers: {
+            origin: "https://app.anywork.im",
+            "access-control-request-method": "POST",
+            "access-control-request-headers": "authorization, content-type, dpop",
+          },
+        }),
+      );
+      expect(hostedPreflight.status).toBe(204);
+      expect(hostedPreflight.headers.get("access-control-allow-origin")).toBe("*");
+      expect(hostedPreflight.headers.get("access-control-allow-credentials")).toBeNull();
+
+      const devPreflight = await handler(
+        new Request("https://backend.example/oauth/mcp/approval", {
+          method: "OPTIONS",
+          headers: {
+            origin: devOrigin,
+            "access-control-request-method": "POST",
+            "access-control-request-headers": "authorization, content-type",
+          },
+        }),
+      );
+      expect(devPreflight.status).toBe(204);
+      expect(devPreflight.headers.get("access-control-allow-origin")).toBe(devOrigin);
+      expect(devPreflight.headers.get("access-control-allow-credentials")).toBe("true");
+    } finally {
+      await dispose();
+    }
+  });
 });
 
 describe("untraced requests", () => {

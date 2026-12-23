@@ -20,8 +20,6 @@
     "@betteroffice/docx": "file:deps/betteroffice-docx-0.5.1-anywork-25807c4c.tgz",
     "@betteroffice/docx-i18n": "0.5.1",
     "@betteroffice/docx-react": "0.5.1",
-    "@betteroffice/fonts": "0.4.0",
-    "@betteroffice/fonts-cjk": "0.4.0",
     "@betteroffice/pptx": "0.5.1",
     "@betteroffice/pptx-i18n": "0.5.1",
     "@betteroffice/pptx-react": "0.5.1",
@@ -97,6 +95,8 @@
     "zustand": "^5.0.11"
   },
   "devDependencies": {
+    "@betteroffice/fonts": "0.4.0",
+    "@betteroffice/fonts-cjk": "0.4.0",
     "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
     "@tailwindcss/vite": "^4.0.0",

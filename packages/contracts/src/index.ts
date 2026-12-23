@@ -67,7 +67,6 @@ export * from "./preview.ts";
 export * from "./previewAutomation.ts";
 export * from "./previewCapture.ts";
 export * from "./officeAutomation.ts";
-export * from "./officeFonts.ts";
 export * from "./officeRuntime.ts";
 export * from "./computer.ts";
 export * from "./usage.ts";

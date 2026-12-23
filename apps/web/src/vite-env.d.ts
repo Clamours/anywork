@@ -14,6 +14,8 @@ interface ImportMetaEnv {
   readonly ANYWORK_DESKTOP_UPDATE_REPOSITORY: string;
   readonly ANYWORK_FEATURE_SECRETS: string;
   readonly APP_VERSION: string;
+  readonly VITE_OFFICE_FONTS_BASE_URL?: string;
+  readonly VITE_OFFICE_FONTS_CJK_BASE_URL?: string;
 }
 
 interface ImportMeta {

@@ -296,29 +296,42 @@ export const layerBrowserApiCors = Layer.unwrap(
       `https://localhost:${OFFICE_ADDIN_DEFAULT_LOCAL_HTTPS_PORT}`,
       `https://127.0.0.1:${OFFICE_ADDIN_DEFAULT_LOCAL_HTTPS_PORT}`,
     ];
-    // Credentialed dev requests need explicit Vite/Electron/Office add-in origins; packaged desktop uses the default wildcard.
-    const cors = HttpMiddleware.cors({
-      ...(devOrigin
-        ? {
-            allowedOrigins: [
-              devOrigin,
-              ...DESKTOP_RENDERER_ORIGINS,
-              ...officeLocalOrigins,
-              ...config.devAllowedOrigins,
-            ],
-            credentials: true,
-          }
-        : {}),
+    // Credentialed dev requests need explicit Vite/Electron/Office add-in origins; other origins (such as the hosted web app using DPoP) share the production wildcard CORS policy.
+    const credentialedDevOrigins = devOrigin
+      ? new Set([
+          devOrigin,
+          ...DESKTOP_RENDERER_ORIGINS,
+          ...officeLocalOrigins,
+          ...config.devAllowedOrigins,
+        ])
+      : undefined;
+    const publicCors = HttpMiddleware.cors({
       allowedMethods: browserApiCorsAllowedMethods,
       allowedHeaders: browserApiCorsAllowedHeaders,
       maxAge: 600,
     });
+    const devCors = credentialedDevOrigins
+      ? HttpMiddleware.cors({
+          allowedOrigins: (origin) => credentialedDevOrigins.has(origin),
+          credentials: true,
+          allowedMethods: browserApiCorsAllowedMethods,
+          allowedHeaders: browserApiCorsAllowedHeaders,
+          maxAge: 600,
+        })
+      : undefined;
     return HttpRouter.middleware(
       (httpEffect) => {
-        const withCors = cors(httpEffect);
-        return Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) =>
-          request.url.split("?", 1)[0] === MCP_HTTP_PATH ? httpEffect : withCors,
-        );
+        const withPublicCors = publicCors(httpEffect);
+        const withDevCors = devCors?.(httpEffect);
+        return Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
+          if (request.url.split("?", 1)[0] === MCP_HTTP_PATH) return httpEffect;
+          const origin = request.headers["origin"];
+          return withDevCors !== undefined &&
+            origin !== undefined &&
+            credentialedDevOrigins?.has(origin)
+            ? withDevCors
+            : withPublicCors;
+        });
       },
       { global: true },
     );

@@ -92,7 +92,6 @@ import * as McpHubService from "./plugins/McpHubService.ts";
 import * as McpOAuthClient from "./plugins/McpOAuthClient.ts";
 import * as McpRegistryClient from "./plugins/McpRegistryClient.ts";
 import * as PluginManagerService from "./plugins/PluginManagerService.ts";
-import * as OfficeFontService from "./office/OfficeFontService.ts";
 import * as OfficeRuntimeService from "./office/OfficeRuntimeService.ts";
 import * as ComputerAutomationBroker from "./computer/ComputerAutomationBroker.ts";
 import * as ComputerRuntimeService from "./computer/ComputerRuntimeService.ts";
@@ -730,12 +729,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       ),
     ),
   ),
-  Layer.provideMerge(
-    Layer.mergeAll(
-      OfficeFontService.layer,
-      OfficeRuntimeService.layer.pipe(Layer.provideMerge(OsSandboxService.layer)),
-    ),
-  ),
+  Layer.provideMerge(OfficeRuntimeService.layer.pipe(Layer.provideMerge(OsSandboxService.layer))),
   Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
   Layer.provideMerge(Layer.merge(ProjectStore.layer, ThreadSearch.layer)),
   Layer.provideMerge(SecretCheck.layer),

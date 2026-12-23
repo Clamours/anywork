@@ -38,7 +38,7 @@ import {
   OfficeSelectionEditBar,
   type OfficeSelectionSubmitOptions,
 } from "./OfficeSelectionEditBar";
-import type { OfficeSystemFontSource } from "./officeSystemFonts";
+import type { OfficeLocalFontSource } from "./officeLocalFonts";
 import { useOfficeEditQueue } from "./useOfficeEditQueue";
 import { prepareXlsxFonts } from "./xlsxFonts";
 
@@ -366,7 +366,7 @@ export default function Spreadsheet(
     readonly name: string;
     readonly filePath?: string | undefined;
     readonly readOnly?: boolean;
-    readonly systemFonts?: OfficeSystemFontSource | null | undefined;
+    readonly localFonts?: OfficeLocalFontSource | null | undefined;
     readonly onError: (error: unknown) => void;
   } & OfficeEditorCallbacks,
 ) {
@@ -446,7 +446,7 @@ export default function Spreadsheet(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Register workbook fonts into document.fonts before XlsxEditor paints its initial Canvas frame.
   useEffect(() => {
     let cancelled = false;
-    void prepareXlsxFonts(props.bytes, props.systemFonts)
+    void prepareXlsxFonts(props.bytes, props.localFonts)
       .catch(() => undefined)
       .finally(() => {
         if (!cancelled) setFontsReady(true);
@@ -454,7 +454,7 @@ export default function Spreadsheet(
     return () => {
       cancelled = true;
     };
-  }, [props.bytes, props.systemFonts]);
+  }, [props.bytes, props.localFonts]);
 
   const handleReady = useStableCallback((api: XlsxAsyncEditorApi) => {
     apiRef.current = api;

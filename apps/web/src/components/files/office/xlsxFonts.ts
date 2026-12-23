@@ -1,8 +1,8 @@
 import JSZip from "jszip";
 
 import { loadFace, sheetFace } from "./fonts";
-import type { OfficeSystemFontSource } from "./officeSystemFonts";
-import { resolveHostSystemFont } from "./officeSystemFonts.logic";
+import type { OfficeLocalFontSource } from "./officeLocalFonts";
+import { hasExactLocalFamily, resolveLocalFont } from "./officeLocalFonts.logic";
 
 const EXCEL_FONT_NAME_RE = /<name\b[^>]*\bval="([^"]+)"/g;
 const THEME_TYPEFACE_RE = /\btypeface="([^"]+)"/g;
@@ -90,12 +90,13 @@ function registerDocumentFontFace(input: {
 }
 
 /**
- * Registers host system fonts (or bundled metric-compatible/CJK fallbacks) used by an `.xlsx`
- * workbook into `document.fonts` under each workbook family name before `<XlsxEditor />` paints.
+ * Registers cross-OS local font aliases (e.g. `宋体` -> macOS `Songti SC`) or on-demand cached
+ * fallback faces used by an `.xlsx` workbook into `document.fonts` before `<XlsxEditor />` paints.
+ * Exact locally installed CSS families are resolved natively by Canvas without duplicating buffers.
  */
 export async function prepareXlsxFonts(
   bytes: ArrayBuffer,
-  systemFonts?: OfficeSystemFontSource | null,
+  localFonts?: OfficeLocalFontSource | null,
 ): Promise<void> {
   if (typeof document === "undefined" || typeof FontFace === "undefined") return;
   const families = await inspectXlsxFontFamilies(bytes);
@@ -103,19 +104,23 @@ export async function prepareXlsxFonts(
 
   const tasks: Array<Promise<void>> = [];
   for (const family of families) {
+    if (hasExactLocalFamily(localFonts?.index, family)) {
+      continue;
+    }
+
     for (const bold of [false, true] as const) {
-      const hostFace = resolveHostSystemFont(systemFonts?.index, family, bold, false);
-      if (hostFace && systemFonts) {
+      const localFace = resolveLocalFont(localFonts?.index, family, bold, false);
+      if (localFace && localFonts) {
         tasks.push(
           registerDocumentFontFace({
             family,
-            weight: hostFace.weight >= 600 ? 700 : 400,
-            italic: hostFace.italic,
-            cacheTag: `host:${systemFonts.environmentId}:${hostFace.fontId}`,
+            weight: localFace.weight >= 600 ? 700 : 400,
+            italic: localFace.italic,
+            cacheTag: `local:${localFace.id}`,
             loadBytes: () =>
-              systemFonts.loadFaceBytes(hostFace).catch(() => {
+              localFonts.loadFaceBytes(localFace).catch(() => {
                 const fallback = sheetFace(family, bold, false);
-                if (!fallback) throw new Error("No bundled spreadsheet font fallback.");
+                if (!fallback) throw new Error("No spreadsheet font fallback.");
                 return loadFace(fallback);
               }),
           }),
@@ -123,15 +128,15 @@ export async function prepareXlsxFonts(
         continue;
       }
 
-      const bundled = sheetFace(family, bold, false);
-      if (bundled) {
+      const fallback = sheetFace(family, bold, false);
+      if (fallback) {
         tasks.push(
           registerDocumentFontFace({
             family,
-            weight: bundled.weight === 700 ? 700 : 400,
-            italic: bundled.style === "italic",
-            cacheTag: `bundled:${bundled.file}`,
-            loadBytes: () => loadFace(bundled),
+            weight: fallback.weight === 700 ? 700 : 400,
+            italic: fallback.style === "italic",
+            cacheTag: `fallback:${fallback.file}`,
+            loadBytes: () => loadFace(fallback),
           }),
         );
       }

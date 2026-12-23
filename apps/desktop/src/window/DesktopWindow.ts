@@ -289,6 +289,41 @@ export function isSameOriginRendererNavigation(input: {
   }
 }
 
+const configuredMainFontPermissionSessions = new WeakSet<Electron.Session>();
+
+/**
+ * Allows `local-fonts` exclusively for AnyWork's own desktop app origin so Office viewers can
+ * read local OS fonts without prompting, while blocking third-party or sandboxed iframes inside
+ * the default session. Untrusted preview webviews stay isolated in `BrowserSession` partitions.
+ */
+export function configureMainSessionFontPermissions(
+  mainSession: Electron.Session | undefined,
+  applicationUrl: string,
+): void {
+  if (!mainSession || configuredMainFontPermissionSessions.has(mainSession)) {
+    return;
+  }
+  configuredMainFontPermissionSessions.add(mainSession);
+  mainSession.setPermissionCheckHandler((_webContents, permission, requestingOrigin) =>
+    permission === "local-fonts"
+      ? isSameOriginRendererNavigation({
+          applicationUrl,
+          navigationUrl: requestingOrigin,
+        })
+      : true,
+  );
+  mainSession.setPermissionRequestHandler((_webContents, permission, callback, details) => {
+    callback(
+      permission === "local-fonts"
+        ? isSameOriginRendererNavigation({
+            applicationUrl,
+            navigationUrl: "requestingUrl" in details ? details.requestingUrl : "",
+          })
+        : true,
+    );
+  });
+}
+
 function isRetryableDevelopmentRendererLoadFailure(input: {
   readonly applicationUrl: string;
   readonly errorCode: number;
@@ -504,6 +539,7 @@ export const make = Effect.gen(function* () {
       return Option.none();
     }
 
+    configureMainSessionFontPermissions(window.webContents.session, applicationUrl);
     pendingMainReveals.set(window, Effect.void);
     yield* rendererHistory.register(window.webContents, { surface: "main" });
     if (environment.platform === "darwin") {

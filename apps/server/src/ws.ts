@@ -234,7 +234,6 @@ import * as McpConnectorProposalService from "./plugins/McpConnectorProposalServ
 import * as McpHubService from "./plugins/McpHubService.ts";
 import * as McpRegistryClient from "./plugins/McpRegistryClient.ts";
 import * as PluginManagerService from "./plugins/PluginManagerService.ts";
-import * as OfficeFontService from "./office/OfficeFontService.ts";
 import * as OfficeRuntimeService from "./office/OfficeRuntimeService.ts";
 import * as ComputerAutomationBroker from "./computer/ComputerAutomationBroker.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
@@ -1450,7 +1449,6 @@ export const layerWsRpc = (
       );
       const previewManager = yield* PreviewManager.PreviewManager;
       const officeAutomationBroker = yield* OfficeAutomationBroker.OfficeAutomationBroker;
-      const officeFonts = yield* OfficeFontService.OfficeFontService;
       const officeRuntime = yield* OfficeRuntimeService.OfficeRuntimeService;
       const computerAutomationBroker = yield* ComputerAutomationBroker.ComputerAutomationBroker;
       const mcpHub = yield* McpHubService.McpHubService;
@@ -3032,7 +3030,6 @@ export const layerWsRpc = (
             if (
               input.resource._tag === "attachment" ||
               input.resource._tag === "native-app-icon" ||
-              input.resource._tag === "office-system-font" ||
               input.resource._tag === "environment-theme-background" ||
               input.resource._tag === "tool-output-image" ||
               input.resource._tag === SOURCE_CONTROL_MEDIA_ASSET ||
@@ -3343,7 +3340,6 @@ export const layerWsRpc = (
         [WS_METHODS.officeRuntimeInstallSkills]: () => officeRuntime.installSkills(),
         [WS_METHODS.officeRuntimeRemoveSkills]: () => officeRuntime.removeSkills(),
         [WS_METHODS.officeRuntimeSetupSandbox]: (input) => officeRuntime.setupSandbox(input),
-        [WS_METHODS.officeListSystemFonts]: () => officeFonts.listFaces,
         [WS_METHODS.computerRuntimeStatus]: (input) =>
           computerAutomationBroker.getRuntimeStatus(input),
         [WS_METHODS.computerSubscribeState]: () =>

@@ -1760,4 +1760,57 @@ describe("DesktopWindow", () => {
       }).pipe(Effect.provide(layer));
     }),
   );
+
+  it("allows local-fonts only for the desktop application origin on the main session", () => {
+    let checkHandler:
+      | ((webContents: unknown, permission: string, requestingOrigin: string) => boolean)
+      | undefined;
+    let requestHandler:
+      | ((
+          webContents: unknown,
+          permission: string,
+          callback: (allowed: boolean) => void,
+          details: { readonly requestingUrl: string },
+        ) => void)
+      | undefined;
+
+    const setPermissionCheckHandler = vi.fn((handler) => {
+      checkHandler = handler;
+    });
+    const setPermissionRequestHandler = vi.fn((handler) => {
+      requestHandler = handler;
+    });
+    const fakeSession = {
+      setPermissionCheckHandler,
+      setPermissionRequestHandler,
+    } as unknown as Electron.Session;
+
+    DesktopWindow.configureMainSessionFontPermissions(fakeSession, "anywork://app/");
+    // Calling twice for the same session is a no-op.
+    DesktopWindow.configureMainSessionFontPermissions(fakeSession, "anywork://app/");
+
+    assert.equal(setPermissionCheckHandler.mock.calls.length, 1);
+    assert.equal(setPermissionRequestHandler.mock.calls.length, 1);
+    assert.isDefined(checkHandler);
+    assert.isDefined(requestHandler);
+
+    assert.equal(checkHandler!(null, "local-fonts", "anywork://app/"), true);
+    assert.equal(checkHandler!(null, "local-fonts", "anywork://app/settings"), true);
+    assert.equal(checkHandler!(null, "local-fonts", "https://untrusted.example/"), false);
+    assert.equal(checkHandler!(null, "local-fonts", "anywork-dev://app/"), false);
+    assert.equal(checkHandler!(null, "local-fonts", "null"), false);
+    assert.equal(checkHandler!(null, "notifications", "https://any.example/"), true);
+
+    const requestDecisions: boolean[] = [];
+    requestHandler!(null, "local-fonts", (allowed) => requestDecisions.push(allowed), {
+      requestingUrl: "anywork://app/workspace",
+    });
+    requestHandler!(null, "local-fonts", (allowed) => requestDecisions.push(allowed), {
+      requestingUrl: "https://untrusted.example/embed",
+    });
+    requestHandler!(null, "media", (allowed) => requestDecisions.push(allowed), {
+      requestingUrl: "anywork://app/",
+    });
+    assert.deepEqual(requestDecisions, [true, false, true]);
+  });
 });

@@ -1134,12 +1134,6 @@ importers:
       '@betteroffice/docx-react':
         specifier: 0.5.1
         version: 0.5.1(patch_hash=ab6ab763b8fd0ddc9a0db9b4c6ae47cd132b87e045c143f8755fd6ebedc3dfe0)(@betteroffice/fonts@0.4.0(@betteroffice/fonts-cjk@0.4.0))(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
-      '@betteroffice/fonts':
-        specifier: 0.4.0
-        version: 0.4.0(@betteroffice/fonts-cjk@0.4.0)
-      '@betteroffice/fonts-cjk':
-        specifier: 0.4.0
-        version: 0.4.0
       '@betteroffice/pptx':
         specifier: 0.5.1
         version: 0.5.1
@@ -1360,6 +1354,12 @@ importers:
         specifier: ^5.0.11
         version: 5.0.14(@types/react@19.3.0)(react@19.3.0)(use-sync-external-store@1.6.0(react@19.3.0))
     devDependencies:
+      '@betteroffice/fonts':
+        specifier: 0.4.0
+        version: 0.4.0(@betteroffice/fonts-cjk@0.4.0)
+      '@betteroffice/fonts-cjk':
+        specifier: 0.4.0
+        version: 0.4.0
       '@effect/platform-node':
         specifier: 4.1.2
         version: 4.1.2(bufferutil@4.1.0)(effect@4.1.3)(redis@6.2.1)(utf-8-validate@6.0.6)

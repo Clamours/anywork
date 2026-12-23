@@ -37,7 +37,7 @@ import {
   OfficeSelectionEditBar,
   type OfficeSelectionSubmitOptions,
 } from "./OfficeSelectionEditBar";
-import type { OfficeSystemFontSource } from "./officeSystemFonts";
+import type { OfficeLocalFontSource } from "./officeLocalFonts";
 import { preparePptxFonts, registerPptxFallbackFonts, type PreparedPptxFonts } from "./pptxFonts";
 import {
   cropCanvasRegionToBlob,
@@ -561,7 +561,7 @@ export default function Presentation(
     readonly name: string;
     readonly filePath?: string | undefined;
     readonly readOnly?: boolean;
-    readonly systemFonts?: OfficeSystemFontSource | null | undefined;
+    readonly localFonts?: OfficeLocalFontSource | null | undefined;
     readonly onError: (error: unknown) => void;
   } & OfficeEditorCallbacks,
 ) {
@@ -632,10 +632,10 @@ export default function Presentation(
     }));
   }, [queue.items, queue.activeItemId, handleBadgeClick]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Prepare host and bundled font faces for this deck off-WASM before mounting PptxEditor.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Prepare local and fallback font faces for this deck off-WASM before mounting PptxEditor.
   useEffect(() => {
     let cancelled = false;
-    void preparePptxFonts(props.bytes, props.systemFonts)
+    void preparePptxFonts(props.bytes, props.localFonts)
       .then((loaded) => {
         if (!cancelled) setPreparedFonts(loaded);
       })
@@ -645,7 +645,7 @@ export default function Presentation(
     return () => {
       cancelled = true;
     };
-  }, [props.bytes, props.systemFonts, handleError]);
+  }, [props.bytes, props.localFonts, handleError]);
 
   const handleReady = useStableCallback((api: PptxAsyncEditorApi) => {
     apiRef.current = api;

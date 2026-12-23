@@ -388,11 +388,6 @@ import {
   ResourceTelemetrySnapshot,
 } from "./resourceTelemetry.ts";
 import {
-  OfficeSystemFontsListError,
-  OfficeSystemFontsListInput,
-  OfficeSystemFontsListResult,
-} from "./officeFonts.ts";
-import {
   OfficeRuntimeError,
   OfficeRuntimePrepareInput,
   OfficeRuntimeSetupSandboxInput,
@@ -673,7 +668,6 @@ export const WS_METHODS = {
   officeRuntimeInstallSkills: "office.runtime.installSkills",
   officeRuntimeRemoveSkills: "office.runtime.removeSkills",
   officeRuntimeSetupSandbox: "office.runtime.setupSandbox",
-  officeListSystemFonts: "office.fonts.list",
 
   computerRuntimeStatus: "computer.runtime.status",
   computerSubscribeState: "computer.state.subscribe",
@@ -2416,12 +2410,6 @@ const WsOfficeRuntimeSetupSandboxRpc = Rpc.make(WS_METHODS.officeRuntimeSetupSan
   error: Schema.Union([OfficeRuntimeError, EnvironmentAuthorizationError]),
 });
 
-const WsOfficeListSystemFontsRpc = Rpc.make(WS_METHODS.officeListSystemFonts, {
-  payload: OfficeSystemFontsListInput,
-  success: OfficeSystemFontsListResult,
-  error: Schema.Union([OfficeSystemFontsListError, EnvironmentAuthorizationError]),
-});
-
 const WsComputerRuntimeStatusRpc = Rpc.make(WS_METHODS.computerRuntimeStatus, {
   payload: ComputerRuntimeStatusInput,
   success: ComputerRuntimeStatus,
@@ -2992,7 +2980,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsOfficeRuntimeInstallSkillsRpc,
   WsOfficeRuntimeRemoveSkillsRpc,
   WsOfficeRuntimeSetupSandboxRpc,
-  WsOfficeListSystemFontsRpc,
   WsComputerRuntimeStatusRpc,
   WsComputerSubscribeStateRpc,
   WsComputerEmergencyStopRpc,
