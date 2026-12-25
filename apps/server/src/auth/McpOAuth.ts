@@ -44,6 +44,7 @@ import {
   base64UrlDecodeUtf8,
   base64UrlEncode,
   deriveAuthClientMetadata,
+  resolveVerifiedRemoteIngress,
   timingSafeEqualBase64Url,
 } from "./utils.ts";
 import { requestUrl } from "../requestUrl.ts";
@@ -560,12 +561,13 @@ const make = Effect.gen(function* () {
       ) {
         return yield* fail("invalid_grant", "The authorization code is invalid or expired.");
       }
+      const remoteIngress = yield* resolveVerifiedRemoteIngress(request);
       const issued = yield* environmentAuth
         .issueMcpClientSession({
           label: pending.clientName,
           access: pending.access,
           peerLink: pending.peerLink,
-          client: deriveAuthClientMetadata({ request }),
+          client: deriveAuthClientMetadata({ request, remoteIngress }),
         })
         .pipe(
           Effect.catch((cause) =>

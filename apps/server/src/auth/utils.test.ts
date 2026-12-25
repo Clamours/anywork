@@ -1,6 +1,17 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
 
-import { deriveAuthClientMetadata, resolveSessionCookieName } from "./utils.ts";
+import {
+  INTERNAL_REMOTE_CHANNEL_HEADER,
+  INTERNAL_REMOTE_INGRESS_HEADER,
+} from "../cloud/IrohLoopbackGuards.ts";
+import * as ManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
+import {
+  deriveAuthClientMetadata,
+  resolveSessionCookieName,
+  resolveVerifiedRemoteIngress,
+} from "./utils.ts";
 
 describe("deriveAuthClientMetadata", () => {
   it("labels Electron user agents as Electron instead of Chrome", () => {
@@ -103,6 +114,85 @@ describe("deriveAuthClientMetadata", () => {
     });
     expect(metadata.userAgent).toContain("Electron/36.3.2");
   });
+
+  it("never misclassifies verified Iroh remote ingress traffic as loopback", () => {
+    const device = deriveAuthClientMetadata({
+      request: {
+        headers: { "x-forwarded-for": "127.0.0.1" },
+        source: { remoteAddress: "127.0.0.1" },
+      } as never,
+      remoteIngress: "device",
+    });
+    expect(device.ipAddress).toBe("iroh-p2p");
+
+    const gatewayWithForwardedIp = deriveAuthClientMetadata({
+      request: {
+        headers: { "x-forwarded-for": "198.51.100.42" },
+        source: { remoteAddress: "127.0.0.1" },
+      } as never,
+      remoteIngress: "gateway",
+    });
+    expect(gatewayWithForwardedIp.ipAddress).toBe("198.51.100.42");
+
+    const gatewayWithLoopbackForwardedIp = deriveAuthClientMetadata({
+      request: {
+        headers: { "x-forwarded-for": "127.0.0.1" },
+        source: { remoteAddress: "127.0.0.1" },
+      } as never,
+      remoteIngress: "gateway",
+    });
+    expect(gatewayWithLoopbackForwardedIp.ipAddress).toBe("iroh-gateway");
+  });
+});
+
+describe("resolveVerifiedRemoteIngress", () => {
+  it.effect(
+    "verifies loopback requests against CloudManagedEndpointRuntime and ignores non-loopback peers",
+    () =>
+      Effect.gen(function* () {
+        const runtimeLayer = Layer.mock(ManagedEndpointRuntime.CloudManagedEndpointRuntime)({
+          verifyRemoteIngress: (headers) =>
+            Effect.succeed(
+              headers[INTERNAL_REMOTE_INGRESS_HEADER] === "valid-secret"
+                ? (headers[INTERNAL_REMOTE_CHANNEL_HEADER] as "device" | "gateway")
+                : null,
+            ),
+        });
+
+        const valid = yield* resolveVerifiedRemoteIngress({
+          headers: {
+            [INTERNAL_REMOTE_INGRESS_HEADER]: "valid-secret",
+            [INTERNAL_REMOTE_CHANNEL_HEADER]: "device",
+          },
+          source: { remoteAddress: "127.0.0.1" },
+        } as never).pipe(Effect.provide(runtimeLayer));
+        expect(valid).toBe("device");
+
+        const nonLoopbackPeer = yield* resolveVerifiedRemoteIngress({
+          headers: {
+            [INTERNAL_REMOTE_INGRESS_HEADER]: "valid-secret",
+            [INTERNAL_REMOTE_CHANNEL_HEADER]: "device",
+          },
+          source: { remoteAddress: "192.168.1.50" },
+        } as never).pipe(Effect.provide(runtimeLayer));
+        expect(nonLoopbackPeer).toBeNull();
+
+        const spoofed = yield* resolveVerifiedRemoteIngress({
+          headers: {
+            [INTERNAL_REMOTE_INGRESS_HEADER]: "spoofed",
+            [INTERNAL_REMOTE_CHANNEL_HEADER]: "device",
+          },
+          source: { remoteAddress: "127.0.0.1" },
+        } as never).pipe(Effect.provide(runtimeLayer));
+        expect(spoofed).toBeNull();
+
+        const noHeader = yield* resolveVerifiedRemoteIngress({
+          headers: {},
+          source: { remoteAddress: "127.0.0.1" },
+        } as never);
+        expect(noHeader).toBeNull();
+      }),
+  );
 });
 
 describe("session cookie isolation", () => {

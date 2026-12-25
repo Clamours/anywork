@@ -226,6 +226,10 @@ describe("releaseManagedTunnelOnShutdown", () => {
             inspectConnector: Effect.succeed(harness.connector ?? null),
             readinessChanged: Stream.empty,
             withLinkStateLock: (effect) => effect,
+            setLocalOrigin: () => Effect.void,
+            readIrohInfo: Effect.succeed(null),
+            syncIrohPolicy: () => Effect.succeed(false),
+            verifyRemoteIngress: () => Effect.succeed(null),
           }),
         ),
         Effect.provideService(

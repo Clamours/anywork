@@ -1,12 +1,14 @@
 use std::collections::HashMap;
+use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, SyncSender};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, get, post, put};
@@ -176,10 +178,78 @@ struct HostState {
     shutdown: Notify,
 }
 
+const LOG_CHANNEL_CAPACITY: usize = 512;
+
+/// Non-blocking `MakeWriter` that offloads `stderr` writes onto a dedicated OS thread
+/// behind a bounded channel, so pipe backpressure from a parent process can never stall
+/// Tokio worker threads.
+#[derive(Clone)]
+struct NonBlockingWriter {
+    tx: SyncSender<Vec<u8>>,
+}
+
+struct NonBlockingWriterGuard {
+    tx: SyncSender<Vec<u8>>,
+    buf: Vec<u8>,
+}
+
+impl NonBlockingWriter {
+    fn spawn<W>(mut target: W) -> Self
+    where
+        W: Write + Send + 'static,
+    {
+        let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(LOG_CHANNEL_CAPACITY);
+        let _ = std::thread::Builder::new()
+            .name("anywork-tunnel-log".to_owned())
+            .spawn(move || {
+                while let Ok(chunk) = rx.recv() {
+                    if target.write_all(&chunk).is_err() {
+                        break;
+                    }
+                    let _ = target.flush();
+                }
+            });
+        Self { tx }
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for NonBlockingWriter {
+    type Writer = NonBlockingWriterGuard;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        NonBlockingWriterGuard {
+            tx: self.tx.clone(),
+            buf: Vec::with_capacity(256),
+        }
+    }
+}
+
+impl Write for NonBlockingWriterGuard {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.buf.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Drop for NonBlockingWriterGuard {
+    fn drop(&mut self) {
+        if !self.buf.is_empty() {
+            let chunk = std::mem::take(&mut self.buf);
+            // Drop excess log lines rather than blocking async worker threads on a stalled pipe.
+            let _ = self.tx.try_send(chunk);
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    let stderr_writer = NonBlockingWriter::spawn(io::stderr());
     tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
+        .with_writer(stderr_writer)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "warn,anywork_tunnel=info,tunnel_core=info".into()),
@@ -453,10 +523,12 @@ async fn host_update_policy(
     let gateway_peer_count = next.gateway_peers.len();
     let gateway_enabled = next.gateway_enabled;
 
-    {
+    let policy_changed = {
         let mut guard = state.allowlist.write().await;
+        let changed = *guard != next;
         *guard = next.clone();
-    }
+        changed
+    };
 
     // Immediately terminate active connections whose peer/channel was revoked.
     let mut revoked_connections = 0usize;
@@ -473,13 +545,22 @@ async fn host_update_policy(
         });
     }
 
-    info!(
-        device_peer_count,
-        gateway_peer_count,
-        gateway_enabled,
-        revoked_connections,
-        "updated host peer allowlist"
-    );
+    if policy_changed || revoked_connections > 0 {
+        info!(
+            device_peer_count,
+            gateway_peer_count,
+            gateway_enabled,
+            revoked_connections,
+            "updated host peer allowlist"
+        );
+    } else {
+        debug!(
+            device_peer_count,
+            gateway_peer_count,
+            gateway_enabled,
+            "refreshed unchanged host peer allowlist"
+        );
+    }
 
     Ok(Json(PolicyUpdateResponse {
         ok: true,
@@ -818,8 +899,45 @@ async fn shutdown_signal() -> Result<()> {
         _ = ctrl_c => {}
         _ = terminate => {}
     }
-    if false {
-        bail!("unreachable");
-    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Barrier;
+    use tracing_subscriber::fmt::MakeWriter;
+
+    struct BlockingWriter {
+        gate: Arc<Barrier>,
+        blocked_once: bool,
+    }
+
+    impl Write for BlockingWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if !self.blocked_once {
+                self.blocked_once = true;
+                self.gate.wait();
+            }
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn non_blocking_writer_drops_excess_instead_of_blocking_callers() {
+        let gate = Arc::new(Barrier::new(2));
+        let writer = NonBlockingWriter::spawn(BlockingWriter {
+            gate: gate.clone(),
+            blocked_once: false,
+        });
+        for i in 0..(LOG_CHANNEL_CAPACITY * 4) {
+            let mut guard = writer.make_writer();
+            writeln!(guard, "line-{i}").unwrap();
+        }
+        gate.wait();
+    }
 }

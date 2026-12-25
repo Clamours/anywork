@@ -571,9 +571,8 @@ const layerAuth = EnvironmentAuth.layer.pipe(
   Layer.provide(ServerSecretStore.layer),
 );
 
-const layerCloudManagedEndpointRuntime = Layer.mergeAll(
-  layerRelayClient,
-  CloudManagedEndpointRuntime.layer,
+const layerCloudManagedEndpointRuntime = CloudManagedEndpointRuntime.layer.pipe(
+  Layer.provideMerge(layerRelayClient),
 );
 
 const layerScheduledTaskWebhookOrigin = Layer.effect(
@@ -1188,9 +1187,7 @@ const layerMakeServer = Layer.unwrap(
               Stream.runForEach(recoverManagedTunnel),
               Effect.forkScoped,
             );
-            const runIrohHeartbeat = (
-              cloudLink.sendIrohHeartbeat?.() ?? Effect.succeed(false)
-            ).pipe(
+            const runIrohHeartbeat = cloudLink.sendIrohHeartbeat().pipe(
               Effect.catchCause((cause) =>
                 Cause.hasInterrupts(cause)
                   ? Effect.interrupt

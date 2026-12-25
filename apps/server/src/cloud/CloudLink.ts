@@ -508,7 +508,7 @@ export class CloudLink extends Context.Service<
       | EnvironmentAuth.ServerAuthInternalError
       | ManagedLimits.ManagedPolicyRefusedError
     >;
-    readonly sendIrohHeartbeat?: (
+    readonly sendIrohHeartbeat: (
       capabilities?: Partial<RelayGatewayCapabilities>,
     ) => Effect.Effect<boolean, CloudLinkInternalError | RelayRequestError>;
     readonly reconcileDesiredLinkIfStillDesired: (
@@ -770,7 +770,7 @@ const make = Effect.gen(function* () {
         const config = Option.getOrNull(decodeRuntimeConfig(bytesToString(runtimeBytes.value)));
         if (config === null || !isSupportedManagedProviderKind(config.providerKind)) return false;
         if (config.providerKind === "iroh") {
-          yield* endpointRuntime.setLocalOrigin?.(parsedOrigin.origin) ?? Effect.void;
+          yield* endpointRuntime.setLocalOrigin(parsedOrigin.origin);
           const status = yield* endpointRuntime.applyConfig(config);
           if (status.status !== "running") {
             return yield* new CloudLinkEndpointUnavailableError({
@@ -964,7 +964,7 @@ const make = Effect.gen(function* () {
       });
       yield* setCliDesiredCloudLink(true, mode).pipe(withSecrets);
       if (link.endpointRuntime?.providerKind === "iroh") {
-        yield* endpointRuntime.setLocalOrigin?.(parsedOrigin.origin) ?? Effect.void;
+        yield* endpointRuntime.setLocalOrigin(parsedOrigin.origin);
       }
       yield* applyCloudRelayConfig(
         {
@@ -1066,7 +1066,7 @@ const make = Effect.gen(function* () {
   const sendIrohHeartbeat = Effect.fn("environment.cloud.sendIrohHeartbeat")(function* (
     capabilityOverrides?: Partial<RelayGatewayCapabilities>,
   ) {
-    const irohInfo = endpointRuntime.readIrohInfo ? yield* endpointRuntime.readIrohInfo : null;
+    const irohInfo = yield* endpointRuntime.readIrohInfo;
     if (!irohInfo) return false;
     const [relayUrlBytes, credentialBytes] = yield* Effect.all([
       secrets.get(RELAY_URL_SECRET),
@@ -1099,13 +1099,11 @@ const make = Effect.gen(function* () {
       },
       schema: RelayEnvironmentHeartbeatResponse,
     });
-    if (endpointRuntime.syncIrohPolicy) {
-      yield* endpointRuntime.syncIrohPolicy({
-        devicePeers: response.allowedDevicePeers,
-        gatewayPeers: response.allowedGatewayPeers,
-        capabilities,
-      });
-    }
+    yield* endpointRuntime.syncIrohPolicy({
+      devicePeers: response.allowedDevicePeers,
+      gatewayPeers: response.allowedGatewayPeers,
+      capabilities,
+    });
     return true;
   });
 
@@ -1133,7 +1131,7 @@ const make = Effect.gen(function* () {
         try: () => parseManagedEndpointLocalOrigin(localOrigin),
         catch: () => new CloudLinkOriginInvalidError({ origin: "local" }),
       });
-      yield* endpointRuntime.setLocalOrigin?.(parsedOrigin.origin) ?? Effect.void;
+      yield* endpointRuntime.setLocalOrigin(parsedOrigin.origin);
       const status = yield* endpointRuntime.applyConfig(config);
       if (status.status !== "running") {
         return yield* new CloudLinkEndpointUnavailableError({
@@ -1319,7 +1317,7 @@ const make = Effect.gen(function* () {
           localHttpHost: loopbackUrlHostForAddress(address),
           localHttpPort: address.port,
         } satisfies RelayManagedEndpointOrigin;
-        yield* endpointRuntime.setLocalOrigin?.(localOrigin) ?? Effect.void;
+        yield* endpointRuntime.setLocalOrigin(localOrigin);
         const result = yield* applyCloudRelayConfig(payload, {
           replaceRevokedLink: true,
           confirmedOrigin: localOrigin,

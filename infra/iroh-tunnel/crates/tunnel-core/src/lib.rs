@@ -48,7 +48,7 @@ impl TunnelChannel {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PeerAllowlist {
     pub device_peers: HashSet<EndpointId>,
     pub gateway_peers: HashSet<EndpointId>,

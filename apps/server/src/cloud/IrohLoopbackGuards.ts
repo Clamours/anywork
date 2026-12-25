@@ -1,15 +1,21 @@
-// @effect-diagnostics nodeBuiltinImport:off - loopback ingress proxy guards sit at the Node HTTP/TCP boundary.
+// @effect-diagnostics nodeBuiltinImport:off -- loopback ingress proxy guards sit at the Node HTTP/TCP boundary.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import { GUEST_ROUTE_PREFIX } from "@t3tools/contracts";
 import type { RelayGatewayCapabilities } from "@t3tools/contracts/relay";
+import * as Mac from "effect/crypto/Mac";
+import * as Effect from "effect/Effect";
+import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 
 const WEBHOOK_ROUTE_PREFIX = "/api/hooks";
 const WELL_KNOWN_ENVIRONMENT_PATH = "/.well-known/t3/environment";
 
 export const INTERNAL_REMOTE_INGRESS_HEADER = "x-anywork-remote-ingress";
 export const INTERNAL_REMOTE_CHANNEL_HEADER = "x-anywork-remote-channel";
+
+export type IrohRemoteIngressChannel = "device" | "gateway";
 
 const STATIC_GUEST_ASSET_PREFIXES = ["/assets/", "/fonts/", "/_vite/"] as const;
 const STATIC_GUEST_EXACT_PATHS = new Set([
@@ -27,6 +33,18 @@ const GATEWAY_ALWAYS_DENIED_PREFIXES = [
   "/api/auth/bootstrap",
   "/api/internal/",
 ] as const;
+
+export class IrohLoopbackProxyError extends Schema.TaggedError<IrohLoopbackProxyError>()(
+  "IrohLoopbackProxyError",
+  {
+    operation: Schema.Literals(["listen"]),
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return "Failed to start Iroh loopback ingress proxies.";
+  }
+}
 
 function normalizeRequestPathname(rawUrl: string | undefined): string | null {
   if (!rawUrl || !rawUrl.startsWith("/")) return null;
@@ -113,24 +131,50 @@ export interface IrohLoopbackProxies {
   readonly deviceAddr: string;
   readonly gatewayAddr: string;
   readonly ingressSecret: string;
-  readonly close: () => Promise<void>;
+}
+
+const utf8Encoder = new TextEncoder();
+
+/**
+ * Verifies the internal remote-ingress header pair injected by `IrohLoopbackGuards`
+ * using constant-time comparison against the active sidecar's secret.
+ */
+export function verifyIrohRemoteIngressHeader(
+  headers: Readonly<Record<string, string | ReadonlyArray<string> | undefined>>,
+  expectedSecret: string | null | undefined,
+): IrohRemoteIngressChannel | null {
+  if (!expectedSecret) return null;
+  const rawSecret = headers[INTERNAL_REMOTE_INGRESS_HEADER];
+  const rawChannel = headers[INTERNAL_REMOTE_CHANNEL_HEADER];
+  if (typeof rawSecret !== "string" || (rawChannel !== "device" && rawChannel !== "gateway")) {
+    return null;
+  }
+  const actualBytes = utf8Encoder.encode(rawSecret);
+  const expectedBytes = utf8Encoder.encode(expectedSecret);
+  if (actualBytes.byteLength !== expectedBytes.byteLength) {
+    return null;
+  }
+  return Mac.timingSafeEqual(actualBytes, expectedBytes) ? rawChannel : null;
+}
+
+function shouldStripInboundHeader(lower: string, channel: IrohRemoteIngressChannel): boolean {
+  return (
+    lower === INTERNAL_REMOTE_INGRESS_HEADER ||
+    lower === INTERNAL_REMOTE_CHANNEL_HEADER ||
+    lower === "x-anywork-gateway-channel" ||
+    (channel === "device" && lower.startsWith("x-forwarded-"))
+  );
 }
 
 function sanitizeAndMarkHeaders(
   rawHeaders: NodeHttp.IncomingHttpHeaders,
-  channel: "device" | "gateway",
+  channel: IrohRemoteIngressChannel,
   ingressSecret: string,
 ): NodeHttp.OutgoingHttpHeaders {
   const out: NodeHttp.OutgoingHttpHeaders = {};
   for (const [key, value] of Object.entries(rawHeaders)) {
     if (value === undefined) continue;
-    const lower = key.toLowerCase();
-    if (
-      lower === INTERNAL_REMOTE_INGRESS_HEADER ||
-      lower === INTERNAL_REMOTE_CHANNEL_HEADER ||
-      lower === "x-anywork-gateway-channel" ||
-      (channel === "device" && lower.startsWith("x-forwarded-"))
-    ) {
+    if (shouldStripInboundHeader(key.toLowerCase(), channel)) {
       continue;
     }
     out[key] = Array.isArray(value) ? [...value] : value;
@@ -143,7 +187,7 @@ function sanitizeAndMarkHeaders(
 function createGuardedProxyServer(input: {
   readonly upstreamHost: string;
   readonly upstreamPort: number;
-  readonly channel: "device" | "gateway";
+  readonly channel: IrohRemoteIngressChannel;
   readonly ingressSecret: string;
   readonly allowRequest: (req: NodeHttp.IncomingMessage, isUpgrade: boolean) => boolean;
 }): NodeHttp.Server {
@@ -198,13 +242,7 @@ function createGuardedProxyServer(input: {
       for (let i = 0; i < req.rawHeaders.length; i += 2) {
         const name = req.rawHeaders[i];
         const val = req.rawHeaders[i + 1] ?? "";
-        if (!name) continue;
-        const lower = name.toLowerCase();
-        if (
-          lower === INTERNAL_REMOTE_INGRESS_HEADER ||
-          lower === INTERNAL_REMOTE_CHANNEL_HEADER ||
-          lower === "x-anywork-gateway-channel"
-        ) {
+        if (!name || shouldStripInboundHeader(name.toLowerCase(), input.channel)) {
           continue;
         }
         lines.push(`${name}: ${val}`);
@@ -247,53 +285,61 @@ function closeServer(server: NodeHttp.Server): Promise<void> {
 }
 
 /**
- * Starts dedicated `remote-device` and `remote-gateway` loopback listeners for `anywork-tunnel host`.
- * Both mark requests as remote (preventing loopback privilege escalation); `gateway` additionally
- * enforces hard route allowlists derived from the host's active capability toggles.
+ * Acquires dedicated `remote-device` and `remote-gateway` loopback listeners for `anywork-tunnel host`
+ * bound to the current Effect `Scope`. Both mark requests as remote (preventing loopback privilege
+ * escalation); `gateway` additionally enforces route allowlists derived from active capability toggles.
  */
-export async function startIrohLoopbackProxies(input: {
-  readonly upstreamHost: string;
-  readonly upstreamPort: number;
-  readonly getCapabilities: () => RelayGatewayCapabilities;
-  readonly ingressSecret?: string;
-}): Promise<IrohLoopbackProxies> {
-  const ingressSecret = input.ingressSecret ?? NodeCrypto.randomBytes(24).toString("hex");
-  const deviceServer = createGuardedProxyServer({
-    upstreamHost: input.upstreamHost,
-    upstreamPort: input.upstreamPort,
-    channel: "device",
-    ingressSecret,
-    allowRequest: () => true,
-  });
-  const gatewayServer = createGuardedProxyServer({
-    upstreamHost: input.upstreamHost,
-    upstreamPort: input.upstreamPort,
-    channel: "gateway",
-    ingressSecret,
-    allowRequest: (req, isUpgrade) =>
-      isGatewayRouteAllowed({
-        rawUrl: req.url,
-        method: req.method,
-        isUpgrade,
-        capabilities: input.getCapabilities(),
-      }),
-  });
-
-  try {
-    const [deviceAddr, gatewayAddr] = await Promise.all([
-      listenLoopback(deviceServer),
-      listenLoopback(gatewayServer),
-    ]);
-    return {
-      deviceAddr,
-      gatewayAddr,
+export const acquireIrohLoopbackProxies = Effect.fn("IrohLoopbackGuards.acquire")(
+  function* (input: {
+    readonly upstreamHost: string;
+    readonly upstreamPort: number;
+    readonly getCapabilities: () => RelayGatewayCapabilities;
+    readonly ingressSecret?: string;
+  }): Effect.fn.Return<IrohLoopbackProxies, IrohLoopbackProxyError, Scope.Scope> {
+    const ingressSecret = input.ingressSecret ?? NodeCrypto.randomBytes(24).toString("hex");
+    const deviceServer = createGuardedProxyServer({
+      upstreamHost: input.upstreamHost,
+      upstreamPort: input.upstreamPort,
+      channel: "device",
       ingressSecret,
-      close: async () => {
-        await Promise.all([closeServer(deviceServer), closeServer(gatewayServer)]);
-      },
-    };
-  } catch (error) {
-    await Promise.all([closeServer(deviceServer), closeServer(gatewayServer)]);
-    throw error;
-  }
-}
+      allowRequest: () => true,
+    });
+    const gatewayServer = createGuardedProxyServer({
+      upstreamHost: input.upstreamHost,
+      upstreamPort: input.upstreamPort,
+      channel: "gateway",
+      ingressSecret,
+      allowRequest: (req, isUpgrade) =>
+        isGatewayRouteAllowed({
+          rawUrl: req.url,
+          method: req.method,
+          isUpgrade,
+          capabilities: input.getCapabilities(),
+        }),
+    });
+
+    return yield* Effect.acquireRelease(
+      Effect.tryPromise({
+        try: async (): Promise<IrohLoopbackProxies> => {
+          try {
+            const [deviceAddr, gatewayAddr] = await Promise.all([
+              listenLoopback(deviceServer),
+              listenLoopback(gatewayServer),
+            ]);
+            return { deviceAddr, gatewayAddr, ingressSecret };
+          } catch (error) {
+            await Promise.all([closeServer(deviceServer), closeServer(gatewayServer)]);
+            throw error;
+          }
+        },
+        catch: (cause) => new IrohLoopbackProxyError({ operation: "listen", cause }),
+      }),
+      () =>
+        Effect.promise(() =>
+          Promise.all([closeServer(deviceServer), closeServer(gatewayServer)]).then(
+            () => undefined,
+          ),
+        ),
+    );
+  },
+);

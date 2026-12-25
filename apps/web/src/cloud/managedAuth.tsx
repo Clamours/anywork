@@ -16,25 +16,26 @@ import { environmentCatalog } from "../connection/catalog";
 import { runtime } from "../lib/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { type CloudAuthAccountSource, useCloudAuth } from "./betterAuthClient";
-import {
-  resetDesktopIrohPeerRegistration,
-  syncDesktopIrohClientPeer,
-} from "./irohPeerRegistration";
+import { createDesktopIrohPeerRegistrar } from "./irohPeerRegistration";
+
+const desktopIrohPeerRegistrar = createDesktopIrohPeerRegistrar();
 
 export function deactivateManagedRelayAuthentication(): void {
-  resetDesktopIrohPeerRegistration();
+  desktopIrohPeerRegistrar.reset();
   setManagedRelaySession(appAtomRegistry, null);
 }
 
 export function activateManagedRelayAuthentication(
   accountId: string,
-  readClerkToken: () => Promise<string | null>,
+  readSessionToken: () => Promise<string | null>,
 ): void {
   setManagedRelaySession(appAtomRegistry, {
     accountId,
-    readClerkToken,
+    readClerkToken: readSessionToken,
   });
-  void syncDesktopIrohClientPeer(accountId, readClerkToken);
+  void runtime
+    .runPromiseExit(desktopIrohPeerRegistrar.register({ accountId, readSessionToken }))
+    .catch(() => undefined);
 }
 
 // A failed route removal fails the switch, so the next account never activates over the old routes.

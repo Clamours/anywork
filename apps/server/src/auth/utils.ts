@@ -9,8 +9,16 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeNet from "node:net";
 import { normalizeHostname } from "@t3tools/shared/hostClassification";
 import * as Mac from "effect/crypto/Mac";
+import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
+
+import {
+  INTERNAL_REMOTE_INGRESS_HEADER,
+  type IrohRemoteIngressChannel,
+} from "../cloud/IrohLoopbackGuards.ts";
+import * as ManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
 
 const SESSION_COOKIE_NAME = "t3_session";
 
@@ -169,8 +177,45 @@ function readRemoteAddressFromSource(source: unknown): string | undefined {
 const isLoopbackIpAddress = (address: string): boolean =>
   (NodeNet.isIPv4(address) && address.startsWith("127.")) || address === "::1";
 
-// A loopback peer is a local reverse proxy (Tailscale Serve); trust only the entry it appended.
-function resolveClientIpAddress(request: HttpServerRequest.HttpServerRequest): string | undefined {
+/**
+ * Checks whether an incoming loopback request carries a valid internal Iroh remote-ingress secret
+ * minted by the active `CloudManagedEndpointRuntime` loopback guard.
+ */
+// Per-request verification inside the enclosing HTTP request span; keep untraced.
+export const resolveVerifiedRemoteIngress = Effect.fnUntraced(function* (
+  request: HttpServerRequest.HttpServerRequest,
+): Effect.fn.Return<IrohRemoteIngressChannel | null> {
+  if (typeof request.headers[INTERNAL_REMOTE_INGRESS_HEADER] !== "string") {
+    return null;
+  }
+  const peer = readRemoteAddressFromSource(request.source);
+  if (peer !== undefined && !isLoopbackIpAddress(peer)) {
+    return null;
+  }
+  const runtime = yield* Effect.serviceOption(ManagedEndpointRuntime.CloudManagedEndpointRuntime);
+  if (Option.isNone(runtime)) {
+    return null;
+  }
+  return yield* runtime.value.verifyRemoteIngress(request.headers);
+});
+
+// A loopback peer is a local reverse proxy (Tailscale Serve or Iroh loopback guards); trust only
+// the entry it appended. Verified Iroh remote ingress never falls back to a loopback IP so remote
+// peers are never misclassified as local clients.
+function resolveClientIpAddress(
+  request: HttpServerRequest.HttpServerRequest,
+  remoteIngress?: IrohRemoteIngressChannel | null,
+): string | undefined {
+  if (remoteIngress === "device") {
+    return "iroh-p2p";
+  }
+  if (remoteIngress === "gateway") {
+    const forwarded = normalizeIpAddress(request.headers["x-forwarded-for"]?.split(",").at(-1));
+    if (forwarded && NodeNet.isIP(forwarded) !== 0 && !isLoopbackIpAddress(forwarded)) {
+      return forwarded;
+    }
+    return "iroh-gateway";
+  }
   const peer = readRemoteAddressFromSource(request.source);
   if (!peer || !isLoopbackIpAddress(peer)) {
     return peer;
@@ -182,9 +227,10 @@ function resolveClientIpAddress(request: HttpServerRequest.HttpServerRequest): s
 export function deriveAuthClientMetadata(input: {
   readonly request: HttpServerRequest.HttpServerRequest;
   readonly presented?: AuthClientPresentationMetadata;
+  readonly remoteIngress?: IrohRemoteIngressChannel | null;
 }): AuthClientMetadata {
   const userAgent = normalizeNonEmptyString(input.request.headers["user-agent"]);
-  const ipAddress = resolveClientIpAddress(input.request);
+  const ipAddress = resolveClientIpAddress(input.request, input.remoteIngress);
   const os = input.presented?.os ?? inferOs(userAgent);
   const browser = inferBrowser(userAgent);
   return {

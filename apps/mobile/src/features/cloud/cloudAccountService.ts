@@ -28,10 +28,12 @@ import {
 import type { MobileCloudAuthSource } from "./betterAuthClient";
 import { removeCloudEnvironments } from "./cloud-drafts";
 import { clearConnectOnboardingRequest, requestConnectOnboarding } from "./connectOnboarding";
-import { registerMobileIrohPeer, resetMobileIrohPeerRegistration } from "./irohTunnel";
+import { createMobileIrohPeerRegistrar } from "./irohTunnel";
+
+const mobileIrohPeerRegistrar = createMobileIrohPeerRegistrar();
 
 export function deactivateCloudRelayAccount(): void {
-  resetMobileIrohPeerRegistration();
+  mobileIrohPeerRegistrar.reset();
   setAgentAwarenessRelayTokenProvider(null);
   setManagedRelaySession(appAtomRegistry, null);
 }
@@ -51,7 +53,7 @@ export function activateCloudRelayAccount(
         const storage = yield* MobileStorage.MobileStorage;
         const deviceId = yield* storage.loadOrCreateAgentAwarenessDeviceId;
         const label = authClientMetadata(Constants.expoConfig?.version).label;
-        yield* registerMobileIrohPeer({
+        yield* mobileIrohPeerRegistrar.register({
           accountId,
           readSessionToken: tokenProvider,
           deviceId,

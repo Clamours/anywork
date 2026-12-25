@@ -36,7 +36,7 @@ import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
 import * as EnvironmentAuth from "./EnvironmentAuth.ts";
 import * as SessionStore from "./SessionStore.ts";
-import { deriveAuthClientMetadata } from "./utils.ts";
+import { deriveAuthClientMetadata, resolveVerifiedRemoteIngress } from "./utils.ts";
 import { checkRequestDpopProof } from "./dpop.ts";
 import { requestUrl } from "../requestUrl.ts";
 
@@ -319,9 +319,10 @@ export const layer = HttpApiBuilder.group(
               sessions.cookieName,
               sessions.legacyCookieName,
             );
+            const remoteIngress = yield* resolveVerifiedRemoteIngress(request);
             const result = yield* serverAuth.createBrowserSession(
               args.payload.credential,
-              deriveAuthClientMetadata({ request }),
+              deriveAuthClientMetadata({ request, remoteIngress }),
               previousCredential &&
                 EnvironmentAuth.isBrowserCookieCredential(previousCredential.source)
                 ? previousCredential.token
@@ -407,11 +408,13 @@ export const layer = HttpApiBuilder.group(
                 proof.consume,
               );
             }
+            const remoteIngress = yield* resolveVerifiedRemoteIngress(request);
             return yield* serverAuth.exchangeBootstrapCredentialForAccessToken(
               args.payload.subject_token,
               requestedScopes,
               deriveAuthClientMetadata({
                 request,
+                remoteIngress,
                 presented: {
                   ...(args.payload.client_label ? { label: args.payload.client_label } : {}),
                   ...(args.payload.client_device_type
