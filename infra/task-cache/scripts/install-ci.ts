@@ -16,9 +16,10 @@ await NodeFSP.writeFile(
     module: NodePath.join(root, "infra/task-cache/src/runHook.ts"),
   }),
 );
-const { endpoint } = JSON.parse(
-  await NodeFSP.readFile(NodePath.join(root, ".task-cache.json"), "utf8"),
-);
+const endpoint =
+  process.env.T3_TASK_CACHE_ENDPOINT ||
+  JSON.parse(await NodeFSP.readFile(NodePath.join(root, ".task-cache.json"), "utf8")).endpoint;
+if (typeof endpoint !== "string" || !endpoint) throw new Error("Missing task-cache endpoint");
 const token = process.env.T3_TASK_CACHE_READ_TOKEN;
 if (!token || token.length < 32) throw new Error("Missing task-cache read credential");
 const credentialFile = NodePath.join(NodeOS.homedir(), ".config/t3-task-cache/credentials.json");

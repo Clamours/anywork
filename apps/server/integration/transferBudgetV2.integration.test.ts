@@ -69,8 +69,6 @@ import {
 import { makeSqlStatementCounter } from "./SqlStatementCounter.integration.ts";
 import {
   formatTransferBudgetReport,
-  formatTransferBudgetResult,
-  formatTransferBudgetScenarios,
   transferBudgetViolations,
   type TransferBudgetRun,
 } from "./TransferBudgetReport.integration.ts";
@@ -640,19 +638,10 @@ it.live("reports V2 thread HTTP and WebSocket transfer budgets", () =>
     }
     const fs = yield* FileSystem.FileSystem;
     const report = formatTransferBudgetReport(runs);
-    const outputPaths = yield* Config.all({
-      report: Config.String("ANYWORK_TRANSFER_BUDGET_REPORT_PATH").pipe(Config.withDefault("")),
-      result: Config.String("ANYWORK_TRANSFER_BUDGET_RESULT_PATH").pipe(Config.withDefault("")),
-      scenarios: Config.String("ANYWORK_TRANSFER_BUDGET_SCENARIOS_PATH").pipe(
-        Config.withDefault(""),
-      ),
-    });
-    for (const [path, contents] of [
-      [outputPaths.report, report],
-      [outputPaths.result, formatTransferBudgetResult(runs)],
-      [outputPaths.scenarios, formatTransferBudgetScenarios(runs)],
-    ])
-      if (path && contents) yield* fs.writeFileString(path, contents);
+    const reportPath = yield* Config.String("ANYWORK_TRANSFER_BUDGET_REPORT_PATH").pipe(
+      Config.withDefault(""),
+    );
+    if (reportPath) yield* fs.writeFileString(reportPath, report);
     yield* Effect.log(report);
     assert.deepEqual(transferBudgetViolations(runs), []);
   }).pipe(Effect.provide(NodeServices.layer)),

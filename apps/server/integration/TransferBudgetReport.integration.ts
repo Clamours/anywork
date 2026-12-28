@@ -113,7 +113,6 @@ const TRANSFER_BUDGETS: Readonly<Record<string, ProviderTransferBudget>> = {
 
 // Decoded bytes, not wire bytes: phones parse and keep the decoded JSON. About 15% above the
 // observed 95 KB history page, so a page without the ID table (130 KB) or row budgets fails.
-// Kept apart from TRANSFER_BUDGET because the PR comment validates its keys.
 const LONG_TURN_PAGE_BUDGET = {
   decodedBytes: 110_000,
   rows: 75,
@@ -189,43 +188,6 @@ function serverEgressWireBytes(run: TransferBudgetRun): number {
     run.measuredTurnShellWebSocket.wireBytes +
     run.measuredTurnSecondClientWebSocket.wireBytes
   );
-}
-
-function observedTransfer(run: TransferBudgetRun) {
-  return {
-    totalWireBytes: totalWireBytes(run),
-    threadSnapshotWireBytes: run.threadSnapshot.wireBytes,
-    threadSnapshotDecodedBytes: run.threadSnapshot.decodedBodyBytes,
-    measuredTurnWebSocketWireBytes: run.measuredTurnWebSocket.wireBytes,
-    measuredTurnWebSocketDecodedBytes: run.measuredTurnWebSocket.decodedBytes,
-    measuredTurnWebSocketMessages: run.measuredTurnWebSocket.messages,
-  };
-}
-
-export function formatTransferBudgetResult(runs: ReadonlyArray<TransferBudgetRun>): string {
-  const providers = Object.fromEntries(
-    runs.flatMap((run) => {
-      const ceiling = TRANSFER_BUDGETS[run.provider];
-      return ceiling ? [[run.provider, { observed: observedTransfer(run), ceiling }]] : [];
-    }),
-  );
-
-  return `${JSON.stringify(
-    {
-      schemaVersion: 1,
-      scenario: {
-        id: "thread-transfer-v2",
-        historyTurns: TRANSFER_HISTORY_TURN_COUNT,
-        historyCommandToolsPerTurn: TRANSFER_HISTORY_TOOLS_PER_TURN,
-        historyMcpResultBytes: TRANSFER_HISTORY_MCP_RESULT_BYTES,
-        measuredCommandTools: TRANSFER_MEASURED_TOOLS,
-        measuredMcpResultBytes: TRANSFER_MEASURED_MCP_RESULT_BYTES,
-      },
-      providers,
-    },
-    null,
-    2,
-  )}\n`;
 }
 
 function formatBytes(bytes: number): string {
@@ -335,9 +297,8 @@ function socketRows(
 }
 
 /**
- * Every scenario figure beyond the thread totals. The violations, the report table and the PR
- * comment's scenario file all read this list, so a row added here reaches all three. The PR
- * comment only accepts letters, digits, spaces, commas and hyphens in `phase` and `metric`.
+ * Every scenario figure beyond the thread totals. Both the pass/fail check and the report table
+ * read this list, so a row added here reaches both.
  */
 function scenarioRows(run: TransferBudgetRun): ScenarioRow[] {
   return [
@@ -391,19 +352,6 @@ function scenarioRows(run: TransferBudgetRun): ScenarioRow[] {
       maximum: STALE_TODO_BUDGET.records[kind],
     })),
   ];
-}
-
-/** The budgeted scenario figures, for the PR comment to compare with `main`. */
-export function formatTransferBudgetScenarios(runs: ReadonlyArray<TransferBudgetRun>): string {
-  const providers = Object.fromEntries(
-    runs.map((run) => [
-      run.provider,
-      scenarioRows(run).flatMap(({ maximum, ...row }) =>
-        maximum === undefined ? [] : [{ ...row, ceiling: maximum }],
-      ),
-    ]),
-  );
-  return `${JSON.stringify({ schemaVersion: 1, providers }, null, 2)}\n`;
 }
 
 export function transferBudgetViolations(runs: ReadonlyArray<TransferBudgetRun>): string[] {
@@ -462,7 +410,7 @@ export function formatTransferBudgetReport(runs: ReadonlyArray<TransferBudgetRun
     ...runs.flatMap((run) => {
       const budget = TRANSFER_BUDGETS[run.provider];
       if (!budget) return [];
-      const observed = observedTransfer(run).totalWireBytes;
+      const observed = totalWireBytes(run);
       return [
         `| ${run.provider} | ${formatBytes(observed)} | ${formatBytes(budget.totalWireBytes)} | ${observed <= budget.totalWireBytes ? "PASS" : "FAIL"} |`,
       ];

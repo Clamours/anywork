@@ -64,9 +64,17 @@ if (process.argv.includes("--uninstall")) {
   process.exit(0);
 }
 
-const { endpoint: defaultEndpoint } = JSON.parse(
-  await NodeFSP.readFile(NodePath.join(root, ".task-cache.json"), "utf8"),
-);
+const readDefaultEndpoint = async () => {
+  try {
+    const parsed = JSON.parse(
+      await NodeFSP.readFile(NodePath.join(root, ".task-cache.json"), "utf8"),
+    );
+    return typeof parsed.endpoint === "string" ? parsed.endpoint : "";
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return "";
+    throw error;
+  }
+};
 let credentials: Record<string, { name: string; token: string }> = {};
 try {
   credentials = JSON.parse(
@@ -83,7 +91,7 @@ const prompt = NodeReadlinePromises.createInterface({
   input: process.stdin,
   output: process.stdout,
 });
-let endpoint = process.env.T3_CACHE_SETUP_URL || defaultEndpoint;
+let endpoint = process.env.T3_CACHE_SETUP_URL || (await readDefaultEndpoint());
 let name = process.env.T3_CACHE_SETUP_NAME || credentials[endpoint]?.name;
 let token = process.env.T3_CACHE_SETUP_TOKEN || credentials[endpoint]?.token;
 const initialEndpoint = endpoint;
@@ -136,6 +144,7 @@ try {
 }
 if (!name || !token || !/^[a-z0-9-]{1,64}$/.test(name) || token.length < 32)
   throw new Error("A valid developer name and credential token are required.");
+if (!endpoint) throw new Error("Missing .task-cache.json and T3_CACHE_SETUP_URL.");
 const url = new URL(endpoint);
 if (
   (url.protocol !== "https:" &&

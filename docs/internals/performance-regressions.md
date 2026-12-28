@@ -87,10 +87,8 @@ the node, subagent, plan, provider turn and checkpoint counts of the bounded sna
 of 40 finished runs behind one working run, so finished runs cannot ride along with a window. The
 working run has a ready context handoff, so its history cannot ride along either.
 
-CI prints every row in the job summary. The pull request comment compares the budgeted rows with
-`main`, lists the rows that changed or failed, and names each ceiling a pull request raises. A row
-added to `scenarioRows` in `TransferBudgetReport.integration.ts` reaches the pass/fail check, the
-summary and the comment.
+CI prints every row in the job summary. A row added to `scenarioRows` in
+`TransferBudgetReport.integration.ts` reaches both the pass/fail check and the summary.
 
 The server config has its own budget in `apps/server/src/ws.test.ts`. A client that asks for
 catalog digests and status deltas gets the provider list of its first config in under 1 KiB, for a
