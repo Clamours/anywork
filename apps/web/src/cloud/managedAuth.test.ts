@@ -1,5 +1,6 @@
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { appAtomRegistry } from "../rpc/atomRegistry";
@@ -14,7 +15,7 @@ vi.mock("./betterAuthClient", () => ({
 
 vi.mock("../lib/runtime", () => ({
   runtime: {
-    runPromiseExit: vi.fn(),
+    runPromiseExit: vi.fn(async () => Exit.void),
   },
 }));
 
