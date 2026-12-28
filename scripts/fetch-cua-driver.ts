@@ -13,6 +13,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   COMPUTER_DRIVER_BINARY_NAME_UNIX,
   COMPUTER_DRIVER_BINARY_NAME_WIN,
+  CUA_DRIVER_RELEASE_VERSION,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Duration from "effect/Duration";
@@ -36,7 +37,7 @@ export const CuaDriverArch = Schema.Literals(["arm64", "x64", "universal"]);
 export type CuaDriverPlatform = typeof CuaDriverPlatform.Type;
 export type CuaDriverArch = typeof CuaDriverArch.Type;
 
-export const DEFAULT_CUA_DRIVER_VERSION = "0.76.3";
+export const DEFAULT_CUA_DRIVER_VERSION = CUA_DRIVER_RELEASE_VERSION;
 export const DEFAULT_CUA_DRIVER_RELEASE_BASE_URL =
   "https://github.com/trycua/cua/releases/download";
 

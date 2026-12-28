@@ -293,6 +293,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.pluginsPackagesDelete]: "plugins",
   [WS_METHODS.pluginsPackagesRefresh]: "plugins",
   [WS_METHODS.computerRuntimeStatus]: "computer",
+  [WS_METHODS.computerRuntimePrepare]: "computer",
   [WS_METHODS.computerSubscribeState]: "computer",
   [WS_METHODS.computerEmergencyStop]: "computer",
   [WS_METHODS.computerResume]: "computer",

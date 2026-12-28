@@ -33,6 +33,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.officeRuntimeInstallSkills]: AuthFilesystemWriteScope,
   [WS_METHODS.officeRuntimeRemoveSkills]: AuthFilesystemWriteScope,
   [WS_METHODS.officeRuntimeSetupSandbox]: AuthSettingsWriteScope,
+  [WS_METHODS.computerRuntimePrepare]: AuthSettingsWriteScope,
   [WS_METHODS.computerEmergencyStop]: AuthComputerOperateScope,
   [WS_METHODS.computerResume]: AuthComputerOperateScope,
   [WS_METHODS.computerRespondApproval]: AuthComputerOperateScope,

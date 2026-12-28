@@ -14,8 +14,84 @@ import { ProviderInstanceId } from "./providerInstance.ts";
 export const COMPUTER_DRIVER_BINARY_NAME_UNIX = "cua-driver" as const;
 export const COMPUTER_DRIVER_BINARY_NAME_WIN = "cua-driver.exe" as const;
 export const ANYWORK_CUA_DRIVER_PATH_ENV = "ANYWORK_CUA_DRIVER_PATH" as const;
+export const CUA_DRIVER_REMOTE_BASE_URL = "https://assets.anywork.im/cua-driver";
+export const CUA_DRIVER_RELEASE_VERSION = "0.76.3";
 export const COMPUTER_APPROVAL_TIMEOUT_MS = 5 * 60_000;
 export const COMPUTER_SNAPSHOT_MAX_TEXT_CHARS = 20_000;
+
+export const ComputerDriverRemoteTarget = Schema.Literals([
+  "darwin-arm64",
+  "darwin-x64",
+  "linux-x64",
+  "linux-arm64",
+  "win32-x64",
+  "win32-arm64",
+]);
+export type ComputerDriverRemoteTarget = typeof ComputerDriverRemoteTarget.Type;
+
+/**
+ * Optional compile-time pinned SHA-256 digests for prebuilt R2 cua-driver archives;
+ * when omitted, clients still require a matching HTTPS `.sha256` sidecar before extracting.
+ */
+export const CUA_DRIVER_PINNED_SHA256: Readonly<
+  Partial<Record<ComputerDriverRemoteTarget, string>>
+> = {};
+
+export function resolveComputerDriverRemoteTarget(
+  platform: string,
+  arch: string,
+): ComputerDriverRemoteTarget | null {
+  const normalizedPlatform =
+    platform === "mac" ? "darwin" : platform === "win" ? "win32" : platform;
+  const candidate = `${normalizedPlatform}-${arch}`;
+  switch (candidate) {
+    case "darwin-arm64":
+    case "darwin-x64":
+    case "linux-x64":
+    case "linux-arm64":
+    case "win32-x64":
+    case "win32-arm64":
+      return candidate;
+    default:
+      return null;
+  }
+}
+
+export function computerDriverRemoteArchiveName(target: ComputerDriverRemoteTarget): string {
+  return `cua-driver-${target}.tar.gz`;
+}
+
+export function computerDriverRemoteArchiveUrl(input: {
+  readonly target: ComputerDriverRemoteTarget;
+  readonly baseUrl?: string | undefined;
+  readonly version?: string | undefined;
+}): string {
+  const base = (input.baseUrl ?? CUA_DRIVER_REMOTE_BASE_URL).replace(/\/+$/, "");
+  const version = (input.version ?? CUA_DRIVER_RELEASE_VERSION).replace(/^\/+|\/+$/g, "");
+  return `${base}/${version}/${computerDriverRemoteArchiveName(input.target)}`;
+}
+
+export function computerDriverRemoteArchiveHashUrl(input: {
+  readonly target: ComputerDriverRemoteTarget;
+  readonly baseUrl?: string | undefined;
+  readonly version?: string | undefined;
+}): string {
+  return `${computerDriverRemoteArchiveUrl(input)}.sha256`;
+}
+
+export const ComputerDriverRemoteManifestEntry = Schema.Struct({
+  file: TrimmedNonEmptyString,
+  sha256: TrimmedNonEmptyString,
+  byteLength: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export type ComputerDriverRemoteManifestEntry = typeof ComputerDriverRemoteManifestEntry.Type;
+
+export const ComputerDriverRemoteManifest = Schema.Struct({
+  version: TrimmedNonEmptyString,
+  generatedAt: IsoDateTime,
+  targets: Schema.Record(Schema.String, ComputerDriverRemoteManifestEntry),
+});
+export type ComputerDriverRemoteManifest = typeof ComputerDriverRemoteManifest.Type;
 
 export const ComputerDeliveryMode = Schema.Literals(["background", "foreground"]);
 export type ComputerDeliveryMode = typeof ComputerDeliveryMode.Type;
@@ -59,10 +135,25 @@ export type ComputerRuntimePlatform = typeof ComputerRuntimePlatform.Type;
 export const ComputerDriverBinarySource = Schema.Literals([
   "override",
   "bundled",
+  "remote",
   "path",
   "missing",
 ]);
 export type ComputerDriverBinarySource = typeof ComputerDriverBinarySource.Type;
+
+export const ComputerDriverDownloadStage = Schema.Literals([
+  "downloading",
+  "verifying",
+  "extracting",
+]);
+export type ComputerDriverDownloadStage = typeof ComputerDriverDownloadStage.Type;
+
+export const ComputerDriverDownloadProgress = Schema.Struct({
+  stage: ComputerDriverDownloadStage,
+  downloadedBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  totalBytes: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+});
+export type ComputerDriverDownloadProgress = typeof ComputerDriverDownloadProgress.Type;
 
 export const ComputerLinuxDisplayServer = Schema.Literals([
   "x11",
@@ -97,6 +188,9 @@ export const ComputerRuntimeStatus = Schema.Struct({
   platform: ComputerRuntimePlatform,
   binarySource: ComputerDriverBinarySource,
   binaryPath: Schema.NullOr(Schema.String),
+  remoteAvailable: Schema.Boolean,
+  provisioning: Schema.Boolean,
+  downloadProgress: Schema.NullOr(ComputerDriverDownloadProgress),
   version: Schema.NullOr(Schema.String),
   permissions: ComputerRuntimePermissions,
   capabilities: ComputerRuntimeCapabilities,
@@ -164,6 +258,11 @@ export const ComputerRuntimeStatusInput = Schema.Struct({
   refresh: Schema.optional(Schema.Boolean),
 });
 export type ComputerRuntimeStatusInput = typeof ComputerRuntimeStatusInput.Type;
+
+export const ComputerRuntimePrepareInput = Schema.Struct({
+  force: Schema.optional(Schema.Boolean),
+});
+export type ComputerRuntimePrepareInput = typeof ComputerRuntimePrepareInput.Type;
 
 export const ComputerEmergencyStopInput = Schema.Struct({
   reason: Schema.optional(TrimmedNonEmptyString),
@@ -392,6 +491,7 @@ export class ComputerAutomationDisabledError extends Schema.TaggedError<Computer
 
 export const ComputerAutomationDriverErrorCode = Schema.Literals([
   "binary_missing",
+  "download_failed",
   "permission_denied",
   "spawn_failed",
   "timeout",

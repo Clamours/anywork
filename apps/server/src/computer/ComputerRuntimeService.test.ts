@@ -1,13 +1,24 @@
-import { ANYWORK_CUA_DRIVER_PATH_ENV } from "@t3tools/contracts";
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- SHA-256 fixture digests for R2 cua-driver download tests.
+import * as NodeCrypto from "node:crypto";
+import {
+  ANYWORK_CUA_DRIVER_PATH_ENV,
+  computerDriverRemoteArchiveName,
+  resolveComputerDriverRemoteTarget,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { describe, expect, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerConfig from "../config.ts";
+import { candidateTarExecutablePaths } from "../office/OfficeRuntimeService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   ComputerRuntimeService,
@@ -15,15 +26,34 @@ import {
   layerWithOptions,
 } from "./ComputerRuntimeService.ts";
 
+const unreachableHttpClientLayer = Layer.succeed(
+  HttpClient.HttpClient,
+  HttpClient.make((request) =>
+    Effect.fail(
+      new HttpClientError.HttpClientError({
+        reason: new HttpClientError.TransportError({
+          request,
+          cause: new Error("Unexpected network request in offline ComputerRuntimeService test"),
+        }),
+      }),
+    ),
+  ),
+);
+
 const makeRuntimeLayer = (
   baseDir: string,
   options: ComputerRuntimeServiceOptions,
   mode: "desktop" | "web" = "desktop",
   cuaDriverPath?: string,
+  httpClientLayer: Layer.Layer<HttpClient.HttpClient> = unreachableHttpClientLayer,
 ) => {
   const hostPlatform: NodeJS.Platform =
     options.platform === "win32" ? "win32" : options.platform === "linux" ? "linux" : "darwin";
-  return layerWithOptions(options).pipe(
+  return layerWithOptions({
+    remoteBaseUrl: null,
+    ...options,
+  }).pipe(
+    Layer.provide(httpClientLayer),
     Layer.provide(
       Layer.effect(
         ServerConfig.ServerConfig,
@@ -45,6 +75,7 @@ const makeRuntimeLayer = (
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(HostProcess.Platform, hostPlatform),
+        Layer.succeed(HostProcess.Architecture, (options.arch ?? "arm64") as NodeJS.Architecture),
         Layer.succeed(HostProcess.Environment, options.env ?? {}),
       ),
     ),
@@ -273,6 +304,205 @@ describe("ComputerRuntimeService", () => {
         expect(linuxStatus.permissions.linuxDisplayServer).toBe("wayland");
         expect(linuxStatus.effectiveDeliveryMode).toBe("foreground");
         expect(linuxStatus.degradedReason).toContain("Wayland");
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live(
+    "downloads, verifies SHA-256 and native binary header, caches cua-driver from R2 on demand, and rejects tampered digests",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const hostPlatform = yield* HostProcess.Platform;
+        const hostArch = yield* HostProcess.Architecture;
+        const remoteTarget = resolveComputerDriverRemoteTarget(hostPlatform, hostArch);
+        if (remoteTarget === null) return;
+
+        const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cua-r2-" });
+        const baseDir = path.join(tmp, "base");
+        const stageDir = path.join(tmp, "stage");
+        yield* fs.makeDirectory(stageDir, { recursive: true });
+
+        const binaryName = hostPlatform === "win32" ? "cua-driver.exe" : "cua-driver";
+        const nativeHeader =
+          hostPlatform === "darwin"
+            ? new Uint8Array([0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01])
+            : hostPlatform === "win32"
+              ? new Uint8Array([0x4d, 0x5a, 0x90, 0x00, 0x03, 0x00, 0x00, 0x00])
+              : new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]);
+        yield* fs.writeFile(path.join(stageDir, binaryName), nativeHeader);
+        yield* fs.writeFileString(path.join(stageDir, "README.txt"), "ignored");
+
+        const archivePath = path.join(tmp, "cua-driver.tar.gz");
+        const tarCandidates = candidateTarExecutablePaths({
+          platform: hostPlatform === "win32" ? "win32" : "darwin",
+          env: process.env,
+          path,
+        });
+        let tarCommand = "tar";
+        for (const candidate of tarCandidates) {
+          if (yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => false))) {
+            tarCommand = candidate;
+            break;
+          }
+        }
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const handle = yield* spawner.spawn(
+              ChildProcess.make(
+                tarCommand,
+                ["-czf", archivePath, "-C", stageDir, binaryName, "README.txt"],
+                { stdout: "pipe", stderr: "pipe" },
+              ),
+            );
+            assert.strictEqual(Number(yield* handle.exitCode), 0);
+          }),
+        );
+        const archiveBytes = yield* fs.readFile(archivePath);
+        const archiveSha256 = NodeCrypto.createHash("sha256").update(archiveBytes).digest("hex");
+        const archiveFileName = computerDriverRemoteArchiveName(remoteTarget);
+        const remoteBaseUrl = "https://assets.anywork.im/cua-driver";
+        const expectedArchiveUrl = `${remoteBaseUrl}/0.76.3/${archiveFileName}`;
+        const expectedHashUrl = `${expectedArchiveUrl}.sha256`;
+
+        const requestedUrls: Array<string> = [];
+        let mode: "ok" | "corrupt" | "not_found" = "ok";
+        const mockHttpLayer = Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make((request) => {
+            requestedUrls.push(request.url);
+            if (mode === "not_found") {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(request, new Response("Not Found", { status: 404 })),
+              );
+            }
+            if (request.url === expectedHashUrl) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(`${archiveSha256}  ${archiveFileName}\n`, { status: 200 }),
+                ),
+              );
+            }
+            if (request.url === expectedArchiveUrl) {
+              const body =
+                mode === "corrupt"
+                  ? new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0xba, 0xad])
+                  : archiveBytes;
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response(body, {
+                    status: 200,
+                    headers: { "content-length": String(body.byteLength) },
+                  }),
+                ),
+              );
+            }
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(request, new Response("Not Found", { status: 404 })),
+            );
+          }),
+        );
+
+        const probeDriver = () =>
+          Effect.succeed({
+            version: "0.76.3",
+            doctorExitCode: 0,
+            doctorStdout: "",
+            doctorStderr: "",
+            doctorJson: {
+              permissions: { accessibility: true, screen_recording: true, uia: true, at_spi: true },
+              capabilities: { background_delivery: true },
+            },
+          });
+
+        const makeRemoteLayer = (overrides?: {
+          readonly pinnedSha256ByTarget?: Partial<Record<typeof remoteTarget, string>>;
+        }) =>
+          layerWithOptions({
+            platform:
+              hostPlatform === "win32" ? "win32" : hostPlatform === "linux" ? "linux" : "darwin",
+            arch: hostArch,
+            resourcesPath: path.join(tmp, "empty-resources"),
+            execPath: path.join(tmp, "empty-exec", "node"),
+            env: { DISPLAY: ":0" },
+            remoteBaseUrl,
+            remoteVersion: "0.76.3",
+            remoteRetryAttempts: 0,
+            remoteRetryDelay: Duration.zero,
+            probeDriver,
+            ...(overrides?.pinnedSha256ByTarget
+              ? { pinnedSha256ByTarget: overrides.pinnedSha256ByTarget }
+              : {}),
+          }).pipe(
+            Layer.provide(mockHttpLayer),
+            Layer.provide(ServerConfig.layerTest(tmp, baseDir)),
+            Layer.provide(
+              ServerSettings.ServerSettingsService.layerTest({
+                computerUse: { enabled: true, deliveryMode: "background" },
+              }),
+            ),
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(HostProcess.Platform, hostPlatform),
+                Layer.succeed(HostProcess.Architecture, hostArch),
+                Layer.succeed(HostProcess.Environment, { DISPLAY: ":0" }),
+              ),
+            ),
+          );
+
+        yield* Effect.gen(function* () {
+          const runtime = yield* ComputerRuntimeService;
+          const before = yield* runtime.getStatus({ refresh: true });
+          expect(before.binarySource).toBe("missing");
+          expect(before.remoteAvailable).toBe(true);
+          expect(before.provisioning).toBe(false);
+          expect(before.downloadProgress).toBeNull();
+          expect(requestedUrls).toEqual([]);
+
+          // On-demand ensureBinary downloads, verifies SHA-256 + header, and caches only the binary.
+          const ensured = yield* runtime.ensureBinary;
+          expect(ensured.source).toBe("remote");
+          expect(ensured.path).toContain(archiveSha256.slice(0, 16));
+          expect(requestedUrls).toEqual([expectedHashUrl, expectedArchiveUrl]);
+          expect(yield* fs.exists(path.join(path.dirname(ensured.path), "README.txt"))).toBe(false);
+
+          const readyStatus = yield* runtime.getStatus({ refresh: true });
+          expect(readyStatus.binarySource).toBe("remote");
+          expect(readyStatus.available).toBe(true);
+          expect(readyStatus.downloadProgress).toBeNull();
+
+          // Repeat prepare() hits the local manifest fast path without hitting R2 again.
+          requestedUrls.length = 0;
+          const cached = yield* runtime.prepare();
+          expect(cached.binarySource).toBe("remote");
+          expect(requestedUrls).toEqual([]);
+        }).pipe(Effect.provide(makeRemoteLayer()));
+
+        // Pinned SHA-256 skips the sidecar request and rejects tampered archives.
+        requestedUrls.length = 0;
+        mode = "corrupt";
+        const tamperErr = yield* Effect.gen(function* () {
+          const runtime = yield* ComputerRuntimeService;
+          return yield* Effect.flip(runtime.prepare({ force: true }));
+        }).pipe(
+          Effect.provide(
+            makeRemoteLayer({ pinnedSha256ByTarget: { [remoteTarget]: archiveSha256 } }),
+          ),
+        );
+        expect(tamperErr.code).toBe("execution_failed");
+        expect(tamperErr.detail).toContain("SHA-256 mismatch");
+        expect(requestedUrls).toEqual([expectedArchiveUrl]);
+
+        // Missing remote object returns download_failed cleanly.
+        mode = "not_found";
+        const notFoundErr = yield* Effect.gen(function* () {
+          const runtime = yield* ComputerRuntimeService;
+          return yield* Effect.flip(runtime.prepare({ force: true }));
+        }).pipe(Effect.provide(makeRemoteLayer()));
+        expect(notFoundErr.code).toBe("download_failed");
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

@@ -67,6 +67,9 @@ const READY_MAC_STATUS: ComputerRuntimeStatus = {
   platform: "darwin",
   binarySource: "bundled",
   binaryPath: "/Applications/AnyWork.app/Contents/Resources/bin/cua-driver",
+  remoteAvailable: false,
+  provisioning: false,
+  downloadProgress: null,
   version: "0.4.2",
   permissions: {
     accessibility: true,
@@ -163,6 +166,14 @@ function makeTestEnv(options?: {
             source: runtimeStatus.binarySource,
             path: runtimeStatus.binaryPath,
           }),
+          ensureBinary: Effect.succeed({
+            source:
+              runtimeStatus.binarySource === "missing" ? "bundled" : runtimeStatus.binarySource,
+            path:
+              runtimeStatus.binaryPath ??
+              "/Applications/AnyWork.app/Contents/Resources/bin/cua-driver",
+          }),
+          prepare: () => Effect.succeed(runtimeStatus),
           getStatus: () => Effect.succeed(runtimeStatus),
         }),
       ),

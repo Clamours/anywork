@@ -1099,6 +1099,9 @@ it.effect("enforces dedicated computer:operate permission on Computer Use mutati
     expect(requiredScopeForRpcMethod(WS_METHODS.computerRuntimeStatus)).toBe(
       AuthOrchestrationReadScope,
     );
+    expect(requiredScopeForRpcMethod(WS_METHODS.computerRuntimePrepare)).toBe(
+      AuthSettingsWriteScope,
+    );
     expect(requiredScopeForRpcMethod(WS_METHODS.computerSubscribeState)).toBe(
       AuthOrchestrationReadScope,
     );

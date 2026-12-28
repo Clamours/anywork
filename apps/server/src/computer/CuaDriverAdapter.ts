@@ -492,14 +492,7 @@ const make = Effect.fn("CuaDriverAdapter.make")(function* () {
   });
 
   const ensureSession = Effect.fn("CuaDriverAdapter.ensureSession")(function* () {
-    const binary = yield* runtime.resolveBinary;
-    if (binary.source === "missing" || binary.path === null) {
-      return yield* new ComputerAutomationDriverError({
-        code: "binary_missing",
-        detail:
-          "Bundled cua-driver binary was not found. Use AnyWork Desktop or install cua-driver on PATH.",
-      });
-    }
+    const binary = yield* runtime.ensureBinary;
     const settings = yield* serverSettings.getSettings.pipe(
       Effect.orElseSucceed(() => DEFAULT_SERVER_SETTINGS),
     );
@@ -517,7 +510,7 @@ const make = Effect.fn("CuaDriverAdapter.make")(function* () {
         if (current !== null) {
           yield* Scope.close(current.scope, Exit.void).pipe(Effect.ignore);
         }
-        const opened = yield* openSession(binary.path!, manifestPath, manifestYaml);
+        const opened = yield* openSession(binary.path, manifestPath, manifestYaml);
         return [opened.session, opened] as const;
       });
     });

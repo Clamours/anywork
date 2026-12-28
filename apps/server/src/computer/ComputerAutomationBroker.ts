@@ -23,6 +23,7 @@ import {
   type ComputerReleaseResult,
   type ComputerRespondApprovalInput,
   type ComputerRevokeSessionGrantsInput,
+  type ComputerRuntimePrepareInput,
   type ComputerRuntimeStatus,
   type ComputerRuntimeStatusInput,
   type ComputerSnapshotInput,
@@ -106,6 +107,9 @@ export class ComputerAutomationBroker extends Context.Service<
     readonly subscribeState: Effect.Effect<Stream.Stream<ComputerAutomationStateSnapshot>>;
     readonly getRuntimeStatus: (
       input?: ComputerRuntimeStatusInput,
+    ) => Effect.Effect<ComputerRuntimeStatus, ComputerAutomationError>;
+    readonly prepareRuntime: (
+      input?: ComputerRuntimePrepareInput,
     ) => Effect.Effect<ComputerRuntimeStatus, ComputerAutomationError>;
     readonly emergencyStop: (
       input?: ComputerEmergencyStopInput,
@@ -783,6 +787,12 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
     return yield* runtime.getStatus({ refresh: input?.refresh });
   });
 
+  const prepareRuntime: ComputerAutomationBroker["Service"]["prepareRuntime"] = Effect.fn(
+    "ComputerAutomationBroker.prepareRuntime",
+  )(function* (input) {
+    return yield* runtime.prepare(input);
+  });
+
   const status: ComputerAutomationBroker["Service"]["status"] = Effect.fn(
     "ComputerAutomationBroker.status",
   )(function* (caller, options) {
@@ -1147,6 +1157,7 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
     getStateSnapshot,
     subscribeState,
     getRuntimeStatus,
+    prepareRuntime,
     emergencyStop,
     resume,
     respondApproval,

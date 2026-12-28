@@ -22,7 +22,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { isElectron } from "~/env";
@@ -63,10 +63,16 @@ function formatCommandError(cause: unknown, fallback: string): string {
   return fallback;
 }
 
+function formatMegabytes(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 function driverSourceLabel(source: ComputerDriverBinarySource) {
   switch (source) {
     case "bundled":
       return msg("Bundled");
+    case "remote":
+      return msg("Downloaded");
     case "override":
       return msg("Custom path");
     case "path":
@@ -172,6 +178,10 @@ export function ComputerUseSettingsPanel() {
     resolve,
   );
 
+  const prepareRuntimeCommand = useAtomCommand(computerEnvironment.prepareRuntime, {
+    label: "computer-runtime-prepare",
+    reportFailure: false,
+  });
   const emergencyStopCommand = useAtomCommand(computerEnvironment.emergencyStop, {
     label: "computer-emergency-stop",
     reportFailure: false,
@@ -185,6 +195,9 @@ export function ComputerUseSettingsPanel() {
     reportFailure: false,
   });
 
+  const canPrepareRuntime = useAtomValue(
+    computerEnvironment.prepareRuntime.permissionAtom(targetEnvironmentId),
+  );
   const canEmergencyStop = useAtomValue(
     computerEnvironment.emergencyStop.permissionAtom(targetEnvironmentId),
   );
@@ -193,13 +206,30 @@ export function ComputerUseSettingsPanel() {
     computerEnvironment.revokeSessionGrants.permissionAtom(targetEnvironmentId),
   );
 
-  const [busyAction, setBusyAction] = useState<"stop" | "resume" | "revoke" | null>(null);
+  const [busyAction, setBusyAction] = useState<"prepare" | "stop" | "resume" | "revoke" | null>(
+    null,
+  );
   const [appListDraft, setAppListDraft] = useState<{
     readonly mode: ComputerAppPolicyMode;
     readonly text: string;
   } | null>(null);
 
   const runtimeStatus = statusQuery.data;
+  const isServerProvisioning = runtimeStatus?.provisioning === true;
+  const isPreparingRuntime = busyAction === "prepare" || isServerProvisioning;
+  const downloadProgress = runtimeStatus?.downloadProgress ?? null;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls cua-driver status on an interval only while a download/install operation is active
+  useEffect(() => {
+    if (!isPreparingRuntime || targetEnvironmentId === null) return;
+    const timer = window.setInterval(() => {
+      statusQuery.refresh();
+    }, 1_000);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [isPreparingRuntime, targetEnvironmentId, statusQuery]);
+
   const managedDenialMessage = managedCapabilityDenial(
     targetEnvironment?.serverConfig?.managedPolicy,
     "computerUse",
@@ -344,6 +374,39 @@ export function ComputerUseSettingsPanel() {
     }
   };
 
+  const handlePrepareRuntime = async (force = false) => {
+    if (!targetEnvironmentId || busyAction !== null) return;
+    setBusyAction("prepare");
+    const result = await prepareRuntimeCommand({
+      environmentId: targetEnvironmentId,
+      input: { force },
+    });
+    setBusyAction(null);
+    if (result._tag === "Success") {
+      statusQuery.refresh();
+      toastManager.add(
+        stackedThreadToast({
+          type: "success",
+          title: gt("cua-driver is ready"),
+          description: gt("Downloaded and verified the local MIT cua-driver binary."),
+        }),
+      );
+      return;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Could not download cua-driver"),
+          description: formatCommandError(
+            squashAtomCommandFailure(result),
+            resolve(msg("Something went wrong.")),
+          ),
+        }),
+      );
+    }
+  };
+
   const handleOpenMacSettings = async (pane: "accessibility" | "screen-recording") => {
     const bridge = window.desktopBridge;
     if (!bridge) return;
@@ -351,20 +414,38 @@ export function ComputerUseSettingsPanel() {
     statusQuery.refresh();
   };
 
+  const provisioningHeadline =
+    downloadProgress?.stage === "downloading"
+      ? downloadProgress.totalBytes != null && downloadProgress.totalBytes > 0
+        ? gt("Downloading cua-driver ({downloaded} / {total})...", {
+            downloaded: formatMegabytes(downloadProgress.downloadedBytes),
+            total: formatMegabytes(downloadProgress.totalBytes),
+          })
+        : gt("Downloading cua-driver ({downloaded})...", {
+            downloaded: formatMegabytes(downloadProgress.downloadedBytes),
+          })
+      : downloadProgress?.stage === "verifying"
+        ? gt("Verifying downloaded cua-driver...")
+        : downloadProgress?.stage === "extracting"
+          ? gt("Extracting cua-driver...")
+          : gt("Preparing cua-driver...");
+
   const runtimeHeadline = statusQuery.error
     ? gt("Could not check Computer Use runtime status.")
-    : !runtimeStatus
-      ? gt("Checking local cua-driver binary and OS automation permissions...")
-      : runtimeStatus.available
-        ? gt("Ready on {platform} using {mode} delivery.", {
-            platform: resolve(platformDisplayLabel(runtimeStatus.platform)),
-            mode:
-              runtimeStatus.effectiveDeliveryMode === "background"
-                ? gt("background")
-                : gt("foreground"),
-          })
-        : (runtimeStatus.degradedReason ??
-          gt("Computer Use runtime requires setup before agents can drive desktop apps."));
+    : isPreparingRuntime && runtimeStatus?.binarySource === "missing"
+      ? provisioningHeadline
+      : !runtimeStatus
+        ? gt("Checking local cua-driver binary and OS automation permissions...")
+        : runtimeStatus.available
+          ? gt("Ready on {platform} using {mode} delivery.", {
+              platform: resolve(platformDisplayLabel(runtimeStatus.platform)),
+              mode:
+                runtimeStatus.effectiveDeliveryMode === "background"
+                  ? gt("background")
+                  : gt("foreground"),
+            })
+          : (runtimeStatus.degradedReason ??
+            gt("Computer Use runtime requires setup before agents can drive desktop apps."));
 
   const killSwitchShortcut = desktopKillSwitchShortcutLabel(runtimeStatus?.platform);
 
@@ -400,7 +481,19 @@ export function ComputerUseSettingsPanel() {
               aria-label={gt("Enable Computer Use")}
               checked={!policyLocked && computerUse.enabled}
               disabled={controlsDisabled}
-              onCheckedChange={(enabled) => patchComputerUse({ enabled })}
+              onCheckedChange={(enabled) => {
+                patchComputerUse({ enabled });
+                if (
+                  enabled &&
+                  runtimeStatus?.binarySource === "missing" &&
+                  runtimeStatus.remoteAvailable &&
+                  canPrepareRuntime &&
+                  busyAction === null &&
+                  !isServerProvisioning
+                ) {
+                  void handlePrepareRuntime(false);
+                }
+              }}
             />
           }
         />
@@ -539,14 +632,39 @@ export function ComputerUseSettingsPanel() {
             ) : null
           }
           control={
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={statusQuery.isPending || targetEnvironmentId === null}
-              onClick={() => statusQuery.refresh()}
-            >
-              <T>Refresh</T>
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={
+                  busyAction !== null || statusQuery.isPending || targetEnvironmentId === null
+                }
+                onClick={() => statusQuery.refresh()}
+              >
+                <T>Refresh</T>
+              </Button>
+              {canPrepareRuntime &&
+              runtimeStatus?.remoteAvailable &&
+              (runtimeStatus.binarySource === "missing" ||
+                runtimeStatus.binarySource === "remote") ? (
+                <Button
+                  size="sm"
+                  variant={runtimeStatus.binarySource === "missing" ? "default" : "outline"}
+                  disabled={
+                    busyAction !== null || isServerProvisioning || targetEnvironmentId === null
+                  }
+                  onClick={() => void handlePrepareRuntime(runtimeStatus.binarySource === "remote")}
+                >
+                  {isPreparingRuntime ? (
+                    <T>Downloading...</T>
+                  ) : runtimeStatus.binarySource === "remote" ? (
+                    <T>Reinstall driver</T>
+                  ) : (
+                    <T>Download driver</T>
+                  )}
+                </Button>
+              ) : null}
+            </div>
           }
         />
 

@@ -35,6 +35,10 @@ export function createComputerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.computerRuntimeStatus,
       staleTimeMs: 5_000,
     }),
+    prepareRuntime: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:computer:runtime-prepare",
+      tag: WS_METHODS.computerRuntimePrepare,
+    }),
     emergencyStop: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:computer:emergency-stop",
       tag: WS_METHODS.computerEmergencyStop,

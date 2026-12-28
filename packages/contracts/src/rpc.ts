@@ -497,6 +497,7 @@ import {
   ComputerRespondApprovalInput,
   ComputerResumeInput,
   ComputerRevokeSessionGrantsInput,
+  ComputerRuntimePrepareInput,
   ComputerRuntimeStatus,
   ComputerRuntimeStatusInput,
   ComputerSubscribeStateInput,
@@ -670,6 +671,7 @@ export const WS_METHODS = {
   officeRuntimeSetupSandbox: "office.runtime.setupSandbox",
 
   computerRuntimeStatus: "computer.runtime.status",
+  computerRuntimePrepare: "computer.runtime.prepare",
   computerSubscribeState: "computer.state.subscribe",
   computerEmergencyStop: "computer.emergencyStop",
   computerResume: "computer.resume",
@@ -2416,6 +2418,12 @@ const WsComputerRuntimeStatusRpc = Rpc.make(WS_METHODS.computerRuntimeStatus, {
   error: Schema.Union([ComputerAutomationError, EnvironmentAuthorizationError]),
 });
 
+const WsComputerRuntimePrepareRpc = Rpc.make(WS_METHODS.computerRuntimePrepare, {
+  payload: ComputerRuntimePrepareInput,
+  success: ComputerRuntimeStatus,
+  error: Schema.Union([ComputerAutomationError, EnvironmentAuthorizationError]),
+});
+
 const WsComputerSubscribeStateRpc = Rpc.make(WS_METHODS.computerSubscribeState, {
   payload: ComputerSubscribeStateInput,
   success: ComputerAutomationStateSnapshot,
@@ -2981,6 +2989,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOfficeRuntimeRemoveSkillsRpc,
   WsOfficeRuntimeSetupSandboxRpc,
   WsComputerRuntimeStatusRpc,
+  WsComputerRuntimePrepareRpc,
   WsComputerSubscribeStateRpc,
   WsComputerEmergencyStopRpc,
   WsComputerResumeRpc,

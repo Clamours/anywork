@@ -3342,6 +3342,8 @@ export const layerWsRpc = (
         [WS_METHODS.officeRuntimeSetupSandbox]: (input) => officeRuntime.setupSandbox(input),
         [WS_METHODS.computerRuntimeStatus]: (input) =>
           computerAutomationBroker.getRuntimeStatus(input),
+        [WS_METHODS.computerRuntimePrepare]: (input) =>
+          computerAutomationBroker.prepareRuntime(input),
         [WS_METHODS.computerSubscribeState]: () =>
           Stream.unwrap(computerAutomationBroker.subscribeState),
         [WS_METHODS.computerEmergencyStop]: (input) =>

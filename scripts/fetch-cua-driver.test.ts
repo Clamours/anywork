@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import { ComputerDriverRemoteTarget, computerDriverRemoteArchiveName } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -16,6 +17,7 @@ import {
   selectVerifiedCuaDriverAsset,
   sha256Hex,
 } from "./fetch-cua-driver.ts";
+import { buildCuaDriverManifest } from "./publish-cua-driver-manifest.ts";
 
 describe("fetch-cua-driver", () => {
   it("parses SHA256SUMS and selects platform-matching assets", () => {
@@ -173,6 +175,58 @@ describe("fetch-cua-driver", () => {
         );
         assert.instanceOf(mismatch, CuaDriverFetchError);
         assert.include(mismatch.reason, "SHA-256 mismatch");
+      }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+  );
+
+  it.effect(
+    "verifies all 6 packaged cua-driver archives, writes manifest.json and summary, and rejects corrupted sidecars",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "cua-driver-manifest-test-" });
+        const inputDir = path.join(root, "dist");
+        yield* fs.makeDirectory(inputDir, { recursive: true });
+
+        const digests = new Map<string, string>();
+        for (const target of ComputerDriverRemoteTarget.literals) {
+          const fileName = computerDriverRemoteArchiveName(target);
+          const payload = new TextEncoder().encode(`cua-archive-${target}`);
+          const sha256 = sha256Hex(payload);
+          digests.set(target, sha256);
+          yield* fs.writeFile(path.join(inputDir, fileName), payload);
+          yield* fs.writeFileString(path.join(inputDir, `${fileName}.sha256`), `${sha256}\n`);
+        }
+
+        const manifestPath = path.join(inputDir, "manifest.json");
+        const summaryPath = path.join(root, "summary.md");
+        const manifest = yield* buildCuaDriverManifest({
+          inputDir,
+          version: "0.76.3",
+          outputPath: manifestPath,
+          publicBaseUrl: "https://assets.anywork.im/cua-driver",
+          summaryFile: summaryPath,
+        });
+
+        assert.equal(manifest.version, "0.76.3");
+        assert.equal(manifest.targets["darwin-arm64"]?.sha256, digests.get("darwin-arm64"));
+        const summary = yield* fs.readFileString(summaryPath);
+        assert.include(summary, "CUA_DRIVER_PINNED_SHA256");
+        assert.include(summary, digests.get("win32-x64")!);
+
+        yield* fs.writeFileString(
+          path.join(inputDir, `${computerDriverRemoteArchiveName("linux-x64")}.sha256`),
+          `${"0".repeat(64)}\n`,
+        );
+        const mismatch = yield* Effect.flip(
+          buildCuaDriverManifest({
+            inputDir,
+            version: "0.76.3",
+            outputPath: manifestPath,
+            publicBaseUrl: "https://assets.anywork.im/cua-driver",
+          }),
+        );
+        assert.include(mismatch.message, "SHA-256 mismatch");
       }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
   );
 });

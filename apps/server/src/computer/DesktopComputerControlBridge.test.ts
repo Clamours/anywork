@@ -49,6 +49,9 @@ const READY_STATUS: ComputerRuntimeStatus = {
   platform: "darwin",
   binarySource: "bundled",
   binaryPath: "/Applications/AnyWork.app/Contents/Resources/bin/cua-driver",
+  remoteAvailable: false,
+  provisioning: false,
+  downloadProgress: null,
   version: "0.76.3",
   permissions: {
     accessibility: true,
@@ -103,6 +106,11 @@ describe("DesktopComputerControlBridge", () => {
             source: READY_STATUS.binarySource,
             path: READY_STATUS.binaryPath,
           }),
+          ensureBinary: Effect.succeed({
+            source: "bundled" as const,
+            path: READY_STATUS.binaryPath!,
+          }),
+          prepare: () => Effect.succeed(READY_STATUS),
           getStatus: () => Effect.succeed(READY_STATUS),
         });
 
