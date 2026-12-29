@@ -236,6 +236,28 @@ export function useComputerComposerBanners(
         </Button>
       ) : undefined,
     });
+  } else if (activeThreadId !== null && threadSessionGrants.length > 0) {
+    items.push({
+      id: `computer-session-grants:${subscribeEnvironmentId}:${activeThreadId}`,
+      variant: "default",
+      group: "environment",
+      icon: <MonitorIcon />,
+      title: gt(
+        "{count, plural, one {{count} desktop app approved for this session} other {{count} desktop apps approved for this session}}",
+        { count: threadSessionGrants.length },
+      ),
+      description: threadSessionGrants.join(", "),
+      actions: canRevokeSessionGrants ? (
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={busyKey !== null}
+          onClick={() => void handleRevokeThreadGrants(activeThreadId)}
+        >
+          <T>Revoke approvals</T>
+        </Button>
+      ) : undefined,
+    });
   }
 
   const threadApprovals =

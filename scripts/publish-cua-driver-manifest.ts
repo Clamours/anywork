@@ -9,6 +9,8 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  COMPUTER_DRIVER_BINARY_NAME_UNIX,
+  COMPUTER_DRIVER_BINARY_NAME_WIN,
   CUA_DRIVER_RELEASE_VERSION,
   CUA_DRIVER_REMOTE_BASE_URL,
   ComputerDriverRemoteManifest,
@@ -17,6 +19,7 @@ import {
   computerDriverRemoteArchiveName,
   computerDriverRemoteArchiveUrl,
 } from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -28,6 +31,9 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { Command, Flag } from "effect/cli";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+
+import { windowsSystemTar } from "./lib/windows-tar.ts";
 
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/;
 const encodeManifest = Schema.encodeSync(fromJsonStringPretty(ComputerDriverRemoteManifest));
@@ -39,6 +45,8 @@ export class CuaDriverManifestError extends Schema.TaggedError<CuaDriverManifest
     cause: Schema.optionalKey(Schema.Defect()),
   },
 ) {}
+
+const isCuaDriverManifestError = Schema.is(CuaDriverManifestError);
 
 function parseSidecarSha256(raw: string): string | null {
   const token = raw.trim().split(/\s+/)[0]?.toLowerCase() ?? null;
@@ -103,6 +111,116 @@ const hashFileSha256 = Effect.fn("cuaDriverManifest.hashFileSha256")(function* (
   return hash.digest("hex");
 });
 
+export function validatePackagedArchiveEntries(
+  archivePath: string,
+  target: ComputerDriverRemoteTarget,
+  entries: ReadonlyArray<string>,
+): Effect.Effect<void, CuaDriverManifestError> {
+  const expectedBinary = target.startsWith("win32-")
+    ? COMPUTER_DRIVER_BINARY_NAME_WIN
+    : COMPUTER_DRIVER_BINARY_NAME_UNIX;
+  if (entries.length === 0) {
+    return Effect.fail(
+      new CuaDriverManifestError({
+        message: `Archive '${archivePath}' contains no entries.`,
+      }),
+    );
+  }
+  let foundBinary = false;
+  for (const entry of entries) {
+    const segments = entry.split(/[/\\]/u);
+    if (
+      entry.startsWith("/") ||
+      entry.startsWith("\\") ||
+      /^[A-Za-z]:/u.test(entry) ||
+      segments.includes("..")
+    ) {
+      return Effect.fail(
+        new CuaDriverManifestError({
+          message: `Archive '${archivePath}' contains unsafe path entry '${entry}'.`,
+        }),
+      );
+    }
+    if (segments.some((segment) => segment.startsWith("._"))) {
+      return Effect.fail(
+        new CuaDriverManifestError({
+          message: `Archive '${archivePath}' contains macOS AppleDouble metadata entry '${entry}'.`,
+        }),
+      );
+    }
+    if (segments.at(-1) === expectedBinary) {
+      foundBinary = true;
+    }
+  }
+  if (!foundBinary) {
+    return Effect.fail(
+      new CuaDriverManifestError({
+        message: `Archive '${archivePath}' does not contain expected binary '${expectedBinary}'.`,
+      }),
+    );
+  }
+  return Effect.void;
+}
+
+const validatePackagedArchive = Effect.fn("cuaDriverManifest.validatePackagedArchive")(function* (
+  archivePath: string,
+  target: ComputerDriverRemoteTarget,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const hostPlatform = yield* HostProcess.Platform;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  let tarCommand = "tar";
+  if (hostPlatform === "win32") {
+    const winTar = windowsSystemTar();
+    if (yield* fs.exists(winTar).pipe(Effect.orElseSucceed(() => false))) {
+      tarCommand = winTar;
+    }
+  } else if (yield* fs.exists("/usr/bin/tar").pipe(Effect.orElseSucceed(() => false))) {
+    tarCommand = "/usr/bin/tar";
+  }
+
+  const stdout = yield* Effect.scoped(
+    Effect.gen(function* () {
+      const handle = yield* spawner.spawn(
+        ChildProcess.make(tarCommand, ["-tzf", archivePath], {
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        }),
+      );
+      const [out, err, code] = yield* Effect.all(
+        [
+          handle.stdout.pipe(Stream.decodeText(), Stream.mkString),
+          handle.stderr.pipe(Stream.decodeText(), Stream.mkString),
+          handle.exitCode.pipe(Effect.map(Number)),
+        ],
+        { concurrency: "unbounded" },
+      );
+      if (code !== 0) {
+        return yield* new CuaDriverManifestError({
+          message: `Archive '${archivePath}' failed tar inspection (exit ${code}): ${(err || out).trim()}`,
+        });
+      }
+      return out;
+    }),
+  ).pipe(
+    Effect.mapError((cause) =>
+      isCuaDriverManifestError(cause)
+        ? cause
+        : new CuaDriverManifestError({
+            message: `Failed to inspect archive '${archivePath}'.`,
+            cause,
+          }),
+    ),
+  );
+
+  const entries = stdout
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  yield* validatePackagedArchiveEntries(archivePath, target, entries);
+});
+
 export const buildCuaDriverManifest = Effect.fn("cuaDriverManifest.build")(function* (input: {
   readonly inputDir: string;
   readonly version: string;
@@ -157,6 +275,8 @@ export const buildCuaDriverManifest = Effect.fn("cuaDriverManifest.build")(funct
         message: `SHA-256 mismatch for '${fileName}': sidecar has ${expectedSha256}, computed ${actualSha256}.`,
       });
     }
+
+    yield* validatePackagedArchive(archivePath, target);
 
     targets[target] = {
       file: fileName,

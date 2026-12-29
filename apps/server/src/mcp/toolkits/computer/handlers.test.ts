@@ -76,6 +76,8 @@ function makeBrokerLayer(options?: { readonly onSnapshot?: (input: unknown) => v
       const needsPixels = input.includeImage === true || input.save === true;
       const result: ComputerSnapshotResult = {
         window: SAMPLE_WINDOW,
+        snapshotId: "s00000001",
+        captureId: needsPixels ? "cap_1" : null,
         accessibilityTree: "button 'Send' [s00000001:4]",
         truncated: false,
         ...(needsPixels
@@ -109,6 +111,11 @@ describe("computer MCP toolkit", () => {
         );
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result.content)).toContain("Computer Use is not available");
+      // None of the Computer Use tools should force eager loading on Claude Code.
+      expect(
+        server.tools.filter(({ tool }) => tool._meta?.["anthropic/alwaysLoad"] !== undefined),
+      ).toEqual([]);
+      expect(server.tools.some(({ tool }) => tool.name === "computer_batch")).toBe(true);
     }).pipe(
       Effect.provide(
         McpHttpServer.layerComputerToolkit.pipe(
@@ -153,11 +160,14 @@ describe("computer MCP toolkit", () => {
                   Effect.provideService(McpSchema.McpServerClient, testClient),
                 );
 
-            // Default: includeImage omitted -> text-only, no image block.
+            // Default: includeImage omitted -> text-only, no image block, includes snapshotId.
             const textOnly = yield* callSnapshot({ windowId: "101" });
             expect(textOnly.isError).toBe(false);
             expect(textOnly.content.some((block) => block.type === "image")).toBe(false);
             expect(JSON.stringify(textOnly.content)).toContain("button 'Send'");
+            expect(
+              (textOnly.structuredContent as { readonly snapshotId?: string | null }).snapshotId,
+            ).toBe("s00000001");
 
             // Explicit includeImage: true -> returns PNG image content block.
             const withImage = yield* callSnapshot({ windowId: "101", includeImage: true });

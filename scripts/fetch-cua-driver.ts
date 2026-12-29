@@ -43,7 +43,7 @@ export const DEFAULT_CUA_DRIVER_RELEASE_BASE_URL =
 
 /** Pinned SHA-256 digests of upstream `SHA256SUMS` manifests for vetted MIT releases. */
 export const PINNED_CUA_DRIVER_SHA256SUMS_DIGESTS: Readonly<Record<string, string>> = {
-  "0.76.3": "70f1dd8f4d84ac0b15633a7702faaec5a7ef9ee95898a1d6a59b74f95c5e6854",
+  "0.88.0": "c0c0a8c25a01a301f2180b3ea35d7601e2ba0fe7596cd4cd676c4ac89be5c043",
 };
 
 const SHA256_HEX_PATTERN = /^[0-9a-f]{64}$/i;
@@ -55,6 +55,7 @@ export class CuaDriverFetchError extends Schema.TaggedError<CuaDriverFetchError>
   "CuaDriverFetchError",
   {
     reason: Schema.String,
+    retryable: Schema.optionalKey(Schema.Boolean),
     cause: Schema.optionalKey(Schema.Defect()),
   },
 ) {
@@ -64,6 +65,55 @@ export class CuaDriverFetchError extends Schema.TaggedError<CuaDriverFetchError>
 }
 
 const isCuaDriverFetchError = Schema.is(CuaDriverFetchError);
+const HTTP_FETCH_TIMEOUT = Duration.seconds(60);
+
+function validateReleaseBaseUrl(rawBaseUrl: string): Effect.Effect<string, CuaDriverFetchError> {
+  const trimmed = rawBaseUrl.trim().replace(/\/+$/u, "");
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch (cause) {
+    return Effect.fail(
+      new CuaDriverFetchError({
+        reason: `Invalid releaseBaseUrl '${rawBaseUrl}'.`,
+        cause,
+      }),
+    );
+  }
+  const isLocalHttp =
+    parsed.protocol === "http:" &&
+    (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost");
+  if (parsed.protocol !== "https:" && !isLocalHttp) {
+    return Effect.fail(
+      new CuaDriverFetchError({
+        reason: `releaseBaseUrl must use https:// (or localhost http:// for testing), got '${parsed.protocol}'.`,
+      }),
+    );
+  }
+  return Effect.succeed(trimmed);
+}
+
+function isUnsafeArchiveEntryPath(rawEntry: string): boolean {
+  const entry = rawEntry.trim();
+  if (entry.length === 0) return false;
+  if (entry.includes("\0")) return true;
+  if (entry.startsWith("/") || entry.startsWith("\\")) return true;
+  if (/^[A-Za-z]:/u.test(entry)) return true;
+  return entry.split(/[/\\]/u).some((segment) => segment === "..");
+}
+
+function isUnsafeTarVerboseLine(line: string): boolean {
+  const trimmed = line.trim();
+  if (trimmed.length === 0) return false;
+  const firstChar = trimmed[0];
+  return (
+    firstChar === "l" ||
+    firstChar === "h" ||
+    firstChar === "b" ||
+    firstChar === "c" ||
+    firstChar === "p"
+  );
+}
 
 export function cuaDriverBinaryFileName(platform: CuaDriverPlatform): string {
   return platform === "win" ? COMPUTER_DRIVER_BINARY_NAME_WIN : COMPUTER_DRIVER_BINARY_NAME_UNIX;
@@ -181,37 +231,66 @@ const fetchBytesWithRetry = Effect.fn("fetchCuaDriver.fetchBytesWithRetry")(func
   const client = yield* HttpClient.HttpClient;
   const attempt = Effect.gen(function* () {
     const response = yield* client.get(url).pipe(
-      Effect.mapError(
-        (cause) =>
-          new CuaDriverFetchError({
-            reason: `Failed to fetch ${label} from ${url}.`,
-            cause,
-          }),
+      Effect.timeoutOrElse({
+        duration: HTTP_FETCH_TIMEOUT,
+        orElse: () =>
+          Effect.fail(
+            new CuaDriverFetchError({
+              reason: `Timed out fetching ${label} from ${url}.`,
+              retryable: true,
+            }),
+          ),
+      }),
+      Effect.mapError((cause) =>
+        isCuaDriverFetchError(cause)
+          ? cause
+          : new CuaDriverFetchError({
+              reason: `Failed to fetch ${label} from ${url}.`,
+              retryable: true,
+              cause,
+            }),
       ),
     );
     if (response.status < 200 || response.status >= 300) {
       return yield* new CuaDriverFetchError({
         reason: `Fetching ${label} from ${url} failed with HTTP ${response.status}.`,
+        retryable: response.status === 408 || response.status === 429 || response.status >= 500,
       });
     }
     const buffer = yield* response.arrayBuffer.pipe(
-      Effect.mapError(
-        (cause) =>
-          new CuaDriverFetchError({
-            reason: `Failed to read response body for ${label} from ${url}.`,
-            cause,
-          }),
+      Effect.timeoutOrElse({
+        duration: HTTP_FETCH_TIMEOUT,
+        orElse: () =>
+          Effect.fail(
+            new CuaDriverFetchError({
+              reason: `Timed out reading response body for ${label} from ${url}.`,
+              retryable: true,
+            }),
+          ),
+      }),
+      Effect.mapError((cause) =>
+        isCuaDriverFetchError(cause)
+          ? cause
+          : new CuaDriverFetchError({
+              reason: `Failed to read response body for ${label} from ${url}.`,
+              retryable: true,
+              cause,
+            }),
       ),
     );
     return new Uint8Array(buffer);
   });
 
   return yield* attempt.pipe(
-    Effect.retry({ times: 2, schedule: Schedule.spaced(Duration.seconds(2)) }),
+    Effect.retry({
+      times: 2,
+      schedule: Schedule.spaced(Duration.seconds(2)),
+      while: (error) => error.retryable === true,
+    }),
   );
 });
 
-const runExtractCommand = Effect.fn("fetchCuaDriver.runExtractCommand")(function* (input: {
+const runCommandCapture = Effect.fn("fetchCuaDriver.runCommandCapture")(function* (input: {
   readonly command: string;
   readonly args: ReadonlyArray<string>;
   readonly label: string;
@@ -239,6 +318,7 @@ const runExtractCommand = Effect.fn("fetchCuaDriver.runExtractCommand")(function
           reason: `${input.label} exited with code ${exitCode}: ${(stderr || stdout).trim()}`,
         });
       }
+      return stdout;
     }),
   ).pipe(
     Effect.mapError((cause) =>
@@ -248,6 +328,12 @@ const runExtractCommand = Effect.fn("fetchCuaDriver.runExtractCommand")(function
     ),
   );
 });
+
+const runExtractCommand = (input: {
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+  readonly label: string;
+}) => runCommandCapture(input).pipe(Effect.asVoid);
 
 const resolveTarBinary = Effect.fn("fetchCuaDriver.resolveTarBinary")(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -267,6 +353,24 @@ const resolveTarBinary = Effect.fn("fetchCuaDriver.resolveTarBinary")(function* 
   return "tar";
 });
 
+const validateArchiveEntries = Effect.fn("fetchCuaDriver.validateArchiveEntries")(function* (
+  entries: ReadonlyArray<string>,
+  assetName: string,
+) {
+  if (entries.length === 0) {
+    return yield* new CuaDriverFetchError({
+      reason: `Archive ${assetName} contains no entries.`,
+    });
+  }
+  for (const entry of entries) {
+    if (isUnsafeArchiveEntryPath(entry)) {
+      return yield* new CuaDriverFetchError({
+        reason: `Archive ${assetName} contains unsafe path entry '${entry}'.`,
+      });
+    }
+  }
+});
+
 const extractArchive = Effect.fn("fetchCuaDriver.extractArchive")(function* (input: {
   readonly archivePath: string;
   readonly assetName: string;
@@ -275,6 +379,30 @@ const extractArchive = Effect.fn("fetchCuaDriver.extractArchive")(function* (inp
   const hostPlatform = yield* HostProcess.Platform;
   if (input.assetName.endsWith(".tar.gz") || input.assetName.endsWith(".tgz")) {
     const tar = yield* resolveTarBinary();
+    const listed = yield* runCommandCapture({
+      command: tar,
+      args: ["-tzf", input.archivePath],
+      label: `tar -tzf ${input.assetName}`,
+    });
+    yield* validateArchiveEntries(
+      listed
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0),
+      input.assetName,
+    );
+    const verbose = yield* runCommandCapture({
+      command: tar,
+      args: ["-tvzf", input.archivePath],
+      label: `tar -tvzf ${input.assetName}`,
+    });
+    for (const line of verbose.split(/\r?\n/u)) {
+      if (isUnsafeTarVerboseLine(line)) {
+        return yield* new CuaDriverFetchError({
+          reason: `Archive ${input.assetName} contains disallowed link or special file entries.`,
+        });
+      }
+    }
     yield* runExtractCommand({
       command: tar,
       args: ["-xzf", input.archivePath, "-C", input.destinationDir],
@@ -286,6 +414,18 @@ const extractArchive = Effect.fn("fetchCuaDriver.extractArchive")(function* (inp
     if (hostPlatform === "win32") {
       // Windows ships bsdtar in System32, which extracts .zip archives natively.
       const tar = yield* resolveTarBinary();
+      const listed = yield* runCommandCapture({
+        command: tar,
+        args: ["-tf", input.archivePath],
+        label: `tar -tf ${input.assetName}`,
+      });
+      yield* validateArchiveEntries(
+        listed
+          .split(/\r?\n/u)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0),
+        input.assetName,
+      );
       yield* runExtractCommand({
         command: tar,
         args: ["-xf", input.archivePath, "-C", input.destinationDir],
@@ -293,6 +433,18 @@ const extractArchive = Effect.fn("fetchCuaDriver.extractArchive")(function* (inp
       });
       return;
     }
+    const listed = yield* runCommandCapture({
+      command: "unzip",
+      args: ["-Z1", input.archivePath],
+      label: `unzip -Z1 ${input.assetName}`,
+    });
+    yield* validateArchiveEntries(
+      listed
+        .split(/\r?\n/u)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0),
+      input.assetName,
+    );
     yield* runExtractCommand({
       command: "unzip",
       args: ["-q", "-o", input.archivePath, "-d", input.destinationDir],
@@ -312,12 +464,16 @@ const findExtractedBinary = Effect.fn("fetchCuaDriver.findExtractedBinary")(func
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const normalizedRoot = path.resolve(rootDir);
+  const rootPrefix = normalizedRoot.endsWith(path.sep)
+    ? normalizedRoot
+    : `${normalizedRoot}${path.sep}`;
   const queue = [normalizedRoot];
   while (queue.length > 0) {
     const dir = queue.shift()!;
     const entries = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => [] as string[]));
     for (const entry of entries) {
-      const fullPath = path.join(dir, entry);
+      const fullPath = path.resolve(dir, entry);
+      if (fullPath !== normalizedRoot && !fullPath.startsWith(rootPrefix)) continue;
       const info = yield* fs.lstat(fullPath).pipe(Effect.orElseSucceed(() => null));
       if (!info) continue;
       if (info.type === "SymbolicLink") continue;
@@ -357,17 +513,28 @@ export const fetchCuaDriverBinary = Effect.fn("fetchCuaDriver.fetchBinary")(func
   const path = yield* Path.Path;
   const version = normalizeCuaDriverVersion(options.version ?? DEFAULT_CUA_DRIVER_VERSION);
   const tag = cuaDriverReleaseTag(version);
-  const baseUrl = (options.releaseBaseUrl ?? DEFAULT_CUA_DRIVER_RELEASE_BASE_URL).replace(
-    /\/+$/u,
-    "",
+  const baseUrl = yield* validateReleaseBaseUrl(
+    options.releaseBaseUrl ?? DEFAULT_CUA_DRIVER_RELEASE_BASE_URL,
   );
+
+  // Fail closed for unpinned official releases unless caller explicitly opts out.
+  const isOfficialRelease = baseUrl === DEFAULT_CUA_DRIVER_RELEASE_BASE_URL;
+  const pinnedManifestDigest =
+    options.skipManifestDigest === true || !isOfficialRelease
+      ? undefined
+      : PINNED_CUA_DRIVER_SHA256SUMS_DIGESTS[version];
+  if (
+    isOfficialRelease &&
+    options.skipManifestDigest !== true &&
+    pinnedManifestDigest === undefined
+  ) {
+    return yield* new CuaDriverFetchError({
+      reason: `No pinned SHA256SUMS digest is configured for cua-driver version '${version}'. Add the vetted digest to PINNED_CUA_DRIVER_SHA256SUMS_DIGESTS or pass --skip-manifest-digest explicitly.`,
+    });
+  }
 
   const shaSumsUrl = `${baseUrl}/${tag}/SHA256SUMS`;
   const shaSumsBytes = yield* fetchBytesWithRetry(shaSumsUrl, "SHA256SUMS");
-  const pinnedManifestDigest =
-    options.skipManifestDigest === true || baseUrl !== DEFAULT_CUA_DRIVER_RELEASE_BASE_URL
-      ? undefined
-      : PINNED_CUA_DRIVER_SHA256SUMS_DIGESTS[version];
   if (pinnedManifestDigest !== undefined) {
     const actualManifestDigest = sha256Hex(shaSumsBytes);
     if (actualManifestDigest !== pinnedManifestDigest) {
@@ -494,6 +661,12 @@ const fetchCuaDriverCli = Command.make("fetch-cua-driver", {
   output: Flag.String("output").pipe(
     Flag.withDescription("Destination path for the verified cua-driver(.exe) binary."),
   ),
+  skipManifestDigest: Flag.Boolean("skip-manifest-digest").pipe(
+    Flag.withDescription(
+      "Allow fetching an unpinned cua-driver release without verifying SHA256SUMS against PINNED_CUA_DRIVER_SHA256SUMS_DIGESTS.",
+    ),
+    Flag.withDefault(false),
+  ),
   verbose: Flag.Boolean("verbose").pipe(Flag.withDefault(false)),
 }).pipe(
   Command.withDescription(
@@ -513,6 +686,7 @@ const fetchCuaDriverCli = Command.make("fetch-cua-driver", {
         outputPath: input.output,
         ...(version !== undefined ? { version } : {}),
         ...(releaseBaseUrl !== undefined ? { releaseBaseUrl } : {}),
+        skipManifestDigest: input.skipManifestDigest,
         verbose: input.verbose,
       });
     }),

@@ -369,7 +369,7 @@ const make = Effect.gen(function* () {
       }
     }
 
-    // 4. Office runtime (`<baseDir>/runtimes/office`) and local speech models (`<stateDir>/speech/models`)
+    // 4. Managed runtimes (`<baseDir>/runtimes/{office,cua-driver}`) and local speech models (`<stateDir>/speech/models`)
     const runtimesDir = path.join(config.baseDir, "runtimes");
     yield* markAccounted(runtimesDir);
     const officeMeasured = yield* measureDirectory(path.join(runtimesDir, "office"));
@@ -382,6 +382,21 @@ const make = Effect.gen(function* () {
         bytes: officeMeasured.bytes,
         fileCount: officeMeasured.fileCount,
         modifiedAt: toIsoOrNull(officeMeasured.latestMtimeMs),
+        status: "active",
+        protectedReason: null,
+        cleanAction: null,
+      });
+    }
+    const cuaDriverMeasured = yield* measureDirectory(path.join(runtimesDir, "cua-driver"));
+    if (cuaDriverMeasured.bytes > 0 || cuaDriverMeasured.fileCount > 0) {
+      if (cuaDriverMeasured.partial) activeToolsPartial = true;
+      activeToolItems.push({
+        id: "runtime:cua-driver",
+        label: "Computer Use driver",
+        detail: "runtimes/cua-driver",
+        bytes: cuaDriverMeasured.bytes,
+        fileCount: cuaDriverMeasured.fileCount,
+        modifiedAt: toIsoOrNull(cuaDriverMeasured.latestMtimeMs),
         status: "active",
         protectedReason: null,
         cleanAction: null,
@@ -696,8 +711,9 @@ const make = Effect.gen(function* () {
       }
     }
 
-    // 8. Browser artifacts & Logs (`browser-artifacts` + `logs`)
+    // 8. Browser & Computer artifacts and Logs (`browser-artifacts` + `computer-artifacts` + `logs`)
     yield* markAccounted(config.browserArtifactsDir);
+    yield* markAccounted(config.computerArtifactsDir);
     yield* markAccounted(config.logsDir);
     const artifactLogItems: Array<StorageUsageItem> = [];
     let artifactLogPartial = false;
@@ -714,6 +730,21 @@ const make = Effect.gen(function* () {
         status: "reclaimable",
         protectedReason: null,
         cleanAction: { kind: "clear-browser-artifacts" },
+      });
+    }
+    const computerMeasured = yield* measureDirectory(config.computerArtifactsDir);
+    if (computerMeasured.partial) artifactLogPartial = true;
+    if (computerMeasured.bytes > 0 || computerMeasured.fileCount > 0) {
+      artifactLogItems.push({
+        id: "artifacts:computer",
+        label: "Computer Use captures",
+        detail: "userdata/computer-artifacts",
+        bytes: computerMeasured.bytes,
+        fileCount: computerMeasured.fileCount,
+        modifiedAt: toIsoOrNull(computerMeasured.latestMtimeMs),
+        status: "reclaimable",
+        protectedReason: null,
+        cleanAction: { kind: "clear-computer-artifacts" },
       });
     }
 
@@ -1184,6 +1215,13 @@ const make = Effect.gen(function* () {
 
             case "clear-browser-artifacts": {
               const result = yield* removeDirectoryContentsSafely(config.browserArtifactsDir);
+              removedCount += result.removedCount;
+              bytesFreed += result.bytesFreed;
+              break;
+            }
+
+            case "clear-computer-artifacts": {
+              const result = yield* removeDirectoryContentsSafely(config.computerArtifactsDir);
               removedCount += result.removedCount;
               bytesFreed += result.bytesFreed;
               break;

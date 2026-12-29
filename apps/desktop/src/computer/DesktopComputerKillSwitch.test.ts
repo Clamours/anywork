@@ -7,12 +7,9 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
+import * as ElectronGlobalShortcut from "../electron/ElectronGlobalShortcut.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
-import {
-  listen,
-  resolveKillSwitchAccelerators,
-  type ComputerKillSwitchShortcuts,
-} from "./DesktopComputerKillSwitch.ts";
+import { listen, resolveKillSwitchAccelerators } from "./DesktopComputerKillSwitch.ts";
 
 describe("DesktopComputerKillSwitch", () => {
   it("picks non-reserved emergency stop accelerators per platform", () => {
@@ -25,13 +22,14 @@ describe("DesktopComputerKillSwitch", () => {
   });
 
   it.effect(
-    "arms only while desktop automation is active, falls back if primary fails, triggers emergency stop, and disarms on release or close",
+    "arms only while desktop automation is active, stays armed until inactive so retries work, and disarms on release or scope close",
     () =>
       Effect.gen(function* () {
         const changes =
           yield* PubSub.unbounded<DesktopTelemetryPublisher.ComputerAutomationActiveState>();
         const emergencyStopReasons: Array<string | undefined> = [];
-        const emergencyStopTriggered = yield* Deferred.make<void>();
+        const firstStopTriggered = yield* Deferred.make<void>();
+        const secondStopTriggered = yield* Deferred.make<void>();
         const registered = new Map<string, () => void>();
         const registerCalls: Array<string> = [];
         const unregisterCalls: Array<string> = [];
@@ -40,30 +38,32 @@ describe("DesktopComputerKillSwitch", () => {
         const disarmedAfterInactive = yield* Deferred.make<void>();
         let failPrimary = true;
 
-        const shortcuts: ComputerKillSwitchShortcuts = {
-          register: (accelerator, callback) => {
-            registerCalls.push(accelerator);
-            if (failPrimary && accelerator === "Command+Shift+Escape") {
-              return false;
-            }
-            registered.set(accelerator, callback);
-            if (registered.size === 1) {
-              if (failPrimary) {
-                Deferred.doneUnsafe(firstArmed, Exit.void);
-              } else {
-                Deferred.doneUnsafe(secondArmed, Exit.void);
+        const shortcuts = ElectronGlobalShortcut.ElectronGlobalShortcut.of({
+          register: (accelerator, callback) =>
+            Effect.sync(() => {
+              registerCalls.push(accelerator);
+              if (failPrimary && accelerator === "Command+Shift+Escape") {
+                return false;
               }
-            }
-            return true;
-          },
-          unregister: (accelerator) => {
-            unregisterCalls.push(accelerator);
-            registered.delete(accelerator);
-            if (!failPrimary) {
-              Deferred.doneUnsafe(disarmedAfterInactive, Exit.void);
-            }
-          },
-        };
+              registered.set(accelerator, callback);
+              if (registered.size === 1) {
+                if (failPrimary) {
+                  Deferred.doneUnsafe(firstArmed, Exit.void);
+                } else {
+                  Deferred.doneUnsafe(secondArmed, Exit.void);
+                }
+              }
+              return true;
+            }),
+          unregister: (accelerator) =>
+            Effect.sync(() => {
+              unregisterCalls.push(accelerator);
+              registered.delete(accelerator);
+              if (accelerator === "Command+Control+Shift+Escape") {
+                Deferred.doneUnsafe(disarmedAfterInactive, Exit.void);
+              }
+            }),
+        });
 
         const publisher = DesktopTelemetryPublisher.DesktopTelemetryPublisher.of({
           latest: Effect.succeedNone,
@@ -85,14 +85,20 @@ describe("DesktopComputerKillSwitch", () => {
           publishComputerEmergencyStop: (reason) =>
             Effect.sync(() => {
               emergencyStopReasons.push(reason);
-            }).pipe(Effect.andThen(Deferred.succeed(emergencyStopTriggered, undefined))),
+              if (emergencyStopReasons.length === 1) {
+                Deferred.doneUnsafe(firstStopTriggered, Exit.void);
+              } else if (emergencyStopReasons.length === 2) {
+                Deferred.doneUnsafe(secondStopTriggered, Exit.void);
+              }
+            }),
         });
 
         const scope = yield* Scope.make();
-        yield* listen({ shortcuts, platform: "darwin" }).pipe(
+        yield* listen({ platform: "darwin" }).pipe(
+          Effect.provideService(ElectronGlobalShortcut.ElectronGlobalShortcut, shortcuts),
           Effect.provideService(DesktopEnvironment.DesktopEnvironment, {
             platform: "darwin",
-          } as DesktopEnvironment.DesktopEnvironment["Service"]),
+          } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]),
           Effect.provideService(DesktopTelemetryPublisher.DesktopTelemetryPublisher, publisher),
           Scope.provide(scope),
         );
@@ -105,27 +111,35 @@ describe("DesktopComputerKillSwitch", () => {
         yield* Deferred.await(firstArmed);
         assert.deepEqual(registerCalls, ["Command+Shift+Escape", "Command+Control+Shift+Escape"]);
 
-        // Pressing the shortcut disarms locally and dispatches emergency stop.
+        // Pressing the shortcut dispatches emergency stop AND stays armed until server confirms inactive.
         const fallbackCallback = registered.get("Command+Control+Shift+Escape");
         assert.isDefined(fallbackCallback);
         fallbackCallback!();
-        yield* Deferred.await(emergencyStopTriggered);
-        assert.equal(registered.size, 0);
+        yield* Deferred.await(firstStopTriggered);
+        assert.isTrue(registered.has("Command+Control+Shift+Escape"));
         assert.equal(emergencyStopReasons.length, 1);
         assert.include(emergencyStopReasons[0] ?? "", "Command+Control+Shift+Escape");
 
-        // Re-arming when primary succeeds, then disarming when automation becomes inactive.
+        // Pressing again while still active dispatches a second emergency stop (recovery if first dropped).
+        fallbackCallback!();
+        yield* Deferred.await(secondStopTriggered);
+        assert.equal(emergencyStopReasons.length, 2);
+
+        // Once automation becomes inactive, the shortcut disarms.
+        yield* PubSub.publish(changes, { active: false, activeAppName: null });
+        yield* Deferred.await(disarmedAfterInactive);
+        assert.equal(registered.size, 0);
+        assert.include(unregisterCalls, "Command+Control+Shift+Escape");
+
+        // Re-arming when primary succeeds, then closing scope while still armed unregisters cleanly.
         failPrimary = false;
         yield* PubSub.publish(changes, { active: true, activeAppName: "Finder" });
         yield* Deferred.await(secondArmed);
         assert.isTrue(registered.has("Command+Shift+Escape"));
 
-        yield* PubSub.publish(changes, { active: false, activeAppName: null });
-        yield* Deferred.await(disarmedAfterInactive);
+        yield* Scope.close(scope, Exit.void);
         assert.equal(registered.size, 0);
         assert.include(unregisterCalls, "Command+Shift+Escape");
-
-        yield* Scope.close(scope, Exit.void);
       }),
   );
 });

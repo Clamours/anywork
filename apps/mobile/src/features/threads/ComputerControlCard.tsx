@@ -78,7 +78,12 @@ export function ComputerControlCard(props: ComputerControlCardProps) {
     props.threadId !== null ? computerApprovalsForThread(brokerState, props.threadId) : [];
   const threadSessionGrants = computerSessionGrantsForThread(brokerState, props.threadId);
 
-  if (activeLease === null && !isPaused && threadApprovals.length === 0) {
+  if (
+    activeLease === null &&
+    !isPaused &&
+    threadApprovals.length === 0 &&
+    threadSessionGrants.length === 0
+  ) {
     return null;
   }
 
@@ -216,6 +221,39 @@ export function ComputerControlCard(props: ComputerControlCardProps) {
               <T>This connection cannot resume Computer Use.</T>
             </Text>
           )}
+        </View>
+      ) : null}
+
+      {activeLease === null &&
+      !isPaused &&
+      threadSessionGrants.length > 0 &&
+      props.threadId !== null ? (
+        <View className="gap-2.5 rounded-[20px] border border-border bg-card-alt p-4">
+          <Text className="font-t3-bold text-2xs uppercase tracking-[1.1px] text-foreground-secondary">
+            <T>Session app approvals</T>
+          </Text>
+          <Text className="font-t3-bold text-base text-foreground">
+            {gt(
+              "{count, plural, one {{count} desktop app approved for this session} other {{count} desktop apps approved for this session}}",
+              { count: threadSessionGrants.length },
+            )}
+          </Text>
+          <Text className="font-sans text-xs leading-normal text-foreground-secondary">
+            {threadSessionGrants.join(", ")}
+          </Text>
+          {canRevokeSessionGrants ? (
+            <Button
+              label={gt("Revoke approvals")}
+              tone="secondary"
+              disabled={busyKey !== null}
+              onPress={() => {
+                if (props.threadId !== null) {
+                  void handleRevokeThreadGrants(props.threadId);
+                }
+              }}
+              fullWidth
+            />
+          ) : null}
         </View>
       ) : null}
 

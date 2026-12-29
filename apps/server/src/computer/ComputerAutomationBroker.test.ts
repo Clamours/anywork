@@ -30,7 +30,11 @@ import {
   layer as brokerLayer,
 } from "./ComputerAutomationBroker.ts";
 import { ComputerRuntimeService } from "./ComputerRuntimeService.ts";
-import { CuaDriverAdapter, type DriverActRequest } from "./CuaDriverAdapter.ts";
+import {
+  CuaDriverAdapter,
+  type DriverActRequest,
+  type DriverBatchRequest,
+} from "./CuaDriverAdapter.ts";
 
 const SLACK_WINDOW: ComputerWindowInfo = {
   windowId: "101",
@@ -125,7 +129,9 @@ function makeCaller(overrides?: {
 
 interface MockDriverTracker {
   readonly acts: Array<DriverActRequest>;
+  readonly batches: Array<DriverBatchRequest>;
   readonly shutdownCount: Ref.Ref<number>;
+  readonly endedSessions: Array<string>;
   readonly consumedSecrets: Array<string>;
 }
 
@@ -138,6 +144,8 @@ function makeTestEnv(options?: {
 }) {
   return Effect.gen(function* () {
     const acts: Array<DriverActRequest> = [];
+    const batches: Array<DriverBatchRequest> = [];
+    const endedSessions: Array<string> = [];
     const consumedSecrets: Array<string> = [];
     const shutdownCount = yield* Ref.make(0);
     const windows = options?.windows ?? [SLACK_WINDOW, FINDER_WINDOW, ONE_PASSWORD_WINDOW];
@@ -183,6 +191,9 @@ function makeTestEnv(options?: {
           getWindowState: (input) =>
             Effect.succeed({
               window: windows.find((win) => win.windowId === input.windowId) ?? null,
+              snapshotId: "s00000001",
+              captureId: input.includeScreenshot ? "cap_1" : null,
+              sinceStatus: input.since ? "diff" : null,
               accessibilityTree: "button 'Send' [s00000001:4]",
               ...(input.includeScreenshot
                 ? {
@@ -198,12 +209,35 @@ function makeTestEnv(options?: {
           act: (request) =>
             Effect.sync(() => {
               acts.push(request);
-              return { summary: `executed ${request.action}` };
+              return {
+                summary: `executed ${request.action}`,
+                effect: "confirmed",
+              };
+            }),
+          runSteps: (request) =>
+            Effect.sync(() => {
+              batches.push(request);
+              return {
+                completedSteps: request.steps.length,
+                summary: `ran ${request.steps.length} actions`,
+                ...(request.observe
+                  ? {
+                      observation: {
+                        snapshotId: "s00000002",
+                        accessibilityTree: "+ [2] staticText Done",
+                      },
+                    }
+                  : {}),
+              };
             }),
           manageApp: (request) =>
             Effect.succeed({
               appName: request.appName ?? "Slack",
               appKey: "com.tinyspeck.slackmacgap",
+            }),
+          endSession: (sessionLabel) =>
+            Effect.sync(() => {
+              endedSessions.push(sessionLabel);
             }),
           shutdown: Ref.update(shutdownCount, (count) => count + 1),
         }),
@@ -238,7 +272,13 @@ function makeTestEnv(options?: {
       Layer.provide(NodeCrypto.layer),
     );
 
-    const tracker: MockDriverTracker = { acts, shutdownCount, consumedSecrets };
+    const tracker: MockDriverTracker = {
+      acts,
+      batches,
+      shutdownCount,
+      endedSessions,
+      consumedSecrets,
+    };
     return { layer, tracker };
   });
 }
@@ -255,6 +295,7 @@ describe("ComputerAutomationBroker", () => {
       expect(disabledErr._tag).toBe("ComputerAutomationDisabledError");
       if (disabledErr._tag === "ComputerAutomationDisabledError") {
         expect(disabledErr.reason).toBe("setting_disabled");
+        expect(disabledErr.detail).toContain("Settings -> Computer Use");
       }
 
       const policyEnv = yield* makeTestEnv({ managedPolicyDenied: true });
@@ -519,5 +560,168 @@ describe("ComputerAutomationBroker", () => {
         expect(approved.summary).toContain("redacted secret");
       }).pipe(Effect.provide(env.layer));
     }),
+  );
+
+  it.effect(
+    "does not leak activeLease on approval deny/timeout, enforces app policy on desktop snapshot/wait/listWindows, validates hotkey min-2 keys, and ends sessions on release",
+    () =>
+      Effect.gen(function* () {
+        // 1. Approval deny & timeout must NOT leave activeLease held or block other threads.
+        const approvalEnv = yield* makeTestEnv({ windows: [SLACK_WINDOW, FINDER_WINDOW] });
+        const threadA = makeCaller({ threadId: "thread-a", runtimeMode: "approval-required" });
+        const threadB = makeCaller({ threadId: "thread-b", runtimeMode: "full-access" });
+        yield* Effect.gen(function* () {
+          const broker = yield* ComputerAutomationBroker;
+          const waitForPending = Stream.unwrap(broker.subscribeState).pipe(
+            Stream.filter((s) => s.pendingApprovals.length > 0),
+            Stream.runHead,
+            Effect.flatMap(Effect.fromOption),
+            Effect.map((s) => s.pendingApprovals[0]!),
+          );
+
+          const pendingFiber = yield* Effect.forkChild(waitForPending);
+          const denyActFiber = yield* Effect.forkChild(
+            broker.act(threadA, {
+              action: "click",
+              windowId: SLACK_WINDOW.windowId,
+              elementToken: "s1:1",
+            }),
+          );
+          const pending = yield* Fiber.join(pendingFiber);
+          // Lease is NOT held while waiting for approval.
+          expect((yield* broker.getStateSnapshot).activeLease).toBeNull();
+
+          yield* broker.respondApproval({ approvalId: pending.approvalId, decision: "deny" });
+          const deniedErr = yield* Fiber.join(denyActFiber).pipe(Effect.flip);
+          expect(deniedErr._tag).toBe("ComputerAutomationApprovalError");
+          expect((yield* broker.getStateSnapshot).activeLease).toBeNull();
+
+          // Thread B immediately acquires the lease without hitting conflict.
+          const bResult = yield* broker.act(threadB, {
+            action: "click",
+            windowId: FINDER_WINDOW.windowId,
+            elementToken: "s2:1",
+            timeoutMs: 12_345,
+          });
+          expect(bResult.ok).toBe(true);
+          expect(approvalEnv.tracker.acts.at(-1)?.timeoutMs).toBe(12_345);
+
+          // Single-key hotkey fails validation cleanly.
+          const hotkeyErr = yield* broker
+            .act(threadB, {
+              action: "hotkey",
+              windowId: FINDER_WINDOW.windowId,
+              keys: ["enter"],
+            })
+            .pipe(Effect.flip);
+          expect(hotkeyErr._tag).toBe("ComputerAutomationInvalidInputError");
+
+          // Releasing lease notifies driver.endSession.
+          yield* broker.releaseLease(ThreadId.make("thread-b"));
+          expect(approvalEnv.tracker.endedSessions).toEqual(["thread-b"]);
+        }).pipe(Effect.provide(approvalEnv.layer));
+
+        // 2. Desktop snapshot blocks when a non-frontmost visible protected app is on screen.
+        const protectedVisibleEnv = yield* makeTestEnv({
+          windows: [SLACK_WINDOW, ONE_PASSWORD_WINDOW],
+        });
+        const fullAccess = makeCaller({ runtimeMode: "full-access" });
+        const protectedSnapErr = yield* ComputerAutomationBroker.pipe(
+          Effect.flatMap((broker) => broker.snapshot(fullAccess, { includeImage: true })),
+          Effect.flip,
+          Effect.provide(protectedVisibleEnv.layer),
+        );
+        expect(protectedSnapErr._tag).toBe("ComputerAutomationPolicyError");
+        if (protectedSnapErr._tag === "ComputerAutomationPolicyError") {
+          expect(protectedSnapErr.code).toBe("protected_app");
+        }
+
+        // 3. Allowlist mode filters listWindows, refuses desktop snapshot with unlisted visible apps,
+        // and blocks computer_wait targeting a disallowed window.
+        const allowlistEnv = yield* makeTestEnv({
+          windows: [SLACK_WINDOW, FINDER_WINDOW],
+          computerUse: {
+            appPolicyMode: "allowlist",
+            allowedApps: ["Slack"],
+          },
+        });
+        yield* Effect.gen(function* () {
+          const broker = yield* ComputerAutomationBroker;
+          const listed = yield* broker.listWindows(fullAccess, {});
+          expect(listed.windows.map((w) => w.appName)).toEqual(["Slack"]);
+          expect(listed.hiddenProtectedCount).toBe(1);
+
+          const desktopErr = yield* broker
+            .snapshot(fullAccess, { includeImage: true })
+            .pipe(Effect.flip);
+          expect(desktopErr._tag).toBe("ComputerAutomationPolicyError");
+          if (desktopErr._tag === "ComputerAutomationPolicyError") {
+            expect(desktopErr.code).toBe("not_in_allowlist");
+          }
+
+          const waitErr = yield* broker
+            .wait(fullAccess, { windowId: FINDER_WINDOW.windowId, timeoutMs: 1_000 })
+            .pipe(Effect.flip);
+          expect(waitErr._tag).toBe("ComputerAutomationPolicyError");
+          if (waitErr._tag === "ComputerAutomationPolicyError") {
+            expect(waitErr.code).toBe("not_in_allowlist");
+          }
+
+          // 4. Snapshot surfaces snapshotId/captureId, act surfaces effect, and batch validates
+          // all steps before consuming secrets while redacting secret summaries.
+          const snap = yield* broker.snapshot(fullAccess, {
+            windowId: SLACK_WINDOW.windowId,
+            includeImage: true,
+          });
+          expect(snap.snapshotId).toBe("s00000001");
+          expect(snap.captureId).toBe("cap_1");
+
+          const invalidBatchErr = yield* broker
+            .batch(fullAccess, {
+              windowId: SLACK_WINDOW.windowId,
+              steps: [
+                { action: "type", secretRef: "sec_unused" as SecretRef },
+                { action: "hotkey", keys: ["enter"] },
+              ],
+            })
+            .pipe(Effect.flip);
+          expect(invalidBatchErr._tag).toBe("ComputerAutomationInvalidInputError");
+          expect(allowlistEnv.tracker.consumedSecrets).toEqual([]);
+        }).pipe(Effect.provide(allowlistEnv.layer));
+
+        const secretBatchEnv = yield* makeTestEnv({
+          windows: [SLACK_WINDOW],
+          secretValue: "super-secret-token",
+        });
+        yield* Effect.gen(function* () {
+          const broker = yield* ComputerAutomationBroker;
+          const batchResult = yield* broker.batch(fullAccess, {
+            windowId: SLACK_WINDOW.windowId,
+            foregroundFallback: true,
+            delayMs: 25,
+            steps: [
+              { action: "click", x: 100, y: 80, coordinateSpace: { width: 1000, height: 600 } },
+              { action: "type", secretRef: "sec_batch_1" as SecretRef },
+              { action: "press", key: "return" },
+            ],
+          });
+          expect(batchResult.ok).toBe(true);
+          expect(batchResult.completedSteps).toBe(3);
+          expect(batchResult.summary).toContain("redacted secret");
+          expect(batchResult.summary).not.toContain("super-secret-token");
+          expect(batchResult.observation).toEqual({
+            snapshotId: "s00000002",
+            accessibilityTree: "+ [2] staticText Done",
+            truncated: false,
+          });
+          expect(secretBatchEnv.tracker.consumedSecrets).toEqual(["sec_batch_1"]);
+          expect(secretBatchEnv.tracker.batches[0]?.foregroundFallback).toBe(true);
+          expect(secretBatchEnv.tracker.batches[0]?.steps[0]?.coordinateSpace).toEqual({
+            width: 1000,
+            height: 600,
+          });
+          expect(secretBatchEnv.tracker.batches[0]?.steps[1]?.text).toBe("super-secret-token");
+        }).pipe(Effect.provide(secretBatchEnv.layer));
+      }),
   );
 });

@@ -2620,6 +2620,25 @@ export const stageCuaDriver = Effect.fn("stageCuaDriver")(function* (input: {
   return destinationPath;
 });
 
+const CUA_DRIVER_MACHO_MAGICS = new Set([
+  0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe, 0xcafebabe, 0xbebafeca,
+]);
+
+function isValidCuaDriverExecutableHeader(
+  platform: typeof BuildPlatform.Type,
+  bytes: Uint8Array,
+): boolean {
+  if (bytes.byteLength < 4) return false;
+  if (platform === "mac") {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, 4);
+    return CUA_DRIVER_MACHO_MAGICS.has(view.getUint32(0, false));
+  }
+  if (platform === "linux") {
+    return bytes[0] === 0x7f && bytes[1] === 0x45 && bytes[2] === 0x4c && bytes[3] === 0x46;
+  }
+  return bytes[0] === 0x4d && bytes[1] === 0x5a;
+}
+
 export const validateBundledCuaDriver = Effect.fn("desktopArtifact.validateBundledCuaDriver")(
   function* (input: {
     readonly resourcesDir: string;
@@ -2642,6 +2661,13 @@ export const validateBundledCuaDriver = Effect.fn("desktopArtifact.validateBundl
       return yield* new CuaDriverValidationError({
         resourcesDir: input.resourcesDir,
         reason: `bin/${executableName} is empty`,
+      });
+    }
+    const bytes = yield* fs.readFile(binaryPath).pipe(Effect.orElseSucceed(() => new Uint8Array()));
+    if (!isValidCuaDriverExecutableHeader(input.targetPlatform, bytes)) {
+      return yield* new CuaDriverValidationError({
+        resourcesDir: input.resourcesDir,
+        reason: `bin/${executableName} does not have a valid ${input.targetPlatform} native executable header`,
       });
     }
   },

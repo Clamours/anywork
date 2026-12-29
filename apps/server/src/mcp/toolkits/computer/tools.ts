@@ -4,6 +4,8 @@ import {
   ComputerAppInput,
   ComputerAppResult,
   ComputerAutomationError,
+  ComputerBatchInput,
+  ComputerBatchResult,
   ComputerListWindowsInput,
   ComputerListWindowsResult,
   ComputerReleaseInput,
@@ -72,7 +74,7 @@ const ComputerListWindowsTool = computerReadonlyTool(
 export const ComputerSnapshotTool = computerSafeTool(
   Tool.make("computer_snapshot", {
     description:
-      "Inspect a native desktop window (or desktop) via its Accessibility Tree and optional screenshot. `includeImage` defaults to false; keep it false unless visual inspection is needed. Target elements with returned `elementToken` in `computer_act`. Pass `save=true` to save a PNG to disk and receive `screenshotPath`.",
+      'Inspect a native desktop window (or desktop) via its Accessibility Tree and optional screenshot. `includeImage` defaults to false; keep it false unless visual inspection is needed. Returns `snapshotId` (address tree row `[N]` via `elementToken="<snapshotId>:N"`), `captureId`, and screenshot dimensions. Screenshot `(x, y)` coordinates for a targeted window are window-local PNG pixels from the top-left of the returned image (NOT global screen coordinates). Pass `since="latest"` for compact diff reads after acting, `region` for a native-resolution crop, or `save=true` to write a PNG and receive `screenshotPath`.',
     parameters: ComputerSnapshotInput,
     success: ComputerSnapshotResult,
     failure: ComputerToolFailure,
@@ -83,12 +85,23 @@ export const ComputerSnapshotTool = computerSafeTool(
 const ComputerActTool = computerWriteTool(
   Tool.make("computer_act", {
     description:
-      "Perform a desktop input action (`click`, `double_click`, `right_click`, `move`, `drag`, `scroll`, `type`, `press`, `hotkey`) against a target window. Prefer `elementToken` from `computer_snapshot` over raw `(x, y)`. For `type`, pass literal `text` or one-use `secretRef` from `request_secret` (never log or repeat secrets). Runs in background delivery when supported unless `deliveryMode='foreground'` is requested. First write to an app in supervised modes prompts the user for per-app session approval.",
+      "Perform a desktop input action (`click`, `double_click`, `right_click`, `move`, `drag`, `scroll`, `type`, `press`, `hotkey`) against a target window. Prefer `elementToken` (`<snapshotId>:<row>` from `computer_snapshot`) over pixel `(x, y)`. When `windowId` is set, `(x, y)` MUST be window-local pixel coordinates in the `computer_snapshot` PNG (origin top-left, 0..screenshot.width x 0..screenshot.height; never add `window.bounds.x/y`); pass `coordinateSpace` if you rescaled the image. For multi-step sequences, prefer `computer_batch`. For `type`, pass literal `text` or one-use `secretRef` from `request_secret`. Runs in background delivery when supported; if an app ignores background input or `recommendedDeliveryMode='foreground'` is returned, retry with `deliveryMode='foreground'`.",
     parameters: ComputerActInput,
     success: ComputerActResult,
     failure: ComputerToolFailure,
     dependencies,
   }).annotate(Tool.Title, "Act on desktop window"),
+);
+
+const ComputerBatchTool = computerWriteTool(
+  Tool.make("computer_batch", {
+    description:
+      "Run up to 32 ordered desktop input actions in a single call against one target window (stopping on the first failure), with an optional post-batch accessibility diff observation (`observe=true` by default). Prefer this over repeated single `computer_act` calls for known sequences like clicking a search box, typing text, and pressing Return. Set `foregroundFallback=true` to let the driver retry in foreground if a background action is refused. Enforces the same app policy, session approval, and `secretRef` handling as `computer_act`.",
+    parameters: ComputerBatchInput,
+    success: ComputerBatchResult,
+    failure: ComputerToolFailure,
+    dependencies,
+  }).annotate(Tool.Title, "Run desktop action batch"),
 );
 
 const ComputerWaitTool = computerReadonlyTool(
@@ -131,6 +144,7 @@ export const ComputerToolkit = Toolkit.make(
   ComputerListWindowsTool,
   ComputerSnapshotTool,
   ComputerActTool,
+  ComputerBatchTool,
   ComputerWaitTool,
   ComputerAppTool,
   ComputerReleaseTool,
@@ -140,6 +154,7 @@ export const ComputerStandardToolkit = Toolkit.make(
   ComputerStatusTool,
   ComputerListWindowsTool,
   ComputerActTool,
+  ComputerBatchTool,
   ComputerWaitTool,
   ComputerAppTool,
   ComputerReleaseTool,

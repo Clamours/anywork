@@ -18,6 +18,7 @@
 - [Import browser sessions](./user/browser-import.md)
 - [Use T3 Code as your default browser](./user/default-browser.md)
 - [Devices](./user/devices.md)
+- [Computer Use](./user/computer-use.md)
 - [Usage and limits](./user/usage.md)
 - [Secrets](./user/secrets.md)
 - [Diagnostics and OpenTelemetry export](./user/telemetry.md)

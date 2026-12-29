@@ -2101,6 +2101,17 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
         assert.instanceOf(missingWin, CuaDriverValidationError);
         assert.include(missingWin.reason, "bin/cua-driver.exe");
 
+        // Wrong native binary format (e.g. Mach-O staged for linux) must fail validation.
+        const wrongPlatformHeader = yield* Effect.flip(
+          validateBundledCuaDriver({
+            resourcesDir: stageResourcesDir,
+            targetPlatform: "linux",
+            expectCuaDriver: true,
+          }),
+        );
+        assert.instanceOf(wrongPlatformHeader, CuaDriverValidationError);
+        assert.include(wrongPlatformHeader.reason, "native executable header");
+
         const missingSource = yield* Effect.flip(
           stageCuaDriver({
             sourceBinaryPath: path.join(root, "does-not-exist"),

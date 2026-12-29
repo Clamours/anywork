@@ -1,15 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  DEFAULT_SERVER_SETTINGS,
-  managedCapabilityDenial,
-  type ComputerAppPolicyMode,
-  type ComputerDeliveryMode,
-  type ComputerDriverBinarySource,
-  type ComputerLinuxDisplayServer,
-  type ComputerRuntimePlatform,
-  type ComputerUseSettings,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   desktopKillSwitchShortcutLabel,
   formatComputerAppListInput,
@@ -20,12 +11,25 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ComputerAppPolicyMode,
+  type ComputerApprovalDecision,
+  type ComputerDeliveryMode,
+  type ComputerDriverBinarySource,
+  type ComputerLinuxDisplayServer,
+  type ComputerPendingApproval,
+  type ComputerRuntimePlatform,
+  type ComputerUseSettings,
+  type ComputerUseSettingsPatch,
+  type EnvironmentId,
+} from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 
-import { isDesktopLocalConnectionTarget } from "~/connection/desktopLocal";
 import { isElectron } from "~/env";
+import { clientHostEnvironmentAtom } from "~/state/clientHostEnvironment";
 import { computerEnvironment } from "~/state/computer";
 import { useEnvironments, usePrimaryEnvironmentId } from "~/state/environments";
 import { useEnvironmentQuery } from "~/state/query";
@@ -36,6 +40,10 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { stackedThreadToast, toastManager } from "../ui/toast";
+import {
+  classifyComputerRuntimeNotice,
+  type ComputerRuntimeNotice,
+} from "./ComputerUseSettingsPanel.logic";
 import {
   SettingResetButton,
   SettingsPageContainer,
@@ -49,19 +57,6 @@ import {
   useScopedSettingsWriteAllowed,
   useUpdateScopedSettings,
 } from "./useScopedSettings";
-
-function formatCommandError(cause: unknown, fallback: string): string {
-  if (cause instanceof Error && cause.message.trim().length > 0) {
-    return cause.message;
-  }
-  if (typeof cause === "object" && cause !== null && "message" in cause) {
-    const message = (cause as { readonly message?: unknown }).message;
-    if (typeof message === "string" && message.trim().length > 0) {
-      return message;
-    }
-  }
-  return fallback;
-}
 
 function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
@@ -157,10 +152,10 @@ export function ComputerUseSettingsPanel() {
       ? (environments.find((candidate) => candidate.environmentId === targetEnvironmentId) ?? null)
       : null;
 
-  const isLocalDesktopEnvironment =
-    isElectron &&
-    targetEnvironment !== null &&
-    isDesktopLocalConnectionTarget(targetEnvironment.entry.target);
+  const isClientHost = useAtomValue(clientHostEnvironmentAtom(targetEnvironmentId));
+  const isLocalDesktopEnvironment = isElectron && isClientHost;
+
+  const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
 
   const computerUse: ComputerUseSettings =
     scopedSettings.computerUse ?? DEFAULT_SERVER_SETTINGS.computerUse;
@@ -177,7 +172,12 @@ export function ComputerUseSettingsPanel() {
       : null,
     resolve,
   );
+  const refreshStatusQuery = statusQuery.refresh;
 
+  const refreshRuntimeStatusCommand = useAtomCommand(computerEnvironment.refreshRuntimeStatus, {
+    label: "computer-runtime-status-refresh",
+    reportFailure: false,
+  });
   const prepareRuntimeCommand = useAtomCommand(computerEnvironment.prepareRuntime, {
     label: "computer-runtime-prepare",
     reportFailure: false,
@@ -188,6 +188,10 @@ export function ComputerUseSettingsPanel() {
   });
   const resumeCommand = useAtomCommand(computerEnvironment.resume, {
     label: "computer-resume",
+    reportFailure: false,
+  });
+  const respondApprovalCommand = useAtomCommand(computerEnvironment.respondApproval, {
+    label: "computer-respond-approval",
     reportFailure: false,
   });
   const revokeGrantsCommand = useAtomCommand(computerEnvironment.revokeSessionGrants, {
@@ -202,41 +206,78 @@ export function ComputerUseSettingsPanel() {
     computerEnvironment.emergencyStop.permissionAtom(targetEnvironmentId),
   );
   const canResume = useAtomValue(computerEnvironment.resume.permissionAtom(targetEnvironmentId));
+  const canRespondApproval = useAtomValue(
+    computerEnvironment.respondApproval.permissionAtom(targetEnvironmentId),
+  );
   const canRevokeGrants = useAtomValue(
     computerEnvironment.revokeSessionGrants.permissionAtom(targetEnvironmentId),
   );
 
-  const [busyAction, setBusyAction] = useState<"prepare" | "stop" | "resume" | "revoke" | null>(
-    null,
-  );
+  const [busyAction, setBusyAction] = useState<string | null>(null);
   const [appListDraft, setAppListDraft] = useState<{
     readonly mode: ComputerAppPolicyMode;
     readonly text: string;
   } | null>(null);
 
   const runtimeStatus = statusQuery.data;
+  const runtimeNotice: ComputerRuntimeNotice | null = runtimeStatus
+    ? classifyComputerRuntimeNotice(runtimeStatus)
+    : null;
   const isServerProvisioning = runtimeStatus?.provisioning === true;
   const isPreparingRuntime = busyAction === "prepare" || isServerProvisioning;
   const downloadProgress = runtimeStatus?.downloadProgress ?? null;
+  const shouldWatchMacPermissionFocus =
+    targetEnvironmentId !== null && runtimeNotice?.watchMacPermissionFocus === true;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- polls cua-driver status on an interval only while a download/install operation is active
   useEffect(() => {
     if (!isPreparingRuntime || targetEnvironmentId === null) return;
     const timer = window.setInterval(() => {
-      statusQuery.refresh();
+      refreshStatusQuery();
     }, 1_000);
     return () => {
       window.clearInterval(timer);
     };
-  }, [isPreparingRuntime, targetEnvironmentId, statusQuery]);
+  }, [isPreparingRuntime, targetEnvironmentId, refreshStatusQuery]);
+
+  const refreshMacPermissionsOnReturn = useEffectEvent(() => {
+    if (targetEnvironmentId === null) return Promise.resolve();
+    return refreshRuntimeStatusCommand({
+      environmentId: targetEnvironmentId,
+      input: { refresh: true },
+    }).then(() => {
+      refreshStatusQuery();
+    });
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- re-probes macOS TCC permissions when returning from System Settings
+  useEffect(() => {
+    if (!shouldWatchMacPermissionFocus) return;
+    let inFlight = false;
+    const triggerRefresh = () => {
+      if (inFlight || document.visibilityState !== "visible") return;
+      inFlight = true;
+      void refreshMacPermissionsOnReturn().finally(() => {
+        inFlight = false;
+      });
+    };
+    window.addEventListener("focus", triggerRefresh);
+    document.addEventListener("visibilitychange", triggerRefresh);
+    return () => {
+      window.removeEventListener("focus", triggerRefresh);
+      document.removeEventListener("visibilitychange", triggerRefresh);
+    };
+  }, [shouldWatchMacPermissionFocus]);
 
   const managedDenialMessage = managedCapabilityDenial(
     targetEnvironment?.serverConfig?.managedPolicy,
     "computerUse",
+    resolve,
   );
   const managedDeniedBy = brokerState?.managedDeniedBy ?? null;
   const policyLocked = managedDenialMessage !== undefined || managedDeniedBy !== null;
-  const controlsDisabled = !canWriteSettings || policyLocked || targetEnvironmentId === null;
+  const controlsDisabled =
+    !canWriteSettings || policyLocked || isProjectScope || targetEnvironmentId === null;
 
   const activeApps =
     computerUse.appPolicyMode === "allowlist" ? computerUse.allowedApps : computerUse.blockedApps;
@@ -252,15 +293,11 @@ export function ComputerUseSettingsPanel() {
 
   const sessionGrantCount = totalComputerSessionGrantCount(brokerState);
   const activeLease = brokerState?.activeLease ?? null;
+  const pendingApprovals = brokerState?.pendingApprovals ?? [];
   const isPaused = brokerState?.paused === true;
 
-  const patchComputerUse = (patch: Partial<ComputerUseSettings>) => {
-    updateScopedSettings({
-      computerUse: {
-        ...computerUse,
-        ...patch,
-      },
-    });
+  const patchComputerUse = (patch: ComputerUseSettingsPatch) => {
+    updateScopedSettings({ computerUse: patch });
   };
 
   const handleSaveAppList = () => {
@@ -272,6 +309,28 @@ export function ComputerUseSettingsPanel() {
       patchComputerUse({ blockedApps: parsed });
     }
     setAppListDraft(null);
+  };
+
+  const handleRefreshStatus = async () => {
+    if (!targetEnvironmentId || busyAction !== null) return;
+    setBusyAction("refresh");
+    const result = await refreshRuntimeStatusCommand({
+      environmentId: targetEnvironmentId,
+      input: { refresh: true },
+    });
+    setBusyAction(null);
+    refreshStatusQuery();
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Could not refresh Computer Use status"),
+          description:
+            thrownErrorMessage(squashAtomCommandFailure(result), resolve) ??
+            resolve(msg("Something went wrong.")),
+        }),
+      );
+    }
   };
 
   const handleEmergencyStop = async () => {
@@ -299,10 +358,9 @@ export function ComputerUseSettingsPanel() {
         stackedThreadToast({
           type: "error",
           title: gt("Could not stop Computer Use"),
-          description: formatCommandError(
-            squashAtomCommandFailure(result),
+          description:
+            thrownErrorMessage(squashAtomCommandFailure(result), resolve) ??
             resolve(msg("Something went wrong.")),
-          ),
         }),
       );
     }
@@ -331,10 +389,36 @@ export function ComputerUseSettingsPanel() {
         stackedThreadToast({
           type: "error",
           title: gt("Could not resume Computer Use"),
-          description: formatCommandError(
-            squashAtomCommandFailure(result),
+          description:
+            thrownErrorMessage(squashAtomCommandFailure(result), resolve) ??
             resolve(msg("Something went wrong.")),
-          ),
+        }),
+      );
+    }
+  };
+
+  const handleRespondApproval = async (
+    approval: ComputerPendingApproval,
+    decision: ComputerApprovalDecision,
+  ) => {
+    if (!targetEnvironmentId || busyAction !== null) return;
+    setBusyAction(`approval:${approval.approvalId}:${decision}`);
+    const result = await respondApprovalCommand({
+      environmentId: targetEnvironmentId,
+      input: {
+        approvalId: approval.approvalId,
+        decision,
+      },
+    });
+    setBusyAction(null);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Could not submit Computer Use approval"),
+          description:
+            thrownErrorMessage(squashAtomCommandFailure(result), resolve) ??
+            resolve(msg("Something went wrong.")),
         }),
       );
     }
@@ -365,10 +449,9 @@ export function ComputerUseSettingsPanel() {
         stackedThreadToast({
           type: "error",
           title: gt("Could not revoke session approvals"),
-          description: formatCommandError(
-            squashAtomCommandFailure(result),
+          description:
+            thrownErrorMessage(squashAtomCommandFailure(result), resolve) ??
             resolve(msg("Something went wrong.")),
-          ),
         }),
       );
     }
@@ -383,7 +466,7 @@ export function ComputerUseSettingsPanel() {
     });
     setBusyAction(null);
     if (result._tag === "Success") {
-      statusQuery.refresh();
+      refreshStatusQuery();
       toastManager.add(
         stackedThreadToast({
           type: "success",
@@ -398,10 +481,9 @@ export function ComputerUseSettingsPanel() {
         stackedThreadToast({
           type: "error",
           title: gt("Could not download cua-driver"),
-          description: formatCommandError(
-            squashAtomCommandFailure(result),
+          description:
+            thrownErrorMessage(squashAtomCommandFailure(result), resolve) ??
             resolve(msg("Something went wrong.")),
-          ),
         }),
       );
     }
@@ -410,8 +492,25 @@ export function ComputerUseSettingsPanel() {
   const handleOpenMacSettings = async (pane: "accessibility" | "screen-recording") => {
     const bridge = window.desktopBridge;
     if (!bridge) return;
-    await bridge.openSystemSettings(pane);
-    statusQuery.refresh();
+    try {
+      await bridge.openSystemSettings(pane);
+    } catch (error) {
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt("Could not open macOS System Settings"),
+          description: thrownErrorMessage(error, resolve) ?? resolve(msg("Something went wrong.")),
+        }),
+      );
+      return;
+    }
+    if (targetEnvironmentId !== null) {
+      await refreshRuntimeStatusCommand({
+        environmentId: targetEnvironmentId,
+        input: { refresh: true },
+      });
+      refreshStatusQuery();
+    }
   };
 
   const provisioningHeadline =
@@ -430,22 +529,74 @@ export function ComputerUseSettingsPanel() {
           ? gt("Extracting cua-driver...")
           : gt("Preparing cua-driver...");
 
-  const runtimeHeadline = statusQuery.error
-    ? gt("Could not check Computer Use runtime status.")
-    : isPreparingRuntime && runtimeStatus?.binarySource === "missing"
-      ? provisioningHeadline
-      : !runtimeStatus
-        ? gt("Checking local cua-driver binary and OS automation permissions...")
-        : runtimeStatus.available
-          ? gt("Ready on {platform} using {mode} delivery.", {
-              platform: resolve(platformDisplayLabel(runtimeStatus.platform)),
-              mode:
-                runtimeStatus.effectiveDeliveryMode === "background"
-                  ? gt("background")
-                  : gt("foreground"),
-            })
-          : (runtimeStatus.degradedReason ??
-            gt("Computer Use runtime requires setup before agents can drive desktop apps."));
+  const runtimeHeadline = (() => {
+    if (statusQuery.error) {
+      return gt("Could not check Computer Use runtime status.");
+    }
+    if (isPreparingRuntime) {
+      return provisioningHeadline;
+    }
+    if (!runtimeStatus || !runtimeNotice) {
+      return gt("Checking local cua-driver binary and OS automation permissions...");
+    }
+    switch (runtimeNotice.kind) {
+      case "missing-remote-available":
+        return gt(
+          "cua-driver is not downloaded yet. Download it (~12 MB) or enable Computer Use to install it automatically.",
+        );
+      case "missing-no-remote":
+        return gt(
+          "Bundled cua-driver binary was not found. Use the AnyWork desktop app or install cua-driver on PATH.",
+        );
+      case "ready":
+        return gt("Ready on {platform} using {mode} delivery.", {
+          platform: resolve(platformDisplayLabel(runtimeStatus.platform)),
+          mode:
+            runtimeStatus.effectiveDeliveryMode === "background"
+              ? gt("background")
+              : gt("foreground"),
+        });
+      case "binary-unexecutable":
+        return gt(
+          "cua-driver could not be executed. Check file permissions or reinstall the driver.",
+        );
+      case "mac-permissions-missing-desktop":
+        return gt(
+          "Driver is installed. Grant the missing macOS permissions below to enable desktop control.",
+        );
+      case "mac-permissions-missing-terminal":
+        return gt(
+          "Driver is installed. Grant the missing macOS permissions below to the terminal running the AnyWork server.",
+        );
+      case "win-uia-unavailable":
+        return gt("Driver is installed, but Windows UI Automation is unavailable in this session.");
+      case "linux-no-display":
+        return gt("Driver is installed, but no graphical display session was detected.");
+      case "linux-at-spi-unavailable":
+        return gt(
+          "Driver is installed, but AT-SPI2 accessibility is unavailable in this Linux session.",
+        );
+      case "unsupported-platform":
+        return gt("Computer Use is only supported on macOS, Windows, and Linux.");
+      case "generic-setup-required":
+        return (
+          runtimeStatus.degradedReason ??
+          gt("Computer Use runtime requires setup before agents can drive desktop apps.")
+        );
+    }
+  })();
+
+  const readyDegradedNotice =
+    runtimeStatus?.available && runtimeStatus.degradedReason
+      ? runtimeStatus.platform === "linux" &&
+        runtimeStatus.permissions.linuxDisplayServer === "wayland"
+        ? gt(
+            "Native Wayland session detected; using foreground delivery with limited input support.",
+          )
+        : runtimeStatus.effectiveDeliveryMode === "foreground"
+          ? gt("Background delivery is unavailable in this environment; using foreground delivery.")
+          : runtimeStatus.degradedReason
+      : null;
 
   const killSwitchShortcut = desktopKillSwitchShortcutLabel(runtimeStatus?.platform);
 
@@ -455,6 +606,8 @@ export function ComputerUseSettingsPanel() {
         <SettingsRow
           serverScoped
           settingKeys={["computerUse"]}
+          managedPaths={["computerUse.enabled"]}
+          managed={managedDenialMessage}
           {...searchableSetting("computer-use-enabled")}
           description={
             managedDenialMessage ??
@@ -499,7 +652,11 @@ export function ComputerUseSettingsPanel() {
         />
 
         {brokerState !== null &&
-        (activeLease !== null || isPaused || sessionGrantCount > 0 || computerUse.enabled) ? (
+        (activeLease !== null ||
+          isPaused ||
+          sessionGrantCount > 0 ||
+          pendingApprovals.length > 0 ||
+          computerUse.enabled) ? (
           <SettingsRow
             title={gt("Live desktop control")}
             description={
@@ -581,6 +738,55 @@ export function ComputerUseSettingsPanel() {
             }
           />
         ) : null}
+
+        {pendingApprovals.map((approval) => (
+          <SettingsRow
+            key={approval.approvalId}
+            title={gt("Allow control of {app}?", { app: approval.appName })}
+            description={
+              approval.windowTitle
+                ? gt("{summary} ({window})", {
+                    summary: approval.summary,
+                    window: approval.windowTitle,
+                  })
+                : approval.summary
+            }
+            control={
+              canRespondApproval ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleRespondApproval(approval, "deny")}
+                  >
+                    <T>Deny</T>
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleRespondApproval(approval, "allow_app_for_session")}
+                  >
+                    {gt("Allow {app} for session", { app: approval.appName })}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="default"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleRespondApproval(approval, "allow_once")}
+                  >
+                    <T>Allow once</T>
+                  </Button>
+                </div>
+              ) : (
+                <span className="text-xs text-muted-foreground">
+                  <T>Missing computer permission</T>
+                </span>
+              )
+            }
+          />
+        ))}
       </SettingsSection>
 
       <SettingsSection id="computer-runtime" title={gt("Runtime & permissions")}>
@@ -618,10 +824,10 @@ export function ComputerUseSettingsPanel() {
                     )}
                   </Badge>
                 </div>
-                {runtimeStatus.available && runtimeStatus.degradedReason ? (
-                  <p className="text-xs text-muted-foreground">{runtimeStatus.degradedReason}</p>
+                {readyDegradedNotice ? (
+                  <p className="text-xs text-muted-foreground">{readyDegradedNotice}</p>
                 ) : null}
-                {runtimeStatus.diagnostics.length > 0 ? (
+                {runtimeNotice?.showRawDiagnostics && runtimeStatus.diagnostics.length > 0 ? (
                   <ul className="list-disc space-y-0.5 pl-4 text-xs text-muted-foreground">
                     {runtimeStatus.diagnostics.map((line) => (
                       <li key={line}>{line}</li>
@@ -639,9 +845,9 @@ export function ComputerUseSettingsPanel() {
                 disabled={
                   busyAction !== null || statusQuery.isPending || targetEnvironmentId === null
                 }
-                onClick={() => statusQuery.refresh()}
+                onClick={() => void handleRefreshStatus()}
               >
-                <T>Refresh</T>
+                {busyAction === "refresh" ? <T>Refreshing...</T> : <T>Refresh</T>}
               </Button>
               {canPrepareRuntime &&
               runtimeStatus?.remoteAvailable &&
@@ -783,6 +989,8 @@ export function ComputerUseSettingsPanel() {
         <SettingsRow
           serverScoped
           settingKeys={["computerUse"]}
+          managedPaths={["computerUse.deliveryMode"]}
+          managed={managedDenialMessage}
           {...searchableSetting("computer-use-policy")}
           description={gt(
             "Background delivery drives target windows without stealing focus when supported by the OS. Falls back to foreground automatically on Windows or Wayland.",
@@ -828,6 +1036,8 @@ export function ComputerUseSettingsPanel() {
         <SettingsRow
           serverScoped
           settingKeys={["computerUse"]}
+          managedPaths={["computerUse.appPolicyMode"]}
+          managed={managedDenialMessage}
           title={gt("Application policy")}
           description={gt(
             "Choose whether agents can interact with all apps except a blocklist, or only explicitly allowlisted apps. Password managers and OS security prompts are always blocked.",
@@ -863,6 +1073,8 @@ export function ComputerUseSettingsPanel() {
         <SettingsRow
           serverScoped
           settingKeys={["computerUse"]}
+          managedPaths={["computerUse.allowedApps", "computerUse.blockedApps"]}
+          managed={managedDenialMessage}
           title={
             computerUse.appPolicyMode === "allowlist"
               ? gt("Allowed applications")

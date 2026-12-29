@@ -1714,6 +1714,9 @@ export const t3Default = (
           platform: "darwin",
           binarySource: "bundled",
           binaryPath: "/Applications/AnyWork.app/Contents/Resources/bin/cua-driver",
+          remoteAvailable: false,
+          provisioning: false,
+          downloadProgress: null,
           version: "0.76.3",
           permissions: {
             accessibility: true,
@@ -1740,24 +1743,54 @@ export const t3Default = (
     case "computer_snapshot":
       return {
         window: null,
+        snapshotId: "s00000001",
         accessibilityTree: "",
         truncated: false,
       };
-    case "computer_act":
+    case "computer_act": {
+      const action = typeof input.action === "string" ? input.action : "click";
       return {
         ok: true,
-        action: typeof input.action === "string" ? input.action : "click",
-        effectiveDeliveryMode: "background",
-        targetAppName: null,
+        action,
+        appName: "Desktop",
+        appKey: "desktop",
+        deliveryMode: "background",
+        summary: `Executed ${action} in Desktop`,
+        effect: "confirmed",
       };
+    }
+    case "computer_batch": {
+      const steps = Array.isArray(input.steps) ? input.steps : [];
+      return {
+        ok: true,
+        appName: "Desktop",
+        appKey: "desktop",
+        deliveryMode: "background",
+        completedSteps: steps.length,
+        summary: `Ran ${steps.length} actions in Desktop`,
+        observation: {
+          snapshotId: "s00000002",
+          accessibilityTree: "",
+          truncated: false,
+        },
+      };
+    }
     case "computer_wait":
-      return { matched: true, elapsedMs: 120 };
-    case "computer_app":
+      return { matched: true, window: null, detail: "Matched desktop condition." };
+    case "computer_app": {
+      const action = typeof input.action === "string" ? input.action : "focus";
+      const appName = typeof input.appName === "string" ? input.appName : "Application";
+      const appKey =
+        typeof input.bundleId === "string"
+          ? input.bundleId.toLowerCase()
+          : appName.toLowerCase().replace(/\s+/gu, "-");
       return {
         ok: true,
-        action: typeof input.action === "string" ? input.action : "focus",
-        appName: typeof input.appName === "string" ? input.appName : null,
+        action,
+        appName,
+        appKey,
       };
+    }
     case "computer_release":
       return { released: true };
     default:

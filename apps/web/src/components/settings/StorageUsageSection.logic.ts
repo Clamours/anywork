@@ -99,5 +99,9 @@ export function selectNewestStorageSnapshot(
 }
 
 export function requiresCleanConfirmation(action: StorageCleanAction): boolean {
-  return action.kind === "clear-browser-artifacts" || action.kind === "remove-worktree";
+  return (
+    action.kind === "clear-browser-artifacts" ||
+    action.kind === "clear-computer-artifacts" ||
+    action.kind === "remove-worktree"
+  );
 }

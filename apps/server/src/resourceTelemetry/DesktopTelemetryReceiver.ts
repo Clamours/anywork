@@ -26,7 +26,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
-import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -420,7 +419,7 @@ export const make = Effect.fn("resourceTelemetry.desktopTelemetryReceiver.make")
   const healthChanges = yield* PubSub.sliding<DesktopTelemetryReceiverHealth>(4);
   const latestUpdateReport = yield* Ref.make(Option.none<DesktopUpdateStatusReport>());
   const updateReportChanges = yield* PubSub.sliding<DesktopUpdateStatusReport>(16);
-  const computerEmergencyStopQueue = yield* Queue.unbounded<DesktopComputerEmergencyStopEvent>();
+  const computerEmergencyStopEvents = yield* PubSub.sliding<DesktopComputerEmergencyStopEvent>(16);
   const controlMutex = yield* Semaphore.make(1);
   const snapshotMutex = yield* Semaphore.make(1);
   const health = yield* Ref.make<DesktopTelemetryReceiverHealth>({
@@ -547,38 +546,58 @@ export const make = Effect.fn("resourceTelemetry.desktopTelemetryReceiver.make")
         }),
     );
 
-    const messages: Stream.Stream<DesktopHostTelemetryMessageValue, DesktopTelemetryReceiverError> =
-      NodeStream.fromReadable<Uint8Array, DesktopTelemetryStreamFailed>({
-        evaluate: () => readable,
-        closeOnDone: true,
-        onError: (cause) => new DesktopTelemetryStreamFailed({ fd, cause }),
-      }).pipe(
-        Stream.pipeThroughChannel(Ndjson.decode({ ignoreEmptyLines: true })),
-        Stream.mapEffect(
-          (
-            value,
-          ): Effect.Effect<
-            DesktopHostTelemetryMessageValue,
-            DesktopTelemetryProtocolMismatch | DesktopTelemetryDecodeFailed
-          > => {
-            const version = messageVersion(value);
-            if (version !== undefined && version !== 1) {
-              return Effect.fail(
-                new DesktopTelemetryProtocolMismatch({
-                  expectedVersion: 1,
-                  receivedVersion: version,
-                }),
-              );
-            }
-            return decodeMessage(value).pipe(
-              Effect.mapError((cause) => new DesktopTelemetryDecodeFailed({ cause })),
+    const messages: Stream.Stream<
+      Option.Option<DesktopHostTelemetryMessageValue>,
+      DesktopTelemetryReceiverError
+    > = NodeStream.fromReadable<Uint8Array, DesktopTelemetryStreamFailed>({
+      evaluate: () => readable,
+      closeOnDone: true,
+      onError: (cause) => new DesktopTelemetryStreamFailed({ fd, cause }),
+    }).pipe(
+      Stream.pipeThroughChannel(Ndjson.decode({ ignoreEmptyLines: true })),
+      Stream.mapEffect(
+        (
+          value,
+        ): Effect.Effect<
+          Option.Option<DesktopHostTelemetryMessageValue>,
+          DesktopTelemetryProtocolMismatch
+        > => {
+          const version = messageVersion(value);
+          if (version !== undefined && version !== 1) {
+            return Effect.fail(
+              new DesktopTelemetryProtocolMismatch({
+                expectedVersion: 1,
+                receivedVersion: version,
+              }),
             );
-          },
-        ),
-        Stream.mapError(normalizeReceiverError),
-      );
+          }
+          return decodeMessage(value).pipe(
+            Effect.asSome,
+            Effect.catch((cause) => {
+              const error = new DesktopTelemetryDecodeFailed({ cause });
+              return Effect.logWarning("Ignored undecodable desktop telemetry message", {
+                fd,
+                error: error.message,
+              }).pipe(
+                Effect.andThen(
+                  updateHealth((current) => ({
+                    ...current,
+                    status: current.status === "stopped" ? "stopped" : "degraded",
+                    lastError: Option.some(error.message),
+                  })),
+                ),
+                Effect.as(Option.none<DesktopHostTelemetryMessageValue>()),
+              );
+            }),
+          );
+        },
+      ),
+      Stream.mapError(normalizeReceiverError),
+    );
 
     yield* messages.pipe(
+      Stream.filter(Option.isSome),
+      Stream.map((message) => message.value),
       Stream.runForEach((message) => {
         const recordContact = DateTime.now.pipe(
           Effect.flatMap((now) =>
@@ -611,7 +630,7 @@ export const make = Effect.fn("resourceTelemetry.desktopTelemetryReceiver.make")
 
         if (message.type === "computerEmergencyStop") {
           return recordContact.pipe(
-            Effect.andThen(Queue.offer(computerEmergencyStopQueue, message)),
+            Effect.andThen(PubSub.publish(computerEmergencyStopEvents, message)),
             Effect.asVoid,
           );
         }
@@ -765,7 +784,7 @@ export const make = Effect.fn("resourceTelemetry.desktopTelemetryReceiver.make")
         });
       },
     ),
-    computerEmergencyStops: Stream.fromQueue(computerEmergencyStopQueue),
+    computerEmergencyStops: Stream.fromPubSub(computerEmergencyStopEvents),
   });
 });
 

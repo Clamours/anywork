@@ -138,7 +138,7 @@ function WorkLogIcon(props: {
       <T3Wordmark height={10} {...(colorClassName ? { colorClassName } : { color: props.color })} />
     );
   }
-  if (props.icon === "computer") {
+  if (props.icon === "browser") {
     return (
       <BrowserAppIcon
         size={14}
@@ -151,8 +151,8 @@ function WorkLogIcon(props: {
       name={
         props.icon === "pull-request"
           ? PullRequestGlyph.pullRequest
-          : props.icon === "browser"
-            ? { ios: "globe", android: "public" }
+          : props.icon === "computer"
+            ? { ios: "desktopcomputer", android: "desktop_windows" }
             : props.icon === "device"
               ? { ios: "iphone", android: "smartphone" }
               : props.icon
@@ -1351,7 +1351,13 @@ export function ThreadWorkGroupToggle(props: {
   readonly iconSubtleColor: import("react-native").ColorValue;
   readonly summary: string;
   readonly summaryKind: ToolGroupSummaryKind;
-  readonly summaryToolIcon?: "browser" | "device" | "t3-code" | "pull-request" | "brain";
+  readonly summaryToolIcon?:
+    | "browser"
+    | "computer"
+    | "device"
+    | "t3-code"
+    | "pull-request"
+    | "brain";
   readonly themeAppearance: "light" | "dark";
   readonly toolSurface?: import("@t3tools/contracts").ToolActivitySurface;
   readonly toolIcon?: ToolActivityIcon;

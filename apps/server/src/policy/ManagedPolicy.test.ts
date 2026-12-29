@@ -75,6 +75,15 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
       assert.equal(ManagedPolicy.deniedBy(policy, "webhookTasks"), "Example Corp");
       assert.equal(ManagedPolicy.deniedBy(policy, "previewTunnel"), "Example Corp");
       assert.isUndefined(ManagedPolicy.deniedBy(policy, "computerUse"));
+
+      const deniedComputer = yield* loadFrom(
+        JSON.stringify({
+          schemaVersion: 1,
+          organization: "Example Corp",
+          limits: { computerUse: false },
+        }),
+      );
+      assert.equal(ManagedPolicy.deniedBy(deniedComputer, "computerUse"), "Example Corp");
     }),
   );
 

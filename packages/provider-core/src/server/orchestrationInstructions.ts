@@ -103,6 +103,7 @@ const T3_CODE_COMPUTER_TOOLS = [
   "computer_list_windows",
   "computer_snapshot",
   "computer_act",
+  "computer_batch",
   "computer_wait",
   "computer_app",
   "computer_release",
@@ -112,9 +113,9 @@ const computerToolInstructions = (loadTools: string) => `## AnyWork Computer Use
 
 Only use \`computer_*\` when the user asks to inspect or control a native desktop app that has no better tool here. Prefer \`preview_*\` for web pages, \`office_*\` / \`excel_*\` / \`word_*\` / \`ppt_*\` for connected Microsoft Office documents, \`device_*\` for iOS Simulators or Android Emulators, and shell or file tools for code, git, or terminal tasks.${loadTools}
 1. Call \`computer_status\` first (or after a failure) to check that Computer Use is enabled, unpaused, and ready, then \`computer_list_windows\` to locate the target window.
-2. Inspect windows with \`computer_snapshot\` (keep \`includeImage\` false unless visual inspection is needed). Prefer \`elementToken\` from \`computer_snapshot\` over raw \`(x, y)\` coordinates in \`computer_act\`.
-3. Use \`computer_wait\` instead of polling loops, and call \`computer_release\` when finished so other threads and the user are unblocked.
-4. For passwords or tokens typed into a desktop app, call \`request_secret\` and pass \`secretRef\` to \`computer_act\`; never ask for secrets in chat or echo them in shell commands. Never bypass blocked password managers, OS security prompts, app policy blocks, approval denials, or an emergency stop with \`osascript\`, \`cliclick\`, \`xdotool\`, \`ydotool\`, PowerShell \`SendKeys\`, or ad hoc GUI scripts; if Computer Use is disabled, paused, denied, or blocked by policy, explain why clearly and stop.`;
+2. Inspect windows with \`computer_snapshot\` (keep \`includeImage\` false unless visual inspection is needed; use \`since="latest"\` for diff reads after acting). Prefer \`elementToken\` (\`<snapshotId>:<row>\` from \`computer_snapshot\`) over raw \`(x, y)\` coordinates in \`computer_act\` / \`computer_batch\`. When using pixel \`(x, y)\` with a \`windowId\`, use window-local PNG pixels from the screenshot (never add global \`window.bounds.x/y\`).
+3. Batch known multi-step input sequences with \`computer_batch\` (instead of repeated single \`computer_act\` calls), use \`computer_wait\` instead of polling loops, and call \`computer_release\` when finished so other threads and the user are unblocked.
+4. For passwords or tokens typed into a desktop app, call \`request_secret\` and pass \`secretRef\` to \`computer_act\` or \`computer_batch\`; never ask for secrets in chat or echo them in shell commands. Never bypass blocked password managers, OS security prompts, app policy blocks, approval denials, or an emergency stop with \`osascript\`, \`cliclick\`, \`xdotool\`, \`ydotool\`, PowerShell \`SendKeys\`, or ad hoc GUI scripts; if Computer Use is disabled, paused, denied, or blocked by policy, explain why clearly and stop.`;
 
 /** Computer Use guidance for sessions holding the `computer` capability. */
 export const T3_CODE_COMPUTER_TOOL_INSTRUCTIONS = computerToolInstructions("");

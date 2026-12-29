@@ -80,6 +80,7 @@ describe("StorageUsageSection.logic", () => {
     expect(requiresCleanConfirmation({ kind: "clear-rotated-logs" })).toBe(false);
     expect(requiresCleanConfirmation({ kind: "clear-stale-attachments" })).toBe(false);
     expect(requiresCleanConfirmation({ kind: "clear-browser-artifacts" })).toBe(true);
+    expect(requiresCleanConfirmation({ kind: "clear-computer-artifacts" })).toBe(true);
     expect(requiresCleanConfirmation({ kind: "remove-worktree", worktreePath: "/tmp/wt" })).toBe(
       true,
     );

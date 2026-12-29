@@ -202,6 +202,7 @@ describe("T3 device instructions", () => {
       "`computer_status`",
       "`computer_list_windows`",
       "`computer_snapshot`",
+      "`computer_batch`",
       "`elementToken`",
       "`computer_release`",
       "`request_secret`",
@@ -212,7 +213,7 @@ describe("T3 device instructions", () => {
     }
     assert.notInclude(T3_CODE_COMPUTER_TOOL_INSTRUCTIONS, "ToolSearch");
     const loadLine =
-      " Load them with ToolSearch `select:mcp__t3-code__computer_status,mcp__t3-code__computer_list_windows,mcp__t3-code__computer_snapshot,mcp__t3-code__computer_act,mcp__t3-code__computer_wait,mcp__t3-code__computer_app,mcp__t3-code__computer_release`.";
+      " Load them with ToolSearch `select:mcp__t3-code__computer_status,mcp__t3-code__computer_list_windows,mcp__t3-code__computer_snapshot,mcp__t3-code__computer_act,mcp__t3-code__computer_batch,mcp__t3-code__computer_wait,mcp__t3-code__computer_app,mcp__t3-code__computer_release`.";
     assert.include(T3_CODE_COMPUTER_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH, loadLine);
     assert.equal(
       T3_CODE_COMPUTER_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH.replace(loadLine, ""),

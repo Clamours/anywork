@@ -44,6 +44,8 @@ describe("StorageUsage", () => {
         const prCacheDir = path.join(cachesDir, "pull-requests");
         const logsDir = path.join(stateDir, "logs");
         const browserArtifactsDir = path.join(stateDir, "browser-artifacts");
+        const computerArtifactsDir = path.join(stateDir, "computer-artifacts");
+        const cuaDriverRuntimeDir = path.join(baseDir, "runtimes", "cua-driver", "bundles", "abc");
         const attachmentsDir = path.join(stateDir, "attachments");
         const worktreesDir = path.join(baseDir, "worktrees");
         const nestedWorktreeDir = path.join(worktreesDir, "repository", "replay", "1376");
@@ -59,6 +61,8 @@ describe("StorageUsage", () => {
         yield* fs.makeDirectory(prCacheDir, { recursive: true });
         yield* fs.makeDirectory(logsDir, { recursive: true });
         yield* fs.makeDirectory(browserArtifactsDir, { recursive: true });
+        yield* fs.makeDirectory(computerArtifactsDir, { recursive: true });
+        yield* fs.makeDirectory(cuaDriverRuntimeDir, { recursive: true });
         yield* fs.makeDirectory(attachmentsDir, { recursive: true });
         yield* fs.makeDirectory(nestedWorktreeDir, { recursive: true });
         yield* fs.makeDirectory(activeScratchDir, { recursive: true });
@@ -81,6 +85,11 @@ describe("StorageUsage", () => {
         yield* fs.writeFile(path.join(logsDir, "server.trace.ndjson"), new Uint8Array(4_096));
         yield* fs.writeFile(path.join(logsDir, "server.trace.ndjson.1"), new Uint8Array(8_192));
         yield* fs.writeFile(path.join(browserArtifactsDir, "capture.png"), new Uint8Array(12_288));
+        yield* fs.writeFile(
+          path.join(computerArtifactsDir, "desktop-capture.png"),
+          new Uint8Array(10_240),
+        );
+        yield* fs.writeFile(path.join(cuaDriverRuntimeDir, "cua-driver"), new Uint8Array(20_480));
         yield* fs.writeFile(path.join(stateDir, "statev2.sqlite"), new Uint8Array(24_576));
         yield* fs.writeFile(path.join(attachmentsDir, "thread-1-img.png"), new Uint8Array(4_096));
 
@@ -256,6 +265,7 @@ describe("StorageUsage", () => {
             }),
           ]);
           expect(byId.get("tools-and-runtimes")?.items.map((item) => item.label)).toEqual([
+            "Computer Use driver",
             "Devin 3000.17.16",
           ]);
           const chatData = byId.get("chat-data");
@@ -295,11 +305,14 @@ describe("StorageUsage", () => {
             byId.get("caches")?.items.some((item) => item.id === "cache:acp-registry-metadata"),
           ).toBe(true);
           expect(
+            byId.get("tools-and-runtimes")?.items.some((item) => item.id === "runtime:cua-driver"),
+          ).toBe(true);
+          expect(
             byId
               .get("artifacts-and-logs")
               ?.items.map((item) => item.id)
               .sort(),
-          ).toEqual(["artifacts:browser", "logs:current", "logs:rotated"]);
+          ).toEqual(["artifacts:browser", "artifacts:computer", "logs:current", "logs:rotated"]);
           expect(initial.totalBytes).toBe(
             initial.categories.reduce((sum, category) => sum + category.bytes, 0),
           );
@@ -334,12 +347,20 @@ describe("StorageUsage", () => {
           expect(yield* fs.exists(path.join(logsDir, "server.trace.ndjson.1"))).toBe(false);
           expect(yield* fs.exists(path.join(logsDir, "server.trace.ndjson"))).toBe(true);
 
-          // 4. Clean browser artifacts
+          // 4. Clean browser and computer artifacts
           const clearedArtifacts = yield* storageUsage.clean({
             action: { kind: "clear-browser-artifacts" },
           });
           expect(clearedArtifacts.removedCount).toBe(1);
           expect(yield* fs.exists(path.join(browserArtifactsDir, "capture.png"))).toBe(false);
+
+          const clearedComputerArtifacts = yield* storageUsage.clean({
+            action: { kind: "clear-computer-artifacts" },
+          });
+          expect(clearedComputerArtifacts.removedCount).toBe(1);
+          expect(yield* fs.exists(path.join(computerArtifactsDir, "desktop-capture.png"))).toBe(
+            false,
+          );
         }).pipe(Effect.provide(serviceLayer));
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

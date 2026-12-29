@@ -68,6 +68,7 @@ export interface UpstreamMcpSession {
   readonly callTool: (
     name: string,
     args: Readonly<Record<string, unknown>>,
+    options?: { readonly timeout?: Duration.Input | undefined },
   ) => Effect.Effect<UpstreamCallToolResult, PluginError | UpstreamMcpUnauthorizedError>;
   readonly readResource: (
     uri: string,
@@ -381,6 +382,9 @@ const connectLegacySseUpstreamMcp = Effect.fn("McpUpstreamClient.connectLegacySs
   });
 
   const reader = sseResponse.body.getReader();
+  let initialized = false;
+  let closing = false;
+  let closedUnexpectedly = false;
   const sseFiber = yield* Effect.gen(function* () {
     const decoder = new TextDecoder();
     let buffer = "";
@@ -426,15 +430,22 @@ const connectLegacySseUpstreamMcp = Effect.fn("McpUpstreamClient.connectLegacySs
         for (const deferred of waiters.values()) {
           yield* Deferred.fail(deferred, failure).pipe(Effect.ignore);
         }
-        if (options.onClosed) {
-          yield* options.onClosed().pipe(Effect.ignore);
+        if (!closing) {
+          closedUnexpectedly = true;
+          if (initialized && options.onClosed) {
+            yield* Effect.forkDetach(options.onClosed().pipe(Effect.ignore));
+          }
         }
       }),
     ),
     Effect.forkScoped,
   );
 
-  yield* Effect.addFinalizer(() => Fiber.interrupt(sseFiber).pipe(Effect.ignore));
+  yield* Effect.addFinalizer(() =>
+    Effect.sync(() => {
+      closing = true;
+    }).pipe(Effect.andThen(Fiber.interrupt(sseFiber).pipe(Effect.ignore))),
+  );
 
   const postEndpoint = yield* Deferred.await(endpointDeferred).pipe(
     Effect.timeoutOrElse({
@@ -546,6 +557,10 @@ const connectLegacySseUpstreamMcp = Effect.fn("McpUpstreamClient.connectLegacySs
     { jsonrpc: "2.0", method: "notifications/initialized" },
     DEFAULT_INIT_TIMEOUT,
   ).pipe(Effect.flatMap(discardResponseBody), Effect.ignore);
+  initialized = true;
+  if (closedUnexpectedly && !closing && options.onClosed) {
+    yield* Effect.forkDetach(options.onClosed().pipe(Effect.ignore));
+  }
 
   const listTools = Effect.fn("McpUpstreamClient.legacySseListTools")(function* () {
     const tools: Array<UpstreamMcpTool> = [];
@@ -572,8 +587,10 @@ const connectLegacySseUpstreamMcp = Effect.fn("McpUpstreamClient.connectLegacySs
 
   return {
     listTools,
-    callTool: (name, args) =>
-      rpcCall("tools/call", { name, arguments: args }).pipe(Effect.map(parseCallToolResult)),
+    callTool: (name, args, callOptions) =>
+      rpcCall("tools/call", { name, arguments: args }, callOptions?.timeout).pipe(
+        Effect.map(parseCallToolResult),
+      ),
     readResource: (uri) =>
       rpcCall("resources/read", { uri }).pipe(Effect.map(parseReadResourceResult)),
   };
@@ -721,10 +738,11 @@ export const connectHttpUpstreamMcp = Effect.fn("McpUpstreamClient.connectHttp")
   const rpcCall = Effect.fn("McpUpstreamClient.httpRpcCall")(function* (
     method: string,
     params: Record<string, unknown>,
+    timeout: Duration.Input = DEFAULT_REQUEST_TIMEOUT,
   ): Effect.fn.Return<unknown, PluginError | UpstreamMcpUnauthorizedError> {
     const id = nextId++;
     const callOnce = () =>
-      postMessage({ jsonrpc: "2.0", id, method, params }, DEFAULT_REQUEST_TIMEOUT).pipe(
+      postMessage({ jsonrpc: "2.0", id, method, params }, timeout).pipe(
         Effect.flatMap((payloads) => extractJsonRpcResult(payloads, id)),
       );
     return yield* callOnce().pipe(
@@ -771,8 +789,10 @@ export const connectHttpUpstreamMcp = Effect.fn("McpUpstreamClient.connectHttp")
 
   return {
     listTools,
-    callTool: (name, args) =>
-      rpcCall("tools/call", { name, arguments: args }).pipe(Effect.map(parseCallToolResult)),
+    callTool: (name, args, callOptions) =>
+      rpcCall("tools/call", { name, arguments: args }, callOptions?.timeout).pipe(
+        Effect.map(parseCallToolResult),
+      ),
     readResource: (uri) =>
       rpcCall("resources/read", { uri }).pipe(Effect.map(parseReadResourceResult)),
   };
@@ -855,6 +875,9 @@ export const connectStdioUpstreamMcp = Effect.fn("McpUpstreamClient.connectStdio
   );
 
   let buffer = "";
+  let initialized = false;
+  let closing = false;
+  let closedUnexpectedly = false;
   const stdoutFiber = yield* handle.stdout.pipe(
     Stream.runForEach((chunk) =>
       Effect.gen(function* () {
@@ -913,8 +936,13 @@ export const connectStdioUpstreamMcp = Effect.fn("McpUpstreamClient.connectStdio
           yield* Deferred.fail(deferred, failure).pipe(Effect.ignore);
         }
         yield* Queue.shutdown(outgoing).pipe(Effect.ignore);
-        if (options.onClosed) {
-          yield* options.onClosed().pipe(Effect.ignore);
+        if (!closing) {
+          closedUnexpectedly = true;
+          // Fork detached so Scope.close -> Fiber.interrupt(stdoutFiber) never deadlocks against a
+          // caller holding a lock (e.g. SynchronizedRef) that options.onClosed acquires.
+          if (initialized && options.onClosed) {
+            yield* Effect.forkDetach(options.onClosed().pipe(Effect.ignore));
+          }
         }
       }),
     ),
@@ -943,8 +971,10 @@ export const connectStdioUpstreamMcp = Effect.fn("McpUpstreamClient.connectStdio
   );
 
   yield* Effect.addFinalizer(() =>
-    Queue.shutdown(outgoing).pipe(
-      Effect.ignore,
+    Effect.sync(() => {
+      closing = true;
+    }).pipe(
+      Effect.andThen(Queue.shutdown(outgoing).pipe(Effect.ignore)),
       Effect.andThen(
         Effect.all(
           [Fiber.interrupt(stdinFiber), Fiber.interrupt(stdoutFiber), Fiber.interrupt(stderrFiber)],
@@ -1018,6 +1048,10 @@ export const connectStdioUpstreamMcp = Effect.fn("McpUpstreamClient.connectStdio
     }),
   );
   yield* writeLine({ jsonrpc: "2.0", method: "notifications/initialized" }).pipe(Effect.ignore);
+  initialized = true;
+  if (closedUnexpectedly && !closing && options.onClosed) {
+    yield* Effect.forkDetach(options.onClosed().pipe(Effect.ignore));
+  }
 
   const listTools = Effect.fn("McpUpstreamClient.stdioListTools")(function* () {
     const tools: Array<UpstreamMcpTool> = [];
@@ -1044,8 +1078,10 @@ export const connectStdioUpstreamMcp = Effect.fn("McpUpstreamClient.connectStdio
 
   return {
     listTools,
-    callTool: (name, args) =>
-      rpcCall("tools/call", { name, arguments: args }).pipe(Effect.map(parseCallToolResult)),
+    callTool: (name, args, callOptions) =>
+      rpcCall("tools/call", { name, arguments: args }, callOptions?.timeout).pipe(
+        Effect.map(parseCallToolResult),
+      ),
     readResource: (uri) =>
       rpcCall("resources/read", { uri }).pipe(Effect.map(parseReadResourceResult)),
   };

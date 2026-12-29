@@ -159,6 +159,7 @@ describe("command permissions", () => {
     { method: WS_METHODS.migrationEstimate, scope: AuthEnvironmentMaintainScope },
     { method: WS_METHODS.migrationInitUpload, scope: AuthSettingsWriteScope },
     { method: WS_METHODS.migrationPreflightImport, scope: AuthSettingsWriteScope },
+    { method: WS_METHODS.computerRuntimePrepare, scope: AuthSettingsWriteScope },
     { method: WS_METHODS.computerEmergencyStop, scope: AuthComputerOperateScope },
     { method: WS_METHODS.computerResume, scope: AuthComputerOperateScope },
     { method: WS_METHODS.computerRespondApproval, scope: AuthComputerOperateScope },

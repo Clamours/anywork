@@ -527,6 +527,15 @@ export class PreviewScreenshotSaveError extends Schema.TaggedError<PreviewScreen
   }
 }
 
+export class ComputerScreenshotSaveError extends Schema.TaggedError<ComputerScreenshotSaveError>()(
+  "ComputerScreenshotSaveError",
+  { screenshotPath: Schema.String, cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return `Could not save computer screenshot to ${this.screenshotPath}.`;
+  }
+}
+
 const MAX_SCREENSHOT_SITE_SLUG_LENGTH = 40;
 
 const screenshotSiteSlug = (rawUrl: string): string => {
@@ -608,6 +617,7 @@ const parameterValidationMessage = (error: unknown) =>
 
 const isPreviewAutomationError = Schema.is(PreviewAutomationError);
 const isPreviewScreenshotSaveError = Schema.is(PreviewScreenshotSaveError);
+const isComputerScreenshotSaveError = Schema.is(ComputerScreenshotSaveError);
 const isComputerAutomationError = Schema.is(ComputerAutomationError);
 
 const saveComputerScreenshot = Effect.fn("McpHttpServer.saveComputerScreenshot")(function* (
@@ -626,14 +636,14 @@ const saveComputerScreenshot = Effect.fn("McpHttpServer.saveComputerScreenshot")
       .replace(/^-+|-+$/gu, "")
       .slice(0, 32) || "desktop";
   const unique = Buffer.from(yield* random.randomBytes(4).pipe(Effect.orDie)).toString("hex");
-  const artifactsDir = path.join(config.stateDir, "computer-artifacts");
+  const artifactsDir = config.computerArtifactsDir;
   const screenshotPath = path.join(
     artifactsDir,
     `computer-screenshot-${slug}-${millis.toString(36)}-${unique}.png`,
   );
   yield* fileSystem.makeDirectory(artifactsDir, { recursive: true }).pipe(
     Effect.andThen(fileSystem.writeFile(screenshotPath, data)),
-    Effect.mapError((cause) => new PreviewScreenshotSaveError({ screenshotPath, cause })),
+    Effect.mapError((cause) => new ComputerScreenshotSaveError({ screenshotPath, cause })),
   );
   return screenshotPath;
 });
@@ -655,7 +665,7 @@ const computerSnapshotFailure = Effect.fn("computerSnapshotFailure")(function <E
       : "ComputerSnapshotError";
   const message =
     isComputerAutomationError(firstFailure) ||
-    isPreviewScreenshotSaveError(firstFailure) ||
+    isComputerScreenshotSaveError(firstFailure) ||
     isOrchestratorMcpFailure(firstFailure)
       ? firstFailure.message
       : parameterValidationMessage(firstFailure);

@@ -535,11 +535,22 @@ export const runBackendProcess = Effect.fn("runBackendProcess")(function* (
         }),
       ),
       Effect.ensuring(
-        handleControl({
-          version: 1,
-          type: "setDiagnosticsDemand",
-          enabled: false,
-        }),
+        Effect.all(
+          [
+            handleControl({
+              version: 1,
+              type: "setDiagnosticsDemand",
+              enabled: false,
+            }),
+            handleControl({
+              version: 1,
+              type: "setComputerAutomationActive",
+              active: false,
+              activeAppName: null,
+            }),
+          ],
+          { discard: true },
+        ),
       ),
       Effect.forkScoped,
     );

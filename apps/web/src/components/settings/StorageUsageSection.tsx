@@ -110,6 +110,7 @@ function categoryActionLabel(action: StorageCleanAction, resolve: MessageResolve
     case "clear-rotated-logs":
       return resolve(msg("Clear archived logs"));
     case "clear-browser-artifacts":
+    case "clear-computer-artifacts":
       return resolve(msg("Clear captures"));
     case "clear-stale-attachments":
       return resolve(msg("Clear expired"));
@@ -126,6 +127,8 @@ function localizedItemLabel(item: StorageUsageItem, resolve: MessageResolver = m
       return resolve(msg("Legacy pre-0.1.0 database"));
     case "artifacts:browser":
       return resolve(msg("Browser captures"));
+    case "artifacts:computer":
+      return resolve(msg("Computer Use captures"));
     case "logs:rotated":
       return resolve(msg("Archived logs"));
     case "logs:current":
@@ -145,6 +148,8 @@ function localizedItemLabel(item: StorageUsageItem, resolve: MessageResolver = m
       return resolve(msg("Settings, secrets, themes, and metadata"));
     case "runtime:office":
       return resolve(msg("Office Runtime"));
+    case "runtime:cua-driver":
+      return resolve(msg("Computer Use driver"));
     case "runtime:speech-models":
       return resolve(msg("Local speech models"));
     case "cache:worktree-checkouts":

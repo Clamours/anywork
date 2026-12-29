@@ -4843,7 +4843,7 @@ it("computer-routing cases decode cleanly and expose computer_* only when comput
   assert.isFalse(offBase.t3.some((tool) => tool.name.startsWith("mcp__t3-code__computer_")));
   assert.equal(
     onBase.t3.filter((tool) => tool.name.startsWith("mcp__t3-code__computer_")).length,
-    7,
+    8,
   );
 });
 

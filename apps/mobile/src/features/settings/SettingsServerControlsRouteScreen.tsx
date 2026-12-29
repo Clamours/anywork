@@ -3,7 +3,6 @@ import { useNavigation } from "@react-navigation/native";
 import { SettingsRow } from "./components/SettingsRow";
 import {
   AuthSettingsWriteScope,
-  managedCapabilityDenial,
   type EnvironmentId,
   type ResponseStreamingMode,
   type ServerSettings,
@@ -14,7 +13,9 @@ import {
   type ProjectScopedServerSettingKey,
 } from "@t3tools/contracts";
 import { useAtomValue } from "@effect/atom-react";
+import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { totalComputerSessionGrantCount } from "@t3tools/client-runtime/state/computer";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -309,7 +310,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
   const computerUseManagedReason =
     targets
       .map((target) =>
-        managedCapabilityDenial(target.environment.serverConfig.managedPolicy, "computerUse"),
+        managedCapabilityDenial(target.environment.serverConfig.managedPolicy, "computerUse", m),
       )
       .find((reason) => reason !== undefined) ?? managed("computerUse", "computerUse.enabled");
   const singleComputerUseEnvironmentId =
@@ -728,17 +729,25 @@ function ComputerUseLiveSettingsRow(props: { readonly environmentId: Environment
     label: "computer-resume",
     reportFailure: false,
   });
+  const revokeGrantsCommand = useAtomCommand(computerEnvironment.revokeSessionGrants, {
+    label: "computer-revoke-session-grants",
+    reportFailure: false,
+  });
   const canEmergencyStop = useAtomValue(
     computerEnvironment.emergencyStop.permissionAtom(props.environmentId),
   );
   const canResume = useAtomValue(computerEnvironment.resume.permissionAtom(props.environmentId));
-  const [busy, setBusy] = useState<"stop" | "resume" | null>(null);
+  const canRevokeGrants = useAtomValue(
+    computerEnvironment.revokeSessionGrants.permissionAtom(props.environmentId),
+  );
+  const [busy, setBusy] = useState<"stop" | "resume" | "revoke" | null>(null);
 
   if (brokerState === null) return null;
 
   const activeLease = brokerState.activeLease;
   const isPaused = activeLease === null && brokerState.paused;
-  if (activeLease === null && !isPaused) return null;
+  const sessionGrantCount = totalComputerSessionGrantCount(brokerState);
+  if (activeLease === null && !isPaused && sessionGrantCount === 0) return null;
 
   const handleEmergencyStop = async () => {
     if (busy !== null) return;
@@ -772,12 +781,33 @@ function ComputerUseLiveSettingsRow(props: { readonly environmentId: Environment
     }
   };
 
+  const handleRevokeSessionGrants = async () => {
+    if (busy !== null) return;
+    setBusy("revoke");
+    const result = await revokeGrantsCommand({
+      environmentId: props.environmentId,
+      input: {},
+    });
+    setBusy(null);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      Alert.alert(
+        gt("Could not revoke session approvals"),
+        errorDisplayMessage(squashAtomCommandFailure(result), m),
+      );
+    }
+  };
+
   return (
     <View className="gap-2.5 border-t border-border px-4 py-3">
       <Text className="font-t3-medium text-sm text-foreground">
         {activeLease !== null
           ? gt("Controlling {app}", { app: activeLease.appName ?? gt("the desktop") })
-          : gt("Computer Use paused")}
+          : isPaused
+            ? gt("Computer Use paused")
+            : gt(
+                "{count, plural, one {{count} session app approval} other {{count} session app approvals}}",
+                { count: sessionGrantCount },
+              )}
       </Text>
       {isPaused ? (
         <Text className="font-sans text-xs text-foreground-secondary">
@@ -798,6 +828,15 @@ function ComputerUseLiveSettingsRow(props: { readonly environmentId: Environment
           tone="secondary"
           disabled={busy !== null}
           onPress={() => void handleResume()}
+          fullWidth
+        />
+      ) : null}
+      {sessionGrantCount > 0 && canRevokeGrants ? (
+        <Button
+          label={busy === "revoke" ? gt("Revoking...") : gt("Revoke approvals")}
+          tone="secondary"
+          disabled={busy !== null}
+          onPress={() => void handleRevokeSessionGrants()}
           fullWidth
         />
       ) : null}

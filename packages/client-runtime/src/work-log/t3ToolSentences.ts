@@ -1001,4 +1001,68 @@ const T3_TOOL_SENTENCES: ReadonlyMap<string, T3ToolSentence> = new Map<string, T
       ),
     },
   ],
+  [
+    "Check\nChecking\nChecked\nComputer Use status",
+    {
+      detail: msg(
+        "{status, select, inProgress {Checking Computer Use status} completed {Checked Computer Use status} failed {Failed to check Computer Use status} declined {Declined to check Computer Use status} stopped {Stopped checking Computer Use status} other {Checking Computer Use status}}",
+      ),
+    },
+  ],
+  [
+    "List\nListing\nListed\ndesktop windows",
+    {
+      detail: msg(
+        "{status, select, inProgress {Listing desktop windows} completed {Listed desktop windows} failed {Failed to list desktop windows} declined {Declined to list desktop windows} stopped {Stopped listing desktop windows} other {Listing desktop windows}}",
+      ),
+    },
+  ],
+  [
+    "Inspect\nInspecting\nInspected\ndesktop window",
+    {
+      detail: msg(
+        "{status, select, inProgress {Inspecting desktop window} completed {Inspected desktop window} failed {Failed to inspect desktop window} declined {Declined to inspect desktop window} stopped {Stopped inspecting desktop window} other {Inspecting desktop window}}",
+      ),
+    },
+  ],
+  [
+    "Interact with\nInteracting with\nInteracted with\ndesktop app",
+    {
+      detail: msg(
+        "{status, select, inProgress {Interacting with desktop app} completed {Interacted with desktop app} failed {Failed to interact with desktop app} declined {Declined to interact with desktop app} stopped {Stopped interacting with desktop app} other {Interacting with desktop app}}",
+      ),
+    },
+  ],
+  [
+    "Run\nRunning\nRan\ndesktop actions",
+    {
+      detail: msg(
+        "{status, select, inProgress {Running desktop actions} completed {Ran desktop actions} failed {Failed to run desktop actions} declined {Declined to run desktop actions} stopped {Stopped running desktop actions} other {Running desktop actions}}",
+      ),
+    },
+  ],
+  [
+    "Wait for\nWaiting for\nWaited for\ndesktop condition",
+    {
+      detail: msg(
+        "{status, select, inProgress {Waiting for desktop condition} completed {Waited for desktop condition} failed {Failed to wait for desktop condition} declined {Declined to wait for desktop condition} stopped {Stopped waiting for desktop condition} other {Waiting for desktop condition}}",
+      ),
+    },
+  ],
+  [
+    "Manage\nManaging\nManaged\ndesktop app",
+    {
+      detail: msg(
+        "{status, select, inProgress {Managing desktop app} completed {Managed desktop app} failed {Failed to manage desktop app} declined {Declined to manage desktop app} stopped {Stopped managing desktop app} other {Managing desktop app}}",
+      ),
+    },
+  ],
+  [
+    "Release\nReleasing\nReleased\ndesktop control",
+    {
+      detail: msg(
+        "{status, select, inProgress {Releasing desktop control} completed {Released desktop control} failed {Failed to release desktop control} declined {Declined to release desktop control} stopped {Stopped releasing desktop control} other {Releasing desktop control}}",
+      ),
+    },
+  ],
 ]);

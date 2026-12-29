@@ -652,7 +652,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: release-cua-driver
-          key: cua-driver-v1-${{ inputs.platform }}-${{ inputs.arch }}-${{ hashFiles('scripts/fetch-cua-driver.ts') }}
+          key: cua-driver-v2-${{ inputs.platform }}-${{ inputs.arch }}-${{ hashFiles('scripts/fetch-cua-driver.ts', 'packages/contracts/src/computer.ts') }}
 
       - name: Fetch bundled MIT cua-driver binary
         if: inputs.bundle_cua_driver && steps.cua_driver_cache.outputs.cache-hit != 'true'

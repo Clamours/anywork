@@ -15,7 +15,7 @@ export const COMPUTER_DRIVER_BINARY_NAME_UNIX = "cua-driver" as const;
 export const COMPUTER_DRIVER_BINARY_NAME_WIN = "cua-driver.exe" as const;
 export const ANYWORK_CUA_DRIVER_PATH_ENV = "ANYWORK_CUA_DRIVER_PATH" as const;
 export const CUA_DRIVER_REMOTE_BASE_URL = "https://assets.anywork.im/cua-driver";
-export const CUA_DRIVER_RELEASE_VERSION = "0.76.3";
+export const CUA_DRIVER_RELEASE_VERSION = "0.88.0";
 export const COMPUTER_APPROVAL_TIMEOUT_MS = 5 * 60_000;
 export const COMPUTER_SNAPSHOT_MAX_TEXT_CHARS = 20_000;
 
@@ -336,6 +336,20 @@ export const ComputerListWindowsResult = Schema.Struct({
 });
 export type ComputerListWindowsResult = typeof ComputerListWindowsResult.Type;
 
+export const ComputerCoordinateSpace = Schema.Struct({
+  width: Schema.Number.check(Schema.isGreaterThan(0)),
+  height: Schema.Number.check(Schema.isGreaterThan(0)),
+});
+export type ComputerCoordinateSpace = typeof ComputerCoordinateSpace.Type;
+
+export const ComputerCaptureRegion = Schema.Struct({
+  x: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  y: Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)),
+  width: Schema.Number.check(Schema.isGreaterThan(0)),
+  height: Schema.Number.check(Schema.isGreaterThan(0)),
+});
+export type ComputerCaptureRegion = typeof ComputerCaptureRegion.Type;
+
 export const ComputerSnapshotInput = Schema.Struct({
   windowId: Schema.optional(TrimmedNonEmptyString),
   pid: Schema.optional(Schema.Int),
@@ -343,6 +357,10 @@ export const ComputerSnapshotInput = Schema.Struct({
   maxElements: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 500 }))),
   includeImage: Schema.optional(Schema.Boolean),
   save: Schema.optional(Schema.Boolean),
+  since: Schema.optional(TrimmedNonEmptyString),
+  region: Schema.optional(ComputerCaptureRegion),
+  captureId: Schema.optional(TrimmedNonEmptyString),
+  coordinateSpace: Schema.optional(ComputerCoordinateSpace),
 });
 export type ComputerSnapshotInput = typeof ComputerSnapshotInput.Type;
 
@@ -356,6 +374,9 @@ export type ComputerSnapshotScreenshot = typeof ComputerSnapshotScreenshot.Type;
 
 export const ComputerSnapshotResult = Schema.Struct({
   window: Schema.NullOr(ComputerWindowInfo),
+  snapshotId: Schema.optional(Schema.NullOr(Schema.String)),
+  captureId: Schema.optional(Schema.NullOr(Schema.String)),
+  sinceStatus: Schema.optional(Schema.NullOr(Schema.String)),
   accessibilityTree: Schema.String,
   truncated: Schema.Boolean,
   screenshot: Schema.optional(ComputerSnapshotScreenshot),
@@ -392,6 +413,8 @@ export const ComputerActInput = Schema.Struct({
   key: Schema.optional(TrimmedNonEmptyString),
   keys: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   deliveryMode: Schema.optional(ComputerDeliveryMode),
+  captureId: Schema.optional(TrimmedNonEmptyString),
+  coordinateSpace: Schema.optional(ComputerCoordinateSpace),
   timeoutMs: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 500, maximum: 60_000 }))),
 });
 export type ComputerActInput = typeof ComputerActInput.Type;
@@ -403,8 +426,63 @@ export const ComputerActResult = Schema.Struct({
   appKey: ComputerAppIdentityKey,
   deliveryMode: ComputerDeliveryMode,
   summary: Schema.String,
+  effect: Schema.optional(Schema.String),
+  recommendedDeliveryMode: Schema.optional(ComputerDeliveryMode),
+  note: Schema.optional(Schema.String),
 });
 export type ComputerActResult = typeof ComputerActResult.Type;
+
+export const ComputerBatchStep = Schema.Struct({
+  action: ComputerActAction,
+  elementToken: Schema.optional(TrimmedNonEmptyString),
+  x: Schema.optional(Schema.Number),
+  y: Schema.optional(Schema.Number),
+  toX: Schema.optional(Schema.Number),
+  toY: Schema.optional(Schema.Number),
+  deltaX: Schema.optional(Schema.Number),
+  deltaY: Schema.optional(Schema.Number),
+  text: Schema.optional(Schema.String),
+  secretRef: Schema.optional(SecretRef),
+  key: Schema.optional(TrimmedNonEmptyString),
+  keys: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  deliveryMode: Schema.optional(ComputerDeliveryMode),
+  captureId: Schema.optional(TrimmedNonEmptyString),
+  coordinateSpace: Schema.optional(ComputerCoordinateSpace),
+});
+export type ComputerBatchStep = typeof ComputerBatchStep.Type;
+
+export const ComputerBatchInput = Schema.Struct({
+  windowId: Schema.optional(TrimmedNonEmptyString),
+  pid: Schema.optional(Schema.Int),
+  steps: Schema.Array(ComputerBatchStep).check(Schema.isMinLength(1), Schema.isMaxLength(32)),
+  deliveryMode: Schema.optional(ComputerDeliveryMode),
+  foregroundFallback: Schema.optional(Schema.Boolean),
+  delayMs: Schema.optional(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 2_000 }))),
+  observe: Schema.optional(Schema.Boolean),
+  timeoutMs: Schema.optional(
+    Schema.Int.check(Schema.isBetween({ minimum: 1_000, maximum: 60_000 })),
+  ),
+});
+export type ComputerBatchInput = typeof ComputerBatchInput.Type;
+
+export const ComputerBatchObservation = Schema.Struct({
+  snapshotId: Schema.optional(Schema.NullOr(Schema.String)),
+  accessibilityTree: Schema.String,
+  truncated: Schema.Boolean,
+});
+export type ComputerBatchObservation = typeof ComputerBatchObservation.Type;
+
+export const ComputerBatchResult = Schema.Struct({
+  ok: Schema.Literal(true),
+  appName: Schema.String,
+  appKey: ComputerAppIdentityKey,
+  deliveryMode: ComputerDeliveryMode,
+  completedSteps: NonNegativeInt,
+  summary: Schema.String,
+  observation: Schema.optional(ComputerBatchObservation),
+  note: Schema.optional(Schema.String),
+});
+export type ComputerBatchResult = typeof ComputerBatchResult.Type;
 
 export const ComputerWaitInput = Schema.Struct({
   windowId: Schema.optional(TrimmedNonEmptyString),

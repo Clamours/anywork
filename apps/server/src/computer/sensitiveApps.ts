@@ -46,6 +46,27 @@ const PROTECTED_APP_NAMES: ReadonlySet<string> = new Set([
   "polkit-kde-authentication-agent-1",
 ]);
 
+const PROTECTED_APP_NAME_PREFIXES: ReadonlyArray<string> = [
+  "keychain access",
+  "securityagent",
+  "1password",
+  "bitwarden",
+  "keepass",
+  "enpass",
+  "dashlane",
+  "lastpass",
+  "proton pass",
+  "protonpass",
+];
+
+function matchesProtectedNamePrefix(candidate: string): boolean {
+  return PROTECTED_APP_NAME_PREFIXES.some((prefix) => {
+    if (candidate === prefix) return true;
+    if (!candidate.startsWith(prefix)) return false;
+    return /^[\s._\-0-9]/u.test(candidate.slice(prefix.length));
+  });
+}
+
 function stripBasename(rawPath: string): string {
   const normalized = rawPath.replace(/\\/g, "/").replace(/\/+$/u, "");
   const slashIndex = normalized.lastIndexOf("/");
@@ -89,7 +110,7 @@ export function isProtectedSensitiveApp(input: {
   ].filter((value) => value.length > 0);
 
   for (const candidate of candidates) {
-    if (PROTECTED_APP_NAMES.has(candidate)) {
+    if (PROTECTED_APP_NAMES.has(candidate) || matchesProtectedNamePrefix(candidate)) {
       return true;
     }
     if (
@@ -178,51 +199,4 @@ export function evaluateAppPolicy(input: {
   }
 
   return { allowed: true };
-}
-
-function yamlQuote(value: string): string {
-  return JSON.stringify(value);
-}
-
-/**
- * Generates a bounded capability manifest for `cua-driver` mirroring AnyWork's
- * app policy and built-in protected app deny rules.
- */
-export function buildBoundedCapabilityManifestYaml(
-  settings: Pick<ComputerUseSettings, "appPolicyMode" | "allowedApps" | "blockedApps">,
-): string {
-  const deniedApps = Array.from(
-    new Set([
-      ...PROTECTED_BUNDLE_ID_PREFIXES.map((entry) => entry.replace(/\.$/u, "")),
-      ...PROTECTED_APP_NAMES,
-      ...(settings.appPolicyMode === "blocklist"
-        ? settings.blockedApps.map(normalizePolicyEntry).filter((entry) => entry.length > 0)
-        : []),
-    ]),
-  ).sort((left, right) => left.localeCompare(right));
-
-  const allowedApps =
-    settings.appPolicyMode === "allowlist"
-      ? Array.from(
-          new Set(
-            settings.allowedApps.map(normalizePolicyEntry).filter((entry) => entry.length > 0),
-          ),
-        ).sort((left, right) => left.localeCompare(right))
-      : [];
-
-  const lines = [
-    "version: 1",
-    `mode: ${yamlQuote(settings.appPolicyMode)}`,
-    "capabilities:",
-    "  observation: true",
-    "  input: true",
-    "  app_control: true",
-    ...(allowedApps.length > 0
-      ? ["allowed_apps:", ...allowedApps.map((app) => `  - ${yamlQuote(app)}`)]
-      : []),
-    "denied_apps:",
-    ...deniedApps.map((app) => `  - ${yamlQuote(app)}`),
-    "",
-  ];
-  return lines.join("\n");
 }

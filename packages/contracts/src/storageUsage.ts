@@ -40,6 +40,9 @@ export const StorageCleanAction = Schema.Union([
     kind: Schema.Literal("clear-browser-artifacts"),
   }),
   Schema.Struct({
+    kind: Schema.Literal("clear-computer-artifacts"),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("clear-rotated-logs"),
   }),
   Schema.Struct({

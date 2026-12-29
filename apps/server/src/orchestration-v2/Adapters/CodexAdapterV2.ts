@@ -1602,6 +1602,16 @@ const CODEX_DIRECT_OFFICE_T3_TOOLS = [
   "ppt_edit",
   "ppt_execute_script",
 ] as const;
+const CODEX_DIRECT_COMPUTER_T3_TOOLS = [
+  "computer_status",
+  "computer_list_windows",
+  "computer_snapshot",
+  "computer_act",
+  "computer_batch",
+  "computer_wait",
+  "computer_app",
+  "computer_release",
+] as const;
 
 const CODEX_T3_OWN_MCP_SERVERS = new Set(["t3-code", CODEX_T3_DIRECT_MCP_SERVER]);
 
@@ -1677,9 +1687,11 @@ export function codexThreadRuntimeParams(input: {
           tool_timeout_sec: CODEX_T3_MCP_TOOL_TIMEOUT_SEC,
           http_headers: { Authorization: mcpSession.authorizationHeader },
         };
-  const directOnlyTools = mcpSession?.capabilities?.has("office")
-    ? [...CODEX_DIRECT_ONLY_T3_TOOLS, ...CODEX_DIRECT_OFFICE_T3_TOOLS]
-    : CODEX_DIRECT_ONLY_T3_TOOLS;
+  const directOnlyTools = [
+    ...CODEX_DIRECT_ONLY_T3_TOOLS,
+    ...(mcpSession?.capabilities?.has("office") ? CODEX_DIRECT_OFFICE_T3_TOOLS : []),
+    ...(mcpSession?.capabilities?.has("computer") ? CODEX_DIRECT_COMPUTER_T3_TOOLS : []),
+  ];
   const workspaceShellEnv =
     input.runtimePolicy === undefined
       ? {}

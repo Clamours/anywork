@@ -43,12 +43,16 @@ on:
         required: false
         default: false
         type: boolean
-  push:
-    branches:
-      - main
-    paths:
-      - scripts/fetch-cua-driver.ts
-      - packages/contracts/src/computer.ts
+      force_overwrite:
+        description: "Allow overwriting an already-published cua-driver/<version>/ release in R2 (normally blocked to protect immutable caches)"
+        required: false
+        default: false
+        type: boolean
+      allow_unsigned_macos:
+        description: "Allow publishing unsigned macOS binaries when CSC_LINK is absent (dev/testing only)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -67,6 +71,8 @@ jobs:
       r2_bucket: ${{ steps.config.outputs.r2_bucket }}
       public_base_url: ${{ steps.config.outputs.public_base_url }}
       dry_run: ${{ steps.config.outputs.dry_run }}
+      force_overwrite: ${{ steps.config.outputs.force_overwrite }}
+      allow_unsigned_macos: ${{ steps.config.outputs.allow_unsigned_macos }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -84,6 +90,8 @@ jobs:
           INPUT_R2_BUCKET: ${{ inputs.r2_bucket }}
           INPUT_PUBLIC_BASE_URL: ${{ inputs.public_base_url }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_FORCE_OVERWRITE: ${{ inputs.force_overwrite }}
+          INPUT_ALLOW_UNSIGNED_MACOS: ${{ inputs.allow_unsigned_macos }}
           VAR_R2_BUCKET: ${{ vars.CUA_DRIVER_R2_BUCKET }}
           VAR_SHARED_R2_BUCKET: ${{ vars.OFFICE_RUNTIME_R2_BUCKET }}
           VAR_PUBLIC_BASE_URL: ${{ vars.CUA_DRIVER_PUBLIC_BASE_URL }}
@@ -108,12 +116,16 @@ jobs:
           public_base_url="${INPUT_PUBLIC_BASE_URL:-${VAR_PUBLIC_BASE_URL:-https://assets.anywork.im/cua-driver}}"
           public_base_url="${public_base_url%/}"
           dry_run="${INPUT_DRY_RUN:-false}"
+          force_overwrite="${INPUT_FORCE_OVERWRITE:-false}"
+          allow_unsigned_macos="${INPUT_ALLOW_UNSIGNED_MACOS:-false}"
 
           {
             echo "version=$version"
             echo "r2_bucket=$r2_bucket"
             echo "public_base_url=$public_base_url"
             echo "dry_run=$dry_run"
+            echo "force_overwrite=$force_overwrite"
+            echo "allow_unsigned_macos=$allow_unsigned_macos"
           } >> "$GITHUB_OUTPUT"
 
   package:
@@ -169,9 +181,15 @@ jobs:
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          DRY_RUN: ${{ needs.resolve_config.outputs.dry_run }}
+          ALLOW_UNSIGNED_MACOS: ${{ needs.resolve_config.outputs.allow_unsigned_macos }}
         run: |
           set -euo pipefail
           if [[ -z "$CSC_LINK" || -z "$CSC_KEY_PASSWORD" ]]; then
+            if [[ "$DRY_RUN" != "true" && "$ALLOW_UNSIGNED_MACOS" != "true" ]]; then
+              echo "Refusing to publish unsigned macOS cua-driver without CSC_LINK/CSC_KEY_PASSWORD (set allow_unsigned_macos=true or dry_run=true to override)." >&2
+              exit 1
+            fi
             echo "macOS signing disabled (missing CSC_LINK); cua-driver will remain unsigned."
             exit 0
           fi
@@ -196,6 +214,10 @@ jobs:
 
       - name: Fetch, sign, and pack cua-driver (${{ matrix.target }})
         shell: bash
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           set -euo pipefail
           bin_name="cua-driver${{ matrix.platform == 'win' && '.exe' || '' }}"
@@ -213,13 +235,26 @@ jobs:
               --sign "$ANYWORK_MAC_SIGN_IDENTITY" \
               "stage/${bin_name}"
             /usr/bin/codesign --verify --strict "stage/${bin_name}"
+
+            if [[ -n "${APPLE_API_KEY:-}" && -n "${APPLE_API_KEY_ID:-}" && -n "${APPLE_API_ISSUER:-}" ]]; then
+              key_path="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
+              (umask 077 && printf '%s' "$APPLE_API_KEY" > "$key_path")
+              notary_zip="$RUNNER_TEMP/cua-driver-${{ matrix.target }}-notary.zip"
+              ditto -c -k --keepParent "stage/${bin_name}" "$notary_zip"
+              xcrun notarytool submit "$notary_zip" \
+                --key "$key_path" \
+                --key-id "$APPLE_API_KEY_ID" \
+                --issuer "$APPLE_API_ISSUER" \
+                --wait
+              rm -f "$notary_zip" "$key_path"
+            fi
           fi
 
           archive="dist-cua-driver/cua-driver-${{ matrix.target }}.tar.gz"
           if tar --version 2>/dev/null | grep -qi bsdtar; then
-            tar --options gzip:compression-level=9 -czf "$archive" -C stage "$bin_name"
+            COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -cf - -C stage "$bin_name" | gzip -9n > "$archive"
           else
-            tar -I "gzip -9" -cf "$archive" -C stage "$bin_name"
+            tar --sort=name --mtime='UTC 2020-01-01' --owner=0 --group=0 --numeric-owner -cf - -C stage "$bin_name" | gzip -9n > "$archive"
           fi
 
           if command -v sha256sum >/dev/null 2>&1; then
@@ -290,6 +325,7 @@ jobs:
           R2_BUCKET: ${{ needs.resolve_config.outputs.r2_bucket }}
           VERSION: ${{ needs.resolve_config.outputs.version }}
           PUBLIC_BASE_URL: ${{ needs.resolve_config.outputs.public_base_url }}
+          FORCE_OVERWRITE: ${{ needs.resolve_config.outputs.force_overwrite }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           AWS_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
@@ -315,6 +351,18 @@ jobs:
 
           endpoint="https://${CLOUDFLARE_ACCOUNT_ID}.r2.cloudflarestorage.com"
           prefix="cua-driver/${VERSION}"
+
+          if [[ "$FORCE_OVERWRITE" != "true" ]]; then
+            if [[ "$use_s3" == "true" ]]; then
+              if aws s3api head-object --bucket "$R2_BUCKET" --key "${prefix}/manifest.json" --endpoint-url "$endpoint" >/dev/null 2>&1; then
+                echo "Refusing to overwrite already-published immutable release r2://${R2_BUCKET}/${prefix}/ (pass force_overwrite=true to override)." >&2
+                exit 1
+              fi
+            elif curl -fsSI "${PUBLIC_BASE_URL}/${VERSION}/manifest.json" >/dev/null 2>&1; then
+              echo "Refusing to overwrite already-published immutable release ${PUBLIC_BASE_URL}/${VERSION}/ (pass force_overwrite=true to override)." >&2
+              exit 1
+            fi
+          fi
 
           upload_object() {
             local local_file="$1"

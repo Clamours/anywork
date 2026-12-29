@@ -15,6 +15,7 @@ import {
   GlobeIcon,
   ListTodoIcon,
   MessageCircleIcon,
+  MonitorIcon,
   PresentationIcon,
   SearchIcon,
   SmartphoneIcon,
@@ -244,8 +245,9 @@ function WorkEntryIcon({ name, className }: { name: WorkEntryIconName; className
     case "brain":
       return <BrainIcon className={className} aria-hidden />;
     case "browser":
-    case "computer":
       return <BrowserAppIcon className={className} />;
+    case "computer":
+      return <MonitorIcon className={className} aria-hidden />;
     case "code":
       return <Code2Icon className={className} aria-hidden />;
     case "device":

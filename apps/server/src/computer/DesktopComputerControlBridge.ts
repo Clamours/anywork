@@ -2,6 +2,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as DesktopTelemetryReceiver from "../resourceTelemetry/DesktopTelemetryReceiver.ts";
@@ -21,32 +22,38 @@ const run = Effect.gen(function* () {
     active: false,
     activeAppName: null,
   });
+  const syncMutex = yield* Semaphore.make(1);
 
   const syncActiveState = Effect.fn("DesktopComputerControlBridge.syncActiveState")(function* (
     next: PublishedActiveState,
   ) {
-    const changed = yield* Ref.modify(publishedRef, (current) => {
-      if (current.active === next.active && current.activeAppName === next.activeAppName) {
-        return [false, current] as const;
-      }
-      return [true, next] as const;
-    });
-    if (!changed) return;
-
-    yield* receiver.setComputerAutomationActive(next.active, next.activeAppName).pipe(
-      Effect.catchCause((cause) =>
-        Cause.hasInterrupts(cause)
-          ? Effect.interrupt
-          : Effect.logDebug("Failed to publish Computer Use active state to desktop host", {
-              cause: String(cause),
-            }),
-      ),
+    yield* syncMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const current = yield* Ref.get(publishedRef);
+        if (current.active === next.active && current.activeAppName === next.activeAppName) {
+          return;
+        }
+        // Only commit publishedRef after the control write succeeds so transient failures retry.
+        yield* receiver.setComputerAutomationActive(next.active, next.activeAppName).pipe(
+          Effect.tap(() => Ref.set(publishedRef, next)),
+          Effect.catchCause((cause) =>
+            Cause.hasInterrupts(cause)
+              ? Effect.interrupt
+              : Effect.logWarning("Failed to publish Computer Use active state to desktop host", {
+                  active: next.active,
+                  activeAppName: next.activeAppName,
+                  cause: String(cause),
+                }),
+          ),
+        );
+      }),
     );
   });
 
   yield* Effect.addFinalizer(() => syncActiveState({ active: false, activeAppName: null }));
 
-  yield* Stream.unwrap(broker.subscribeState).pipe(
+  const stateStream = yield* broker.subscribeState;
+  yield* stateStream.pipe(
     Stream.runForEach((snapshot) =>
       syncActiveState({
         active: snapshot.activeLease !== null,

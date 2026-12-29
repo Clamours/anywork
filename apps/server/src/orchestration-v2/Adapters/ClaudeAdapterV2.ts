@@ -2540,6 +2540,14 @@ const subagentDeviceInstructions: HookCallback = () =>
     },
   });
 
+const subagentComputerInstructions: HookCallback = () =>
+  Promise.resolve({
+    hookSpecificOutput: {
+      hookEventName: "SubagentStart",
+      additionalContext: T3_CODE_COMPUTER_TOOL_INSTRUCTIONS_WITH_TOOL_SEARCH,
+    },
+  });
+
 export function makeClaudeQueryOptions(input: {
   readonly modelSelection: ModelSelection;
   readonly modelCatalog?: ClaudeModelCatalog;
@@ -2766,11 +2774,20 @@ export function makeClaudeQueryOptions(input: {
         ...launchAppendSystemPrompt,
       ].join("\n\n"),
     },
-    ...(deviceInstructions || input.onStop !== undefined
+    ...(deviceInstructions || computerInstructions || input.onStop !== undefined
       ? {
           hooks: {
-            ...(deviceInstructions
-              ? { SubagentStart: [{ hooks: [subagentDeviceInstructions] }] }
+            ...(deviceInstructions || computerInstructions
+              ? {
+                  SubagentStart: [
+                    {
+                      hooks: [
+                        ...(deviceInstructions ? [subagentDeviceInstructions] : []),
+                        ...(computerInstructions ? [subagentComputerInstructions] : []),
+                      ],
+                    },
+                  ],
+                }
               : {}),
             ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
           },
@@ -2913,6 +2930,9 @@ export const CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS: ReadonlyArray<string> = [
   "mcp__t3-code__html_preview",
   "mcp__t3-code__html_render",
   "mcp__t3-code__send_to_user",
+  "mcp__t3-code__computer_status",
+  "mcp__t3-code__computer_list_windows",
+  "mcp__t3-code__computer_wait",
 ];
 
 // request_secret can wait an hour; exceed Claude's default 60 s timeout.

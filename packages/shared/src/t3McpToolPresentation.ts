@@ -103,7 +103,7 @@ export type T3McpToolSummaryAction =
 export interface T3McpToolDefinition {
   readonly displayName: string;
   readonly labels: readonly [action: string, running: string, completed: string, detail: string];
-  readonly icon: "t3-code" | "browser" | "device" | "pull-request";
+  readonly icon: "t3-code" | "browser" | "computer" | "device" | "pull-request";
   readonly summaryAction: T3McpToolSummaryAction;
 }
 
@@ -145,16 +145,38 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   ppt_read: tool(["Read", "Reading", "Read", "PowerPoint deck"], "office"),
   ppt_edit: tool(["Edit", "Editing", "Edited", "PowerPoint deck"], "office"),
   ppt_execute_script: tool(["Run", "Running", "Ran", "PowerPoint script"], "office"),
-  computer_status: tool(["Check", "Checking", "Checked", "Computer Use status"], "computer"),
-  computer_list_windows: tool(["List", "Listing", "Listed", "desktop windows"], "computer"),
-  computer_snapshot: tool(["Inspect", "Inspecting", "Inspected", "desktop window"], "computer"),
+  computer_status: tool(
+    ["Check", "Checking", "Checked", "Computer Use status"],
+    "computer",
+    "computer",
+  ),
+  computer_list_windows: tool(
+    ["List", "Listing", "Listed", "desktop windows"],
+    "computer",
+    "computer",
+  ),
+  computer_snapshot: tool(
+    ["Inspect", "Inspecting", "Inspected", "desktop window"],
+    "computer",
+    "computer",
+  ),
   computer_act: tool(
     ["Interact with", "Interacting with", "Interacted with", "desktop app"],
     "computer",
+    "computer",
   ),
-  computer_wait: tool(["Wait for", "Waiting for", "Waited for", "desktop condition"], "computer"),
-  computer_app: tool(["Manage", "Managing", "Managed", "desktop app"], "computer"),
-  computer_release: tool(["Release", "Releasing", "Released", "desktop control"], "computer"),
+  computer_batch: tool(["Run", "Running", "Ran", "desktop actions"], "computer", "computer"),
+  computer_wait: tool(
+    ["Wait for", "Waiting for", "Waited for", "desktop condition"],
+    "computer",
+    "computer",
+  ),
+  computer_app: tool(["Manage", "Managing", "Managed", "desktop app"], "computer", "computer"),
+  computer_release: tool(
+    ["Release", "Releasing", "Released", "desktop control"],
+    "computer",
+    "computer",
+  ),
   link_pull_request: tool(
     ["Link", "Linking", "Linked", "a pull request"],
     "link-pr",

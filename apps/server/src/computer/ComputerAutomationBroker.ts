@@ -15,6 +15,9 @@ import {
   ComputerAutomationLeaseConflictError,
   ComputerAutomationPolicyError,
   type ComputerAutomationStateSnapshot,
+  type ComputerBatchInput,
+  type ComputerBatchResult,
+  type ComputerBatchStep,
   type ComputerDeliveryMode,
   type ComputerEmergencyStopInput,
   type ComputerListWindowsInput,
@@ -142,6 +145,10 @@ export class ComputerAutomationBroker extends Context.Service<
       caller: ComputerCallerContext,
       input: ComputerActInput,
     ) => Effect.Effect<ComputerActResult, ComputerAutomationError>;
+    readonly batch: (
+      caller: ComputerCallerContext,
+      input: ComputerBatchInput,
+    ) => Effect.Effect<ComputerBatchResult, ComputerAutomationError>;
     readonly wait: (
       caller: ComputerCallerContext,
       input: ComputerWaitInput,
@@ -166,7 +173,21 @@ function expireLeaseIfStale(
 }
 
 function validateActInput(
-  input: ComputerActInput,
+  input: Pick<
+    ComputerActInput,
+    | "action"
+    | "elementToken"
+    | "x"
+    | "y"
+    | "toX"
+    | "toY"
+    | "deltaX"
+    | "deltaY"
+    | "text"
+    | "secretRef"
+    | "key"
+    | "keys"
+  >,
 ): Effect.Effect<void, ComputerAutomationInvalidInputError> {
   if (input.action === "type") {
     const hasText = input.text !== undefined;
@@ -194,10 +215,11 @@ function validateActInput(
       }),
     );
   }
-  if (input.action === "hotkey" && (!input.keys || input.keys.length === 0)) {
+  if (input.action === "hotkey" && (!input.keys || input.keys.length < 2)) {
     return Effect.fail(
       new ComputerAutomationInvalidInputError({
-        detail: "Non-empty `keys` array is required for action='hotkey'.",
+        detail:
+          "At least 2 keys are required for action='hotkey' (use action='press' for a single key).",
       }),
     );
   }
@@ -214,11 +236,17 @@ function validateActInput(
       }),
     );
   }
+  if (input.action === "move" && (input.x === undefined || input.y === undefined)) {
+    return Effect.fail(
+      new ComputerAutomationInvalidInputError({
+        detail: "Provide both `x` and `y` for action='move'.",
+      }),
+    );
+  }
   if (
     (input.action === "click" ||
       input.action === "double_click" ||
-      input.action === "right_click" ||
-      input.action === "move") &&
+      input.action === "right_click") &&
     !input.elementToken &&
     (input.x === undefined || input.y === undefined)
   ) {
@@ -343,7 +371,7 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
 
   const subscribeState: ComputerAutomationBroker["Service"]["subscribeState"] = Effect.gen(
     function* () {
-      const queue = yield* Queue.unbounded<ComputerAutomationStateSnapshot, Cause.Done>();
+      const queue = yield* Queue.sliding<ComputerAutomationStateSnapshot, Cause.Done>(16);
       const current = yield* SynchronizedRef.modify(stateRef, (state) => {
         const subscribers = new Set(state.subscribers);
         subscribers.add(queue);
@@ -386,7 +414,7 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
       return yield* new ComputerAutomationDisabledError({
         reason: "setting_disabled",
         detail:
-          "Computer Use is disabled. Turn it on in Settings -> Integrations to use desktop tools.",
+          "Computer Use is disabled. Turn it on in Settings -> Computer Use to use desktop tools.",
       });
     }
     const brokerState = yield* SynchronizedRef.get(stateRef);
@@ -471,6 +499,8 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
               ] as const;
             }
 
+            // Do not acquire activeLease while merely waiting for user approval; otherwise a
+            // denial, timeout, or cancellation would leave the lease pinned and kill switch armed.
             const approvalId = ComputerApprovalId.make(yield* random.uuidV4());
             const deferred = yield* Deferred.make<
               "allow_once" | "allow_app_for_session",
@@ -492,7 +522,7 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
             });
             return [
               { _tag: "Wait", approvalId, deferred } as const,
-              { ...current, activeLease: nextLease, pendingApprovals: pending },
+              { ...current, pendingApprovals: pending },
             ] as const;
           }),
       );
@@ -528,13 +558,44 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
         Effect.onInterrupt(() => cleanupPending.pipe(Effect.ignore)),
       );
 
-      const postState = yield* SynchronizedRef.get(stateRef);
-      if (postState.paused) {
-        return yield* new ComputerAutomationDisabledError({
-          reason: "paused",
-          detail: "Computer Use was stopped before the approved action ran.",
-        });
-      }
+      // Re-verify pause/conflict and atomically claim the lease only after approval succeeded.
+      const approvedAtMs = yield* Clock.currentTimeMillis;
+      yield* SynchronizedRef.modifyEffect(
+        stateRef,
+        (
+          current,
+        ): Effect.Effect<
+          readonly [undefined, BrokerState],
+          ComputerAutomationDisabledError | ComputerAutomationLeaseConflictError
+        > => {
+          if (current.paused) {
+            return Effect.fail(
+              new ComputerAutomationDisabledError({
+                reason: "paused",
+                detail: "Computer Use was stopped before the approved action ran.",
+              }),
+            );
+          }
+          const activeLease = expireLeaseIfStale(current.activeLease, approvedAtMs);
+          if (activeLease !== null && activeLease.threadId !== threadId) {
+            return Effect.fail(
+              new ComputerAutomationLeaseConflictError({
+                holderThreadId: activeLease.threadId,
+                appName: activeLease.appName,
+              }),
+            );
+          }
+          const nextLease: ActiveLeaseRecord = {
+            threadId,
+            appName: input.appName,
+            appKey: input.appKey,
+            acquiredAtMs: activeLease?.acquiredAtMs ?? approvedAtMs,
+            lastActionAtMs: approvedAtMs,
+          };
+          return Effect.succeed([undefined, { ...current, activeLease: nextLease }]);
+        },
+      );
+      yield* publishState();
     },
   );
 
@@ -737,6 +798,9 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
         },
       ];
     });
+    if (outcome.released) {
+      yield* driver.endSession(threadId);
+    }
     if (outcome.changed) {
       yield* publishState();
     }
@@ -745,7 +809,14 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
 
   const releaseThreadResources: ComputerAutomationBroker["Service"]["releaseThreadResources"] =
     Effect.fn("ComputerAutomationBroker.releaseThreadResources")(function* (threadId) {
-      const pendingToFail = yield* SynchronizedRef.modify(stateRef, (current) => {
+      const outcome = yield* SynchronizedRef.modify<
+        BrokerState,
+        {
+          readonly failed: ReadonlyArray<PendingApprovalRecord>;
+          readonly ownedLease: boolean;
+          readonly changed: boolean;
+        }
+      >(stateRef, (current) => {
         const failed: Array<PendingApprovalRecord> = [];
         const pendingApprovals = new Map(current.pendingApprovals);
         for (const [id, entry] of current.pendingApprovals) {
@@ -754,31 +825,41 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
             failed.push(entry);
           }
         }
-        const activeLease = current.activeLease?.threadId === threadId ? null : current.activeLease;
+        const ownedLease = current.activeLease?.threadId === threadId;
+        const hadGrants = current.sessionAppGrants.has(threadId);
+        if (!ownedLease && !hadGrants && failed.length === 0) {
+          return [{ failed, ownedLease: false, changed: false }, current];
+        }
+        const activeLease = ownedLease ? null : current.activeLease;
         const sessionAppGrants = new Map(current.sessionAppGrants);
         sessionAppGrants.delete(threadId);
         return [
-          failed,
+          { failed, ownedLease, changed: true },
           {
             ...current,
             activeLease,
             pendingApprovals,
             sessionAppGrants,
           },
-        ] as const;
+        ];
       });
-      if (pendingToFail.length > 0) {
+      if (outcome.failed.length > 0) {
         const error = new ComputerAutomationApprovalError({
           code: "interrupted",
           detail: "Thread ended before desktop approval completed.",
         });
         yield* Effect.forEach(
-          pendingToFail,
+          outcome.failed,
           (entry) => Deferred.fail(entry.deferred, error).pipe(Effect.ignore),
           { concurrency: "unbounded", discard: true },
         );
       }
-      yield* publishState();
+      if (outcome.ownedLease) {
+        yield* driver.endSession(threadId);
+      }
+      if (outcome.changed) {
+        yield* publishState();
+      }
     });
 
   const getRuntimeStatus: ComputerAutomationBroker["Service"]["getRuntimeStatus"] = Effect.fn(
@@ -827,7 +908,7 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
   const listWindows: ComputerAutomationBroker["Service"]["listWindows"] = Effect.fn(
     "ComputerAutomationBroker.listWindows",
   )(function* (caller, input) {
-    yield* assertPreconditions(caller, { requiresWrite: false });
+    const settings = yield* assertPreconditions(caller, { requiresWrite: false });
     const allWindows = yield* driver.listWindows(
       input.pid !== undefined ? { pid: input.pid } : undefined,
     );
@@ -835,7 +916,13 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
     const visible: Array<ComputerWindowInfo> = [];
     let hiddenProtectedCount = 0;
     for (const win of allWindows) {
-      if (isProtectedSensitiveApp(win)) {
+      const verdict = evaluateAppPolicy({
+        appKey: win.appKey,
+        appName: win.appName,
+        bundleId: win.bundleId,
+        settings,
+      });
+      if (!verdict.allowed) {
         hiddenProtectedCount += 1;
         continue;
       }
@@ -870,28 +957,74 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
         return yield* verdict.error;
       }
     } else {
-      // Desktop-wide screenshot refuses if any frontmost window is a protected sensitive app.
+      // Desktop-wide capture exposes every non-minimized window on screen, so enforce policy
+      // across all visible windows (built-in protected apps, blocklist, and allowlist).
       const windows = yield* driver.listWindows();
-      const frontmostProtected = windows.find(
-        (win) => win.isFrontmost === true && isProtectedSensitiveApp(win),
-      );
-      if (frontmostProtected) {
-        return yield* new ComputerAutomationPolicyError({
-          code: "protected_app",
-          appName: frontmostProtected.appName,
-          appKey: frontmostProtected.appKey,
-          detail: `Desktop snapshot blocked because protected app ${frontmostProtected.appName} is frontmost.`,
-        });
+      const visibleWindows = windows.filter((win) => win.isMinimized !== true);
+      for (const win of visibleWindows) {
+        if (isProtectedSensitiveApp(win)) {
+          return yield* new ComputerAutomationPolicyError({
+            code: "protected_app",
+            appName: win.appName,
+            appKey: win.appKey,
+            detail: `Desktop snapshot blocked because protected app ${win.appName} is visible on screen.`,
+          });
+        }
+      }
+      if (settings.appPolicyMode === "allowlist") {
+        const disallowed = visibleWindows.find(
+          (win) =>
+            !evaluateAppPolicy({
+              appKey: win.appKey,
+              appName: win.appName,
+              bundleId: win.bundleId,
+              settings,
+            }).allowed,
+        );
+        if (disallowed !== undefined || visibleWindows.length === 0) {
+          return yield* new ComputerAutomationPolicyError({
+            code: "not_in_allowlist",
+            appName: disallowed?.appName ?? "Desktop",
+            appKey: disallowed?.appKey ?? "desktop",
+            detail:
+              disallowed !== undefined
+                ? `Desktop snapshot blocked in allowlist mode because ${disallowed.appName} is visible on screen. Target an allowed window by windowId or pid instead.`
+                : "Desktop-wide snapshot is blocked in allowlist mode. Target an allowed window by windowId or pid instead.",
+          });
+        }
+      } else {
+        for (const win of visibleWindows) {
+          const verdict = evaluateAppPolicy({
+            appKey: win.appKey,
+            appName: win.appName,
+            bundleId: win.bundleId,
+            settings,
+          });
+          if (!verdict.allowed) {
+            return yield* new ComputerAutomationPolicyError({
+              code: verdict.error.code,
+              appName: win.appName,
+              appKey: win.appKey,
+              detail: `Desktop snapshot blocked because ${win.appName} is blocked by Computer Use app policy.`,
+            });
+          }
+        }
       }
     }
 
-    const needsPixels = input.includeImage === true || input.save === true;
+    const needsPixels =
+      input.includeImage === true || input.save === true || input.region !== undefined;
     const state = yield* driver.getWindowState({
       windowId: targetWindow?.windowId ?? input.windowId,
       pid: targetWindow?.pid ?? input.pid,
       query: input.query,
       maxElements: input.maxElements,
       includeScreenshot: needsPixels,
+      since: input.since,
+      region: input.region,
+      captureId: input.captureId,
+      coordinateSpace: input.coordinateSpace,
+      sessionLabel: caller.scope.thread.threadId,
     });
     const resolvedWindow = targetWindow ?? state.window;
     if (resolvedWindow !== null && isProtectedSensitiveApp(resolvedWindow)) {
@@ -905,6 +1038,9 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
     const bounded = boundAccessibilityTree(state.accessibilityTree);
     return {
       window: resolvedWindow,
+      ...(state.snapshotId !== null ? { snapshotId: state.snapshotId } : {}),
+      ...(state.captureId !== null ? { captureId: state.captureId } : {}),
+      ...(state.sinceStatus !== null ? { sinceStatus: state.sinceStatus } : {}),
       accessibilityTree: bounded.text,
       truncated: bounded.truncated,
       ...(state.screenshot ? { screenshot: state.screenshot } : {}),
@@ -941,7 +1077,8 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
       const runtimeStatus = yield* runtime.getStatus();
       const requestedMode = input.deliveryMode ?? settings.deliveryMode;
       const effectiveMode: ComputerDeliveryMode =
-        requestedMode === "background" && !runtimeStatus.capabilities.backgroundDelivery
+        resolvedWindow === null ||
+        (requestedMode === "background" && !runtimeStatus.capabilities.backgroundDelivery)
           ? "foreground"
           : requestedMode;
 
@@ -996,7 +1133,10 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
         key: input.key,
         keys: input.keys,
         deliveryMode: effectiveMode,
+        captureId: input.captureId,
+        coordinateSpace: input.coordinateSpace,
         sessionLabel: caller.scope.thread.threadId,
+        timeoutMs: input.timeoutMs,
       });
 
       yield* touchLease(caller.scope.thread.threadId, appName, appKey);
@@ -1008,14 +1148,170 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
         appKey,
         deliveryMode: effectiveMode,
         summary: redactText ? `Typed redacted secret in ${appName}` : result.summary,
+        ...(result.effect ? { effect: result.effect } : {}),
+        ...(result.recommendedDeliveryMode
+          ? { recommendedDeliveryMode: result.recommendedDeliveryMode }
+          : {}),
+        ...(result.note ? { note: result.note } : {}),
       };
     },
   );
 
+  const batch: ComputerAutomationBroker["Service"]["batch"] = Effect.fn(
+    "ComputerAutomationBroker.batch",
+  )(function* (caller, input) {
+    const settings = yield* assertPreconditions(caller, { requiresWrite: true });
+    for (const step of input.steps) {
+      yield* validateActInput(step);
+    }
+
+    const targetWindow = yield* resolveTargetWindow({
+      windowId: input.windowId,
+      pid: input.pid,
+    });
+    const resolvedWindow =
+      targetWindow ??
+      (yield* driver
+        .listWindows()
+        .pipe(Effect.map((windows) => windows.find((win) => win.isFrontmost === true) ?? null)));
+
+    const appName = resolvedWindow?.appName ?? "Desktop";
+    const appKey = resolvedWindow?.appKey ?? "desktop";
+    const verdict = evaluateAppPolicy({
+      appKey,
+      appName,
+      bundleId: resolvedWindow?.bundleId,
+      settings,
+    });
+    if (!verdict.allowed) {
+      return yield* verdict.error;
+    }
+
+    const runtimeStatus = yield* runtime.getStatus();
+    const requestedMode = input.deliveryMode ?? settings.deliveryMode;
+    const effectiveMode: ComputerDeliveryMode =
+      resolvedWindow === null ||
+      (requestedMode === "background" && !runtimeStatus.capabilities.backgroundDelivery)
+        ? "foreground"
+        : requestedMode;
+
+    const hasSecretStep = input.steps.some(
+      (step: ComputerBatchStep) => step.secretRef !== undefined,
+    );
+    const summary = hasSecretStep
+      ? `Run ${input.steps.length} actions (including secret entry) in ${appName}`
+      : `Run ${input.steps.length} actions in ${appName}`;
+
+    yield* acquireLeaseAndApprove({
+      caller,
+      appName,
+      appKey,
+      windowTitle: resolvedWindow?.title ?? null,
+      action: "batch",
+      summary,
+    });
+
+    const driverSteps: Array<CuaDriverAdapter.DriverActRequest> = [];
+    for (const step of input.steps) {
+      let resolvedText = step.text;
+      const redactText = step.secretRef !== undefined;
+      if (step.secretRef !== undefined) {
+        if (Option.isNone(secretRequestsOption)) {
+          return yield* new ComputerAutomationDriverError({
+            code: "execution_failed",
+            detail: "Secret resolution service is unavailable.",
+          });
+        }
+        if (caller.projectId === undefined) {
+          return yield* new ComputerAutomationInvalidInputError({
+            detail: "Thread project could not be resolved for secretRef.",
+          });
+        }
+        resolvedText = yield* secretRequestsOption.value
+          .consume({ ref: step.secretRef, projectId: caller.projectId })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new ComputerAutomationInvalidInputError({
+                  detail: cause.message,
+                }),
+            ),
+          );
+      }
+      const stepRequestedMode = step.deliveryMode ?? effectiveMode;
+      const stepEffectiveMode: ComputerDeliveryMode =
+        resolvedWindow === null ||
+        (stepRequestedMode === "background" && !runtimeStatus.capabilities.backgroundDelivery)
+          ? "foreground"
+          : stepRequestedMode;
+      driverSteps.push({
+        action: step.action,
+        window: resolvedWindow,
+        elementToken: step.elementToken,
+        x: step.x,
+        y: step.y,
+        toX: step.toX,
+        toY: step.toY,
+        deltaX: step.deltaX,
+        deltaY: step.deltaY,
+        text: resolvedText,
+        redactText,
+        key: step.key,
+        keys: step.keys,
+        deliveryMode: stepEffectiveMode,
+        captureId: step.captureId,
+        coordinateSpace: step.coordinateSpace,
+        sessionLabel: caller.scope.thread.threadId,
+        timeoutMs: input.timeoutMs,
+      });
+    }
+
+    const result = yield* driver.runSteps({
+      window: resolvedWindow,
+      steps: driverSteps,
+      deliveryMode: effectiveMode,
+      foregroundFallback: input.foregroundFallback,
+      delayMs: input.delayMs,
+      observe: input.observe !== false,
+      sessionLabel: caller.scope.thread.threadId,
+      timeoutMs: input.timeoutMs,
+    });
+
+    yield* touchLease(caller.scope.thread.threadId, appName, appKey);
+
+    const boundedObs =
+      result.observation !== undefined
+        ? boundAccessibilityTree(result.observation.accessibilityTree)
+        : undefined;
+
+    return {
+      ok: true as const,
+      appName,
+      appKey,
+      deliveryMode: effectiveMode,
+      completedSteps: result.completedSteps,
+      summary: hasSecretStep
+        ? `Ran ${result.completedSteps} actions (redacted secret) in ${appName}`
+        : result.summary,
+      ...(boundedObs !== undefined
+        ? {
+            observation: {
+              ...(result.observation?.snapshotId !== null
+                ? { snapshotId: result.observation?.snapshotId }
+                : {}),
+              accessibilityTree: boundedObs.text,
+              truncated: boundedObs.truncated,
+            },
+          }
+        : {}),
+      ...(result.note ? { note: result.note } : {}),
+    };
+  });
+
   const wait: ComputerAutomationBroker["Service"]["wait"] = Effect.fn(
     "ComputerAutomationBroker.wait",
   )(function* (caller, input) {
-    yield* assertPreconditions(caller, { requiresWrite: false });
+    const settings = yield* assertPreconditions(caller, { requiresWrite: false });
     const hasCondition =
       input.windowId !== undefined ||
       input.pid !== undefined ||
@@ -1043,8 +1339,35 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
       const windows = yield* driver.listWindows(
         input.pid !== undefined ? { pid: input.pid } : undefined,
       );
+      if (input.windowId !== undefined || input.pid !== undefined) {
+        const directTarget = windows.find(
+          (win) =>
+            (input.windowId === undefined || win.windowId === input.windowId) &&
+            (input.pid === undefined || win.pid === input.pid),
+        );
+        if (directTarget !== undefined) {
+          const verdict = evaluateAppPolicy({
+            appKey: directTarget.appKey,
+            appName: directTarget.appName,
+            bundleId: directTarget.bundleId,
+            settings,
+          });
+          if (!verdict.allowed) {
+            return yield* verdict.error;
+          }
+        }
+      }
       const matchedWindow = windows.find((win) => {
-        if (isProtectedSensitiveApp(win)) return false;
+        if (
+          !evaluateAppPolicy({
+            appKey: win.appKey,
+            appName: win.appName,
+            bundleId: win.bundleId,
+            settings,
+          }).allowed
+        ) {
+          return false;
+        }
         if (input.windowId !== undefined && win.windowId !== input.windowId) return false;
         if (input.pid !== undefined && win.pid !== input.pid) return false;
         if (
@@ -1141,6 +1464,7 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
       bundleId: bundleId ?? undefined,
       windowId: resolvedWindow?.windowId ?? input.windowId,
       pid: resolvedWindow?.pid ?? input.pid,
+      sessionLabel: caller.scope.thread.threadId,
     });
 
     yield* touchLease(caller.scope.thread.threadId, outcome.appName, outcome.appKey);
@@ -1168,6 +1492,7 @@ const make = Effect.fn("ComputerAutomationBroker.make")(function* () {
     listWindows,
     snapshot,
     act,
+    batch,
     wait,
     manageApp,
   });

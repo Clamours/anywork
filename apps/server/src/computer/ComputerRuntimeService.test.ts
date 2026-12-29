@@ -238,6 +238,203 @@ describe("ComputerRuntimeService", () => {
       expect(status.permissions.screenRecording).toBe(true);
       expect(status.permissions.macTccOwnerHint).toBe("terminal");
       expect(status.diagnostics.some((line) => line.includes("terminal app"))).toBe(true);
+
+      // cua-driver 0.76.3 `doctor --json` emits probes with "permission rows: not checked" and no
+      // permissions booleans; it must not falsely assume accessibility/screenRecording are granted.
+      const uncheckedStatus = yield* ComputerRuntimeService.pipe(
+        Effect.flatMap((service) => service.getStatus({ refresh: true })),
+        Effect.provide(
+          makeRuntimeLayer(
+            tempDir,
+            {
+              platform: "darwin",
+              resourcesPath: path.join(tempDir, "resources"),
+              probeDriver: () =>
+                Effect.succeed({
+                  version: "cua-driver 0.76.3",
+                  doctorExitCode: 0,
+                  doctorStdout: JSON.stringify({
+                    ok: true,
+                    probes: [
+                      {
+                        label: "permission rows",
+                        message: "not checked: requires Full Disk Access",
+                        status: "ok",
+                      },
+                    ],
+                  }),
+                  doctorStderr: "",
+                  doctorJson: {
+                    ok: true,
+                    probes: [
+                      {
+                        label: "permission rows",
+                        message: "not checked: requires Full Disk Access",
+                        status: "ok",
+                      },
+                    ],
+                  },
+                }),
+            },
+            "desktop",
+          ),
+        ),
+      );
+      expect(uncheckedStatus.permissions.accessibility).toBeNull();
+      expect(uncheckedStatus.permissions.screenRecording).toBeNull();
+
+      // Single-line text fallback must not cross-match "NOT granted" onto Screen Recording.
+      const singleLineStatus = yield* ComputerRuntimeService.pipe(
+        Effect.flatMap((service) => service.getStatus({ refresh: true })),
+        Effect.provide(
+          makeRuntimeLayer(
+            tempDir,
+            {
+              platform: "darwin",
+              resourcesPath: path.join(tempDir, "resources"),
+              probeDriver: () =>
+                Effect.succeed({
+                  version: "cua-driver 0.76.3",
+                  doctorExitCode: 1,
+                  doctorStdout: "Accessibility: NOT granted. Screen Recording: granted.",
+                  doctorStderr: "",
+                }),
+            },
+            "desktop",
+          ),
+        ),
+      );
+      expect(singleLineStatus.permissions.accessibility).toBe(false);
+      expect(singleLineStatus.permissions.screenRecording).toBe(true);
+
+      // Binary that fails all probes (version=null, doctorExitCode=null) must report available=false.
+      const brokenBinaryStatus = yield* ComputerRuntimeService.pipe(
+        Effect.flatMap((service) => service.getStatus({ refresh: true })),
+        Effect.provide(
+          makeRuntimeLayer(
+            tempDir,
+            {
+              platform: "darwin",
+              resourcesPath: path.join(tempDir, "resources"),
+              probeDriver: () =>
+                Effect.succeed({
+                  version: null,
+                  doctorExitCode: null,
+                  doctorStdout: "",
+                  doctorStderr: "Failed to execute cua-driver doctor.",
+                }),
+            },
+            "desktop",
+          ),
+        ),
+      );
+      expect(brokenBinaryStatus.available).toBe(false);
+      expect(brokenBinaryStatus.degradedReason).toContain("could not be executed");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.live("probes real macOS host TCC permissions via embedded MCP check_permissions", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "computer-runtime-mac-mcp-" });
+      const fakeBin = path.join(tempDir, "cua-driver");
+      const scriptPath = path.join(tempDir, "probe-stub.cjs");
+      yield* fs.writeFileString(fakeBin, "stub");
+      yield* fs.writeFileString(
+        scriptPath,
+        `
+const args = process.argv.slice(2);
+if (args[0] === "--version") {
+  process.stdout.write("cua-driver 0.76.3\\n");
+  process.exit(0);
+}
+if (args[0] === "mcp" && args.includes("--direct") && args.includes("--embedded")) {
+  const readline = require("node:readline");
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+  rl.on("line", (line) => {
+    const req = JSON.parse(line);
+    if (req.method === "initialize") {
+      send({ jsonrpc: "2.0", id: req.id, result: { protocolVersion: "2025-11-25", capabilities: { tools: {} } } });
+    } else if (req.method === "tools/call" && req.params.name === "check_permissions") {
+      send({
+        jsonrpc: "2.0",
+        id: req.id,
+        result: {
+          content: [
+            {
+              type: "text",
+              text: [
+                "❌ Accessibility: NOT granted.",
+                "✅ Screen Recording: granted.",
+                "ℹ️ Direct ScreenCaptureKit readiness was not probed because this is a staged or read-only check. Run \`cua-driver permissions grant\` to request and verify direct capture explicitly.",
+                "ℹ️ Embedded mode: status reflects the HOST app's TCC grant. If a permission is missing, the host must request it — the driver will not prompt.",
+              ].join("\\n"),
+            },
+          ],
+          structuredContent: { accessibility: false, screen_recording: true },
+        },
+      });
+    }
+  });
+  return;
+}
+process.exit(1);
+`,
+      );
+
+      const redirectSpawnerLayer = Layer.effect(
+        ChildProcessSpawner.ChildProcessSpawner,
+        Effect.gen(function* () {
+          const realSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+          return ChildProcessSpawner.make((command) => {
+            if (ChildProcess.isStandardCommand(command) && command.command === fakeBin) {
+              return realSpawner.spawn(
+                ChildProcess.make(process.execPath, [scriptPath, ...command.args], command.options),
+              );
+            }
+            return realSpawner.spawn(command);
+          });
+        }),
+      ).pipe(Layer.provide(NodeServices.layer));
+
+      const status = yield* ComputerRuntimeService.pipe(
+        Effect.flatMap((service) => service.getStatus({ refresh: true })),
+        Effect.provide(
+          layerWithOptions({
+            platform: "darwin",
+            remoteBaseUrl: null,
+            env: { [ANYWORK_CUA_DRIVER_PATH_ENV]: fakeBin },
+          }).pipe(
+            Layer.provide(unreachableHttpClientLayer),
+            Layer.provide(ServerConfig.layerTest(tempDir, { prefix: "computer-mac-probe-" })),
+            Layer.provide(
+              ServerSettings.ServerSettingsService.layerTest({
+                computerUse: { enabled: true, deliveryMode: "background" },
+              }),
+            ),
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(HostProcess.Platform, "darwin"),
+                Layer.succeed(HostProcess.Architecture, "arm64"),
+                Layer.succeed(HostProcess.Environment, { [ANYWORK_CUA_DRIVER_PATH_ENV]: fakeBin }),
+              ),
+            ),
+            Layer.provide(redirectSpawnerLayer),
+            Layer.provide(NodeServices.layer),
+          ),
+        ),
+      );
+
+      expect(status.version).toBe("cua-driver 0.76.3");
+      expect(status.available).toBe(false);
+      expect(status.permissions.accessibility).toBe(false);
+      expect(status.permissions.screenRecording).toBe(true);
+      expect(status.diagnostics.some((line) => line.includes("permissions grant"))).toBe(false);
+      expect(status.diagnostics.some((line) => line.includes("Embedded mode:"))).toBe(false);
+      expect(status.diagnostics.some((line) => line.includes("❌"))).toBe(false);
+      expect(status.diagnostics.some((line) => line.includes("Grant Accessibility"))).toBe(true);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -304,6 +501,60 @@ describe("ComputerRuntimeService", () => {
         expect(linuxStatus.permissions.linuxDisplayServer).toBe("wayland");
         expect(linuxStatus.effectiveDeliveryMode).toBe("foreground");
         expect(linuxStatus.degradedReason).toContain("Wayland");
+
+        // Changing preferred deliveryMode from background -> foreground must invalidate cached degradedReason.
+        let probeCalls = 0;
+        const winLayer = layerWithOptions({
+          remoteBaseUrl: null,
+          platform: "win32",
+          resourcesPath: path.join(tempDir, "resources"),
+          probeDriver: () =>
+            Effect.sync(() => {
+              probeCalls += 1;
+              return {
+                version: "0.76.3",
+                doctorExitCode: 0,
+                doctorStdout: "",
+                doctorStderr: "",
+                doctorJson: {
+                  permissions: { uia: true },
+                  capabilities: { background_delivery: false },
+                },
+              };
+            }),
+        }).pipe(
+          Layer.provide(unreachableHttpClientLayer),
+          Layer.provide(ServerConfig.layerTest(tempDir, { prefix: "computer-cache-mode-" })),
+          Layer.provideMerge(
+            ServerSettings.ServerSettingsService.layerTest({
+              computerUse: { enabled: true, deliveryMode: "background" },
+            }),
+          ),
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(HostProcess.Platform, "win32"),
+              Layer.succeed(HostProcess.Architecture, "x64"),
+              Layer.succeed(HostProcess.Environment, {}),
+            ),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const runtime = yield* ComputerRuntimeService;
+          const settings = yield* ServerSettings.ServerSettingsService;
+          const bg = yield* runtime.getStatus();
+          expect(bg.degradedReason).toContain("Windows background delivery");
+          expect(probeCalls).toBe(1);
+
+          // Same preference hits cache without re-probing.
+          yield* runtime.getStatus();
+          expect(probeCalls).toBe(1);
+
+          // Switching preference to foreground invalidates cache and clears degradedReason.
+          yield* settings.updateSettings({ computerUse: { deliveryMode: "foreground" } });
+          const fg = yield* runtime.getStatus();
+          expect(fg.degradedReason).toBeNull();
+          expect(probeCalls).toBe(2);
+        }).pipe(Effect.provide(winLayer));
       }).pipe(Effect.provide(NodeServices.layer)),
   );
 
@@ -468,6 +719,12 @@ describe("ComputerRuntimeService", () => {
           expect(ensured.path).toContain(archiveSha256.slice(0, 16));
           expect(requestedUrls).toEqual([expectedHashUrl, expectedArchiveUrl]);
           expect(yield* fs.exists(path.join(path.dirname(ensured.path), "README.txt"))).toBe(false);
+
+          // Repeat ensureBinary hits the in-memory ensuredBinaryCache without hitting R2 again.
+          requestedUrls.length = 0;
+          const ensuredAgain = yield* runtime.ensureBinary;
+          expect(ensuredAgain).toEqual(ensured);
+          expect(requestedUrls).toEqual([]);
 
           const readyStatus = yield* runtime.getStatus({ refresh: true });
           expect(readyStatus.binarySource).toBe("remote");

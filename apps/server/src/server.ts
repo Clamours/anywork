@@ -95,6 +95,7 @@ import * as PluginManagerService from "./plugins/PluginManagerService.ts";
 import * as OfficeRuntimeService from "./office/OfficeRuntimeService.ts";
 import * as ComputerAutomationBroker from "./computer/ComputerAutomationBroker.ts";
 import * as ComputerRuntimeService from "./computer/ComputerRuntimeService.ts";
+import * as ComputerThreadLifecycle from "./computer/ComputerThreadLifecycle.ts";
 import * as CuaDriverAdapter from "./computer/CuaDriverAdapter.ts";
 import * as DesktopComputerControlBridge from "./computer/DesktopComputerControlBridge.ts";
 import * as OsSandboxService from "./sandbox/OsSandboxService.ts";
@@ -309,13 +310,6 @@ const layerDesktopAppUpdate = DesktopAppUpdate.layer.pipe(
 
 const layerComputerAutomationBroker = ComputerAutomationBroker.layer.pipe(
   Layer.provide(CuaDriverAdapter.layer.pipe(Layer.provideMerge(ComputerRuntimeService.layer))),
-  Layer.provide(layerServerSettings),
-  Layer.provide(ManagedPolicy.layer),
-);
-
-const layerDesktopComputerControlBridge = DesktopComputerControlBridge.layer.pipe(
-  Layer.provide(layerComputerAutomationBroker),
-  Layer.provide(layerDesktopTelemetryReceiver),
 );
 
 const layerBackground = BackgroundPolicy.layer.pipe(
@@ -809,6 +803,8 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
 const layerRuntimeDependencies = Layer.mergeAll(
   StorageUsage.layer.pipe(Layer.provide(ProjectionStoreV2.layer)),
   DataMigrationService.layer,
+  // Shared above HttpRouter.serve so WS, MCP, desktop kill-switch bridge, and thread cleanup use one broker.
+  layerComputerAutomationBroker,
 ).pipe(
   Layer.provideMerge(layerRuntimeCoreDependencies),
   Layer.provideMerge(layerUsage),
@@ -907,7 +903,6 @@ const layerMakeRoutes = Layer.mergeAll(
   Layer.provide(CloudSpeech.layer.pipe(Layer.provide(SecretResolver.layer))),
   Layer.provide(layerServerSettings),
   Layer.provide(PreviewAutomationBroker.layer),
-  Layer.provide(layerComputerAutomationBroker),
   Layer.provide(ServerSelfUpdate.layer.pipe(Layer.provide(layerDesktopAppUpdate))),
   Layer.provide(layerCommandReadiness),
   Layer.provide(ServerHttp.layerBrowserApiCors),
@@ -1392,7 +1387,8 @@ const layerMakeServer = Layer.unwrap(
       layerRoutes,
       layerHttpListening,
       layerDesktopReadySignal,
-      layerDesktopComputerControlBridge,
+      DesktopComputerControlBridge.layer,
+      ComputerThreadLifecycle.layer,
       layerRuntimeState.pipe(Layer.provide(layerLauncher)),
       layerTailscaleServe,
       layerCloudDesiredLinkReconcile,

@@ -426,6 +426,14 @@ export default async function t3McpExtension(pi: ExtensionAPI) {
     "word_review",
     "ppt_read",
     "ppt_edit",
+    "computer_status",
+    "computer_list_windows",
+    "computer_snapshot",
+    "computer_act",
+    "computer_batch",
+    "computer_wait",
+    "computer_app",
+    "computer_release",
   ]);
   const ALIAS_PREFIX = "mcp__t3_code__";
   let deferOptionalTools = supportsExposure;

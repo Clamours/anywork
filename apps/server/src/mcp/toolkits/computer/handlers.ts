@@ -62,6 +62,13 @@ const handlers = {
       return yield* broker.act(caller, input);
     }),
   ),
+  computer_batch: McpToolAccess.actsAsCaller((input) =>
+    Effect.gen(function* () {
+      const caller = yield* resolveCallerContext();
+      const broker = yield* ComputerAutomationBroker.ComputerAutomationBroker;
+      return yield* broker.batch(caller, input);
+    }),
+  ),
   computer_wait: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
       const caller = yield* resolveCallerContext();

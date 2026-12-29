@@ -3,47 +3,21 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
-import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
-import * as Electron from "electron";
 
 import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopObservability from "../app/DesktopObservability.ts";
+import * as ElectronGlobalShortcut from "../electron/ElectronGlobalShortcut.ts";
 import * as DesktopTelemetryPublisher from "../telemetry/DesktopTelemetryPublisher.ts";
-
-class DesktopKillSwitchShortcutError extends Schema.TaggedError<DesktopKillSwitchShortcutError>()(
-  "DesktopKillSwitchShortcutError",
-  {
-    operation: Schema.Literals(["register", "unregister"]),
-    accelerator: Schema.String,
-    cause: Schema.Defect(),
-  },
-) {
-  override get message(): string {
-    return `Failed to ${this.operation} global kill switch shortcut '${this.accelerator}'.`;
-  }
-}
 
 const { logInfo, logWarning } = DesktopObservability.makeComponentLogger(
   "desktop-computer-kill-switch",
 );
 
-export interface ComputerKillSwitchShortcuts {
-  readonly register: (accelerator: string, callback: () => void) => boolean;
-  readonly unregister: (accelerator: string) => void;
-}
-
 export interface DesktopComputerKillSwitchOptions {
-  readonly shortcuts?: ComputerKillSwitchShortcuts;
   readonly platform?: NodeJS.Platform;
 }
-
-const defaultShortcuts: ComputerKillSwitchShortcuts = {
-  register: (accelerator, callback) => Electron.globalShortcut.register(accelerator, callback),
-  unregister: (accelerator) => {
-    Electron.globalShortcut.unregister(accelerator);
-  },
-};
 
 /**
  * Avoids OS-reserved combinations (Windows Ctrl+Shift+Esc opens Task Manager;
@@ -60,73 +34,72 @@ export function resolveKillSwitchAccelerators(platform: NodeJS.Platform): Readon
 export const listen = Effect.fn("DesktopComputerKillSwitch.listen")(function* (
   options: DesktopComputerKillSwitchOptions = {},
 ) {
+  const shortcuts = yield* ElectronGlobalShortcut.ElectronGlobalShortcut;
   const environment = yield* DesktopEnvironment.DesktopEnvironment;
   const publisher = yield* DesktopTelemetryPublisher.DesktopTelemetryPublisher;
-  const shortcuts = options.shortcuts ?? defaultShortcuts;
+
   const platform = options.platform ?? environment.platform;
   const candidates = resolveKillSwitchAccelerators(platform);
 
   const registeredRef = yield* Ref.make(Option.none<string>());
-  const triggerQueue = yield* Queue.unbounded<string>();
+  const shortcutMutex = yield* Semaphore.make(1);
+  // Bounded dropping queue coalesces key-repeat bursts while still allowing re-triggers
+  // if the first stop did not disarm the active lease.
+  const triggerQueue = yield* Queue.dropping<string>(1);
 
   const disarm = Effect.fn("DesktopComputerKillSwitch.disarm")(function* () {
-    const previous = yield* Ref.getAndSet(registeredRef, Option.none());
-    if (Option.isNone(previous)) return;
-    yield* Effect.try({
-      try: () => {
-        shortcuts.unregister(previous.value);
-      },
-      catch: (cause) =>
-        new DesktopKillSwitchShortcutError({
-          operation: "unregister",
-          accelerator: previous.value,
-          cause,
-        }),
-    }).pipe(
-      Effect.tap(() =>
-        logInfo("unregistered Computer Use global kill switch", {
-          accelerator: previous.value,
-        }),
-      ),
-      Effect.catch((error) =>
-        logWarning("failed to unregister Computer Use global kill switch", {
-          accelerator: previous.value,
-          error: String(error),
+    yield* shortcutMutex.withPermits(1)(
+      Effect.uninterruptible(
+        Effect.gen(function* () {
+          const previous = yield* Ref.getAndSet(registeredRef, Option.none());
+          if (Option.isNone(previous)) return;
+          yield* shortcuts.unregister(previous.value).pipe(
+            Effect.tap(() =>
+              logInfo("unregistered Computer Use global kill switch", {
+                accelerator: previous.value,
+              }),
+            ),
+            Effect.catch((error) =>
+              logWarning("failed to unregister Computer Use global kill switch", {
+                accelerator: previous.value,
+                error: error.message,
+              }),
+            ),
+          );
         }),
       ),
     );
   });
 
   const arm = Effect.fn("DesktopComputerKillSwitch.arm")(function* (activeAppName: string | null) {
-    const existing = yield* Ref.get(registeredRef);
-    if (Option.isSome(existing)) return;
+    yield* shortcutMutex.withPermits(1)(
+      Effect.uninterruptible(
+        Effect.gen(function* () {
+          const existing = yield* Ref.get(registeredRef);
+          if (Option.isSome(existing)) return;
 
-    for (const accelerator of candidates) {
-      const ok = yield* Effect.try({
-        try: () =>
-          shortcuts.register(accelerator, () => {
-            Queue.offerUnsafe(triggerQueue, accelerator);
-          }),
-        catch: (cause) =>
-          new DesktopKillSwitchShortcutError({
-            operation: "register",
-            accelerator,
-            cause,
-          }),
-      }).pipe(Effect.orElseSucceed(() => false));
-      if (ok) {
-        yield* Ref.set(registeredRef, Option.some(accelerator));
-        yield* logInfo("registered Computer Use global kill switch", {
-          accelerator,
-          ...(activeAppName ? { activeAppName } : {}),
-        });
-        return;
-      }
-    }
+          for (const accelerator of candidates) {
+            const ok = yield* shortcuts
+              .register(accelerator, () => {
+                Queue.offerUnsafe(triggerQueue, accelerator);
+              })
+              .pipe(Effect.orElseSucceed(() => false));
+            if (ok) {
+              yield* Ref.set(registeredRef, Option.some(accelerator));
+              yield* logInfo("registered Computer Use global kill switch", {
+                accelerator,
+                ...(activeAppName ? { activeAppName } : {}),
+              });
+              return;
+            }
+          }
 
-    yield* logWarning("could not register any Computer Use global kill switch accelerator", {
-      candidates: [...candidates],
-    });
+          yield* logWarning("could not register any Computer Use global kill switch accelerator", {
+            candidates: [...candidates],
+          });
+        }),
+      ),
+    );
   });
 
   const applyState = Effect.fn("DesktopComputerKillSwitch.applyState")(function* (
@@ -141,11 +114,12 @@ export const listen = Effect.fn("DesktopComputerKillSwitch.listen")(function* (
 
   yield* Effect.addFinalizer(() => disarm());
 
+  // Stay armed until the server confirms the active lease has cleared (which emits active=false
+  // and calls disarm), so a dropped/failed stop still lets the user press the shortcut again.
   yield* Effect.forever(
     Queue.take(triggerQueue).pipe(
       Effect.flatMap((accelerator) =>
         Effect.gen(function* () {
-          yield* disarm();
           yield* logInfo("global kill switch triggered Computer Use emergency stop", {
             accelerator,
           });

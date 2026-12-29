@@ -1,7 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
 import {
-  buildBoundedCapabilityManifestYaml,
   evaluateAppPolicy,
   isProtectedSensitiveApp,
   normalizeAppIdentityKey,
@@ -30,8 +29,12 @@ describe("sensitiveApps", () => {
       { appKey: "com.apple.keychainaccess", appName: "Keychain Access" },
       { appKey: "com.apple.passwords", appName: "Passwords" },
       { appKey: "com.1password.1password", appName: "1Password" },
+      { appKey: "1password 7", appName: "1Password 7" },
+      { appKey: "1password 8", appName: "1Password 8" },
       { appKey: "com.bitwarden.desktop", appName: "Bitwarden" },
+      { appKey: "bitwarden desktop", appName: "Bitwarden Desktop" },
       { appKey: "org.keepassxc.keepassxc", appName: "KeePassXC" },
+      { appKey: "keepass2", appName: "KeePass 2" },
       { appKey: "consent", appName: "Consent" },
     ];
     for (const target of protectedCases) {
@@ -49,6 +52,10 @@ describe("sensitiveApps", () => {
         expect(verdict.error.code).toBe("protected_app");
       }
     }
+    // Non-protected apps whose names merely contain a generic word are not false-matched.
+    expect(isProtectedSensitiveApp({ appKey: "consent form", appName: "Consent Form" })).toBe(
+      false,
+    );
   });
 
   it("enforces allowlist and blocklist modes for non-protected apps", () => {
@@ -94,18 +101,5 @@ describe("sensitiveApps", () => {
     if (!deniedBlocklist.allowed) {
       expect(deniedBlocklist.error.code).toBe("in_blocklist");
     }
-  });
-
-  it("generates bounded capability manifest YAML with protected deny rules", () => {
-    const yaml = buildBoundedCapabilityManifestYaml({
-      appPolicyMode: "allowlist",
-      allowedApps: ["Slack", "com.figma.Desktop"],
-      blockedApps: [],
-    });
-    expect(yaml).toContain('mode: "allowlist"');
-    expect(yaml).toContain('"slack"');
-    expect(yaml).toContain('"com.figma.desktop"');
-    expect(yaml).toContain('"com.apple.keychainaccess"');
-    expect(yaml).toContain('"1password"');
   });
 });
